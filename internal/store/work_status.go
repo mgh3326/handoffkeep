@@ -346,7 +346,7 @@ func (s *Store) ReadWorkStatus(ctx context.Context, now time.Time) (*WorkStatus,
 			LIMIT 1
 		) cp ON true
 		WHERE t.state = ANY($1)
-		ORDER BY (t.priority = 0), t.priority, t.created_at, t.id`, workStatusRowsSQLMySQL), workStatusStateArgs(s)...)
+		ORDER BY t.priority_rank, t.created_at, t.id`, workStatusRowsSQLMySQL), workStatusStateArgs(s)...)
 	if err != nil {
 		return nil, err
 	}
@@ -856,7 +856,7 @@ var workStatusRowsSQLMySQL = "SELECT t.id, t.title, t.project, t.state, t.priori
 			LIMIT 1
 		) cp ON true
 		WHERE t.state IN (` + placeholders(len(WorkStatusStates)) + `)
-		ORDER BY (t.priority = 0), t.priority, t.created_at, t.id`
+		ORDER BY t.priority_rank, t.created_at, t.id`
 
 // workStatusOverlaySQLMySQL is the work status overlay query for MySQL with an
 // IN list of n task ids.
