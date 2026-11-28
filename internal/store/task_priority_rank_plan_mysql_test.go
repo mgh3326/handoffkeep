@@ -16,8 +16,9 @@ import (
 // priority rank (hk 7170): the unfiltered page and the lane list. Each must read
 // tasks through its rank key with no "Using filesort", so the page is read in
 // order and stops at its limit. The statements repeat the shape
-// ListTasksFiltered runs (the row read selects non-key columns too); if the
-// store's text changes, these must change with it.
+// ListTasksFiltered runs and selects the store's full taskColumns list, so the
+// read is not covered by the rank key; if the store's text changes, these must
+// change with it.
 func TestTaskPriorityRankPlansUseRankKeys(t *testing.T) {
 	ctx := t.Context()
 	s, err := Open(ctx, testdb.MySQLDatabase(t))
@@ -57,12 +58,11 @@ func TestTaskPriorityRankPlansUseRankKeys(t *testing.T) {
 	if _, err := s.db().Exec(ctx, "ANALYZE TABLE tasks"); err != nil {
 		t.Fatal(err)
 	}
-	const cols = "id,lane,state,title,priority,created_at"
 	assertRankPlan(t, ctx, s, "unfiltered rank page",
-		"SELECT "+cols+" FROM tasks WHERE 1=1 ORDER BY priority_rank,created_at,id LIMIT 20",
+		"SELECT "+taskColumns+" FROM tasks WHERE 1=1 ORDER BY priority_rank,created_at,id LIMIT 20",
 		"tasks_priority_rank_order")
 	assertRankPlan(t, ctx, s, "lane rank page",
-		"SELECT "+cols+" FROM tasks WHERE lane=? AND state='backlog' ORDER BY priority_rank,created_at,id LIMIT 20",
+		"SELECT "+taskColumns+" FROM tasks WHERE lane=? AND state='backlog' ORDER BY priority_rank,created_at,id LIMIT 20",
 		"tasks_lane_state_priority_rank", lane)
 }
 

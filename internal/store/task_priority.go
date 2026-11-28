@@ -13,6 +13,17 @@ import (
 
 var ErrInvalidTaskPriority = errors.New("invalid_task_priority")
 
+// checkTaskPriority refuses a priority outside 0..math.MaxInt32, the range that
+// SetTaskPriority, SetTaskPriorityDirect and the MCP task update accept. Task
+// create uses it too, so every path that writes a priority refuses the same
+// values with ErrInvalidTaskPriority.
+func checkTaskPriority(priority int) error {
+	if priority < 0 || priority > math.MaxInt32 {
+		return ErrInvalidTaskPriority
+	}
+	return nil
+}
+
 // PriorityResult is the result recorded for an idempotent priority write.
 type PriorityResult struct {
 	Previous int `json:"previous"`
