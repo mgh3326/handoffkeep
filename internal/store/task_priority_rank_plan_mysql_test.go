@@ -30,10 +30,26 @@ func TestTaskPriorityRankPlansUseRankKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	const lane = "plan-rank-lane"
-	for i := 0; i < 300; i++ {
-		if _, err := s.CreateTask(ctx, Task{Lane: lane, Title: fmt.Sprintf("plan rank %d", i), Kind: "implement", Priority: i % 5, CreatedBy: "tester", Project: &project}); err != nil {
+	// About the production task count (roughly 6k rows): at a few hundred rows
+	// MySQL reads the whole table, so the plan would not show the rank key.
+	// Rows are inserted in batches and the statistics refreshed before EXPLAIN.
+	const rows, batch = 6000, 500
+	for start := 0; start < rows; start += batch {
+		var sb strings.Builder
+		args := make([]any, 0, batch*5)
+		for i := start; i < start+batch; i++ {
+			if i > start {
+				sb.WriteString(",")
+			}
+			sb.WriteString("(?,?,'implement','backlog',?,'tester',NOW(6),NOW(6),NOW(6))")
+			args = append(args, lane, fmt.Sprintf("plan rank %d", i), i%5)
+		}
+		if _, err := s.db().Exec(ctx, "INSERT INTO tasks(lane,title,kind,state,priority,created_by,created_at,updated_at,last_activity_at) VALUES "+sb.String(), args...); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := s.db().Exec(ctx, "ANALYZE TABLE tasks"); err != nil {
+		t.Fatal(err)
 	}
 	const cols = "id,lane,state,title,priority,created_at"
 	assertRankPlan(t, ctx, s, "unfiltered rank page",
