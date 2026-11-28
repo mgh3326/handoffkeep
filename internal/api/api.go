@@ -528,6 +528,11 @@ func LoadTokens(path string) (Tokens, QuotaAccounts, error) {
 		if strings.HasPrefix(k, hostGrantPrefix) {
 			continue
 		}
+		// Job-owner grant lines are parsed by LoadJobOwnerGrants (hk 7169); a
+		// bad one is logged and skipped there, never a token error here.
+		if strings.HasPrefix(k, jobOwnerGrantPrefix) {
+			continue
+		}
 		// Import read grants (HANDOFFKEEP_IMPORT_READONLY_*) were removed with
 		// the /v1/import feed. A grant still naming a live token would widen
 		// that token to every route, so it is checked once the tokens are
@@ -601,6 +606,9 @@ type Server struct {
 	// HostGrants binds a client to the host ids it may act for. A client with
 	// no entry may act for no host (see HostGrants.Allows).
 	HostGrants HostGrants
+	// JobOwners lets a client write the owner fence of a job on a host it has
+	// no host grant for (see jobUpdateAllowed). A nil map grants no one.
+	JobOwners JobOwnerGrants
 	// UI is independently authenticated by Cloudflare Access. A nil UI leaves
 	// the route unregistered so deployments without complete Access settings
 	// fail closed with the standard ServeMux 404.

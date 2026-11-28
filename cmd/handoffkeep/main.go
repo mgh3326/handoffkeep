@@ -1631,6 +1631,10 @@ func serve(args []string, errout io.Writer) error {
 	if e != nil {
 		return e
 	}
+	jobOwners, e := api.LoadJobOwnerGrants(auth, tokens)
+	if e != nil {
+		return e
+	}
 	am, e := attachments.NewFromEnv(st)
 	if e != nil {
 		return e
@@ -1685,7 +1689,7 @@ func serve(args []string, errout io.Writer) error {
 	if e != nil {
 		return e
 	}
-	handler := serverHandler(api.Server{Service: svc, Tokens: tokens, QuotaAccounts: quotaAccounts, HostGrants: hostGrants, UI: uiHandler, ClientRevisions: api.NewClientRevisions()}, monitor, mcpAccess)
+	handler := serverHandler(api.Server{Service: svc, Tokens: tokens, QuotaAccounts: quotaAccounts, HostGrants: hostGrants, JobOwners: jobOwners, UI: uiHandler, ClientRevisions: api.NewClientRevisions()}, monitor, mcpAccess)
 	addresses := []string{*listen}
 	if *tail != "" {
 		addresses = append(addresses, *tail)
