@@ -2715,6 +2715,9 @@ func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (
 	if !validTask(x) {
 		return x, errors.New("invalid task")
 	}
+	if err := checkTaskPriority(x.Priority); err != nil {
+		return x, err
+	}
 	// Disposition items are born only through CreateDisposition, which moves
 	// them to needs_decision inside the creating transaction.
 	if x.Refs.Closure != nil {
