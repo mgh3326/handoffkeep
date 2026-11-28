@@ -111,7 +111,7 @@ func TestWorkStatusRead(t *testing.T) {
 	setTask(bundleParent.ID, StateBacklog, now.Add(-5*time.Hour), "")
 
 	// 2. Seed backlog tasks (one child of bundleParent, one normal task)
-	// Higher priority task created later vs lower priority created earlier
+	// Lower priority number (more urgent) created later vs higher number created earlier
 	backlog1, err := st.CreateTask(ctx, Task{
 		Lane:      "handoffkeep-design",
 		Title:     "Backlog task low priority older",
@@ -502,26 +502,26 @@ func TestWorkStatusRead(t *testing.T) {
 		t.Errorf("InWork[2].JobState=%q, want 'completed'", status.InWork[2].JobState)
 	}
 
-	// VERIFY 3: Backlog list order (priority DESC, age ASC) and bundle link
-	// backlog2 has priority 9 (newer), backlog1 has priority 1 (older)
-	// backlog2 must come before backlog1!
+	// VERIFY 3: Backlog list order (priority 1 first, 0 last, then age ASC) and bundle link
+	// backlog1 has priority 1 (older), backlog2 has priority 9 (newer)
+	// backlog1 must come before backlog2!
 	if len(status.Backlog) != 2 {
 		t.Fatalf("got len(Backlog)=%d, want 2", len(status.Backlog))
 	}
-	if status.Backlog[0].ID != backlog2.ID {
-		t.Errorf("Backlog[0].ID=%d (priority %d), want backlog2 %d (priority 9)",
-			status.Backlog[0].ID, status.Backlog[0].Priority, backlog2.ID)
+	if status.Backlog[0].ID != backlog1.ID {
+		t.Errorf("Backlog[0].ID=%d (priority %d), want backlog1 %d (priority 1)",
+			status.Backlog[0].ID, status.Backlog[0].Priority, backlog1.ID)
 	}
-	if status.Backlog[1].ID != backlog1.ID {
-		t.Errorf("Backlog[1].ID=%d (priority %d), want backlog1 %d (priority 1)",
-			status.Backlog[1].ID, status.Backlog[1].Priority, backlog1.ID)
+	if status.Backlog[1].ID != backlog2.ID {
+		t.Errorf("Backlog[1].ID=%d (priority %d), want backlog2 %d (priority 9)",
+			status.Backlog[1].ID, status.Backlog[1].Priority, backlog2.ID)
 	}
 	// backlog1 is child of bundleParent -> check bundle link
-	if status.Backlog[1].BundleID == nil || *status.Backlog[1].BundleID != bundleParent.ID {
-		t.Errorf("Backlog[1].BundleID=%v, want %d", status.Backlog[1].BundleID, bundleParent.ID)
+	if status.Backlog[0].BundleID == nil || *status.Backlog[0].BundleID != bundleParent.ID {
+		t.Errorf("Backlog[0].BundleID=%v, want %d", status.Backlog[0].BundleID, bundleParent.ID)
 	}
-	if status.Backlog[1].BundleTitle != bundleParent.Title {
-		t.Errorf("Backlog[1].BundleTitle=%q, want %q", status.Backlog[1].BundleTitle, bundleParent.Title)
+	if status.Backlog[0].BundleTitle != bundleParent.Title {
+		t.Errorf("Backlog[0].BundleTitle=%q, want %q", status.Backlog[0].BundleTitle, bundleParent.Title)
 	}
 
 	// VERIFY 4: Movement (today and 7 prior days = 8 days in KST)

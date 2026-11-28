@@ -349,7 +349,7 @@ func tasksCmdE(args []string, out, errout io.Writer) error {
 	titleKo := fs.String("title-ko", "", "Korean title translation")
 	bodyKo := fs.String("body-ko", "", "Korean body translation")
 	kind := fs.String("kind", "implement", "task kind")
-	priority := fs.Int("priority", 0, "higher is first")
+	priority := fs.Int("priority", 0, "1 urgent, 2 high, 3 normal, 4 low, 0 none; lists show 1 first and 0 last")
 	expected := fs.String("expected", "", "expected task duration (for example 4h or 1d; tasks add only)")
 	by := fs.String("by", "", "session label")
 	to := fs.String("to", "", "target state")

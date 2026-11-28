@@ -387,8 +387,9 @@ progress counts in both. `waiting` is triage, backlog and unstarted; `done` is
 merged, deployed and completed; dropped and duplicate work is in neither. A
 task is blocked while a `blocks` relation from an open task points at it, and
 overdue while its due date is before `as_of`. Assignees are the claimers of
-open tasks (up to 10); the top blocked and overdue lists hold 5 tasks per
-project, highest priority and earliest due first. `task_states` derives the state graph, categories, terminal
+open tasks (up to 10); the top blocked list holds 5 tasks per project in priority order
+(1 urgent, 2 high, 3 normal, 4 low, 0 none; 1 first, 0 last) and the
+overdue list holds 5 per project, earliest due first. `task_states` derives the state graph, categories, terminal
 flags and closure requirements from the tables the store enforces, never from a
 second copy in this package.
 

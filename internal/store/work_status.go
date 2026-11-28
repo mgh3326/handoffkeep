@@ -154,13 +154,17 @@ func WorkStatusMovementDays(now time.Time, created, closed map[string]int) []Wor
 // BuildWorkStatus classifies the rows into counts per project and state
 // group, the in-work list and the backlog list. It is pure, so the console
 // can build the same document from YouTrack's rows (hk 4430). The backlog
-// keeps priority DESC, created ASC, id ASC; in-work is newest since first.
+// keeps priority 1, 2, 3, ... then 0 last, created ASC, id ASC; in-work is
+// newest since first.
 func BuildWorkStatus(now time.Time, rows []WorkStatusRow, in WorkStatusInputs) *WorkStatus {
 	rows = append([]WorkStatusRow(nil), rows...)
 	sort.SliceStable(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]
+		if (a.Priority == 0) != (b.Priority == 0) {
+			return b.Priority == 0
+		}
 		if a.Priority != b.Priority {
-			return a.Priority > b.Priority
+			return a.Priority < b.Priority
 		}
 		if !a.CreatedAt.Equal(b.CreatedAt) {
 			return a.CreatedAt.Before(b.CreatedAt)
@@ -342,7 +346,7 @@ func (s *Store) ReadWorkStatus(ctx context.Context, now time.Time) (*WorkStatus,
 			LIMIT 1
 		) cp ON true
 		WHERE t.state = ANY($1)
-		ORDER BY t.priority DESC, t.created_at ASC, t.id ASC`, workStatusRowsSQLMySQL), workStatusStateArgs(s)...)
+		ORDER BY t.priority_rank, t.created_at, t.id`, workStatusRowsSQLMySQL), workStatusStateArgs(s)...)
 	if err != nil {
 		return nil, err
 	}
@@ -852,7 +856,7 @@ var workStatusRowsSQLMySQL = "SELECT t.id, t.title, t.project, t.state, t.priori
 			LIMIT 1
 		) cp ON true
 		WHERE t.state IN (` + placeholders(len(WorkStatusStates)) + `)
-		ORDER BY t.priority DESC, t.created_at ASC, t.id ASC`
+		ORDER BY t.priority_rank, t.created_at, t.id`
 
 // workStatusOverlaySQLMySQL is the work status overlay query for MySQL with an
 // IN list of n task ids.

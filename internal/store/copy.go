@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -371,11 +372,25 @@ func CopyStore(ctx context.Context, fromURL, toURL string, selected []string, ve
 	return report, nil
 }
 
+// copyDerivedColumns are columns each side computes from its own row, so the
+// copy never carries them: the schema check ignores them on both sides.
+// tasks.priority_rank is a stored generated column (20261129-task-priority-rank).
+var copyDerivedColumns = map[string][]string{"tasks": {"priority_rank"}}
+
 func copySchemaMatches(table string, actual, expected []string) bool {
 	if table == "sync_log" {
 		filtered := make([]string, 0, len(actual))
 		for _, col := range actual {
 			if col != "txid" && col != "txn" {
+				filtered = append(filtered, col)
+			}
+		}
+		actual = filtered
+	}
+	if derived := copyDerivedColumns[table]; len(derived) > 0 {
+		filtered := make([]string, 0, len(actual))
+		for _, col := range actual {
+			if !slices.Contains(derived, col) {
 				filtered = append(filtered, col)
 			}
 		}
