@@ -25,9 +25,16 @@ Reads are open to every authenticated client.
 `HANDOFFKEEP_JOB_OWNER_<CLIENT>=1` in the auth file makes a client a
 job-owner writer (hk 7169). It is the one exception to the host rule: on a
 record whose host the client holds no `HANDOFFKEEP_HOSTS_` line for, the
-client may send an update that sets only `owner` and/or `expected_owner`
-(the owner fence, below). Any other field in that update, including `state`,
-`result` or `usage`, still returns `403 job_host_forbidden`. Claims and quota
+client may send an update that sets only the owner pair: `owner` and
+`expected_owner` together (the owner fence, below). An update with `owner`
+alone, `expected_owner` alone, or either half plus any other field returns
+`403 job_host_forbidden`, and so does any other field such as `state`,
+`result` or `usage`. Both halves are required because the grant is a
+compare-and-swap: `expected_owner` conditions the write on the stored owner,
+so a grant holder cannot write the fence unconditionally, and an
+`expected_owner`-only write, which sets no owner but still bumps
+`updated_at`, cannot refresh a job's task activity on a host the client has
+no grant for. Claims and quota
 presence are unchanged by the grant.
 
 The value must be exactly `1`. A line for a client without a token is

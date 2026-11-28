@@ -234,12 +234,14 @@ func (u JobUpdate) terminalOnly() bool {
 	return u.lateWrite() && u.noOtherWrite()
 }
 
-// OwnerPairOnly reports an update that sets nothing but the owner fence:
-// owner and/or expected_owner, at least one of them. It is the only write a
+// OwnerPairOnly reports an update that sets nothing but the owner fence, and
+// sets both halves of it: owner and expected_owner. It is the only write a
 // job-owner grant may make on a host the client holds no host grant for (hk
-// 7169). The fence rules still apply to it in UpdateJob.
+// 7169). expected_owner is required so the grant is a compare-and-swap: an
+// owner alone would write the fence with no condition on the stored owner.
+// The fence rules still apply to it in UpdateJob.
 func (u JobUpdate) OwnerPairOnly() bool {
-	return (u.Owner != nil || u.ExpectedOwner != nil) && !u.lateWrite() && u.noOtherWrite()
+	return u.Owner != nil && u.ExpectedOwner != nil && !u.lateWrite() && u.noOtherWrite()
 }
 
 // lateWrite reports a write from the terminal late-write set.
