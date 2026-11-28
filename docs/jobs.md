@@ -35,7 +35,10 @@ dropped; a line with an empty client id, an unknown client or any other value
 is logged as `api.job_owner_grants_skipped` and grants nothing. A client with
 no such line keeps the host rule alone. Every fence rule still applies to the
 owner write. A deployment that grants the job-owner writer must add the line
-after it deploys this release; no migration is needed.
+after it deploys this release; no migration is needed. Remove the line before
+rolling back to a release that predates this grant: that release's auth loader
+refuses any unknown `KEY=value` line, so it will not start while the line is
+present.
 
 ## Routes
 
