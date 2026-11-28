@@ -20,6 +20,23 @@ come from a client granted that same host. Any client granted a host may
 write for it, so a second client that shares the grant can take over.
 Reads are open to every authenticated client.
 
+### Job-owner grant
+
+`HANDOFFKEEP_JOB_OWNER_<CLIENT>=1` in the auth file makes a client a
+job-owner writer (hk 7169). It is the one exception to the host rule: on a
+record whose host the client holds no `HANDOFFKEEP_HOSTS_` line for, the
+client may send an update that sets only `owner` and/or `expected_owner`
+(the owner fence, below). Any other field in that update, including `state`,
+`result` or `usage`, still returns `403 job_host_forbidden`. Claims and quota
+presence are unchanged by the grant.
+
+The value must be exactly `1`. A line for a client without a token is
+dropped; a line with an empty client id, an unknown client or any other value
+is logged as `api.job_owner_grants_skipped` and grants nothing. A client with
+no such line keeps the host rule alone. Every fence rule still applies to the
+owner write. A deployment that grants the job-owner writer must add the line
+after it deploys this release; no migration is needed.
+
 ## Routes
 
 - `POST /v1/jobs` — `{job_id, task_id, host, at}` claims an id. A new claim
