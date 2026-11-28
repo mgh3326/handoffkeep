@@ -48,6 +48,12 @@ func TestTaskPriorityRankPlansUseRankKeys(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The tasks trigger writes a sync_log row per insert with no sync_id, which
+	// only the store's own sync path assigns. This database is this test's
+	// alone, so the rows the raw inserts left behind are removed.
+	if _, err := s.db().Exec(ctx, "DELETE FROM sync_log WHERE sync_id IS NULL"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.db().Exec(ctx, "ANALYZE TABLE tasks"); err != nil {
 		t.Fatal(err)
 	}
