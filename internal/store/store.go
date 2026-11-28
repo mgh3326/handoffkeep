@@ -3361,7 +3361,7 @@ func (s *Store) ListTasksFiltered(ctx context.Context, tq TaskQuery) ([]Task, er
 	case tq.AfterID != nil || tq.ChangeID != nil:
 		q += " ORDER BY id ASC LIMIT " + ph()
 	default:
-		q += " ORDER BY priority DESC,created_at ASC,id ASC LIMIT " + ph()
+		q += " ORDER BY (priority = 0),priority,created_at,id LIMIT " + ph()
 	}
 	rows, err := s.db().Query(ctx, q, args...)
 	if err != nil {

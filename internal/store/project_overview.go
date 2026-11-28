@@ -222,7 +222,7 @@ func projectBlockedRows(ctx context.Context, tx transaction, out []ProjectOvervi
 		SELECT t.project,t.id,t.title,t.priority,
 		  (SELECT ARRAY_AGG(b.id ORDER BY b.id) FROM task_relations r JOIN tasks b ON b.id=r.src_id
 		     WHERE r.kind='blocks' AND r.dst_id=t.id AND r.archived_at IS NULL AND b.state NOT IN (`+settledStatesSQL+`)) AS blocked_by,
-		  ROW_NUMBER() OVER (PARTITION BY t.project ORDER BY t.priority DESC,t.id) AS rn
+		  ROW_NUMBER() OVER (PARTITION BY t.project ORDER BY (t.priority = 0),t.priority,t.id) AS rn
 		FROM tasks t WHERE t.project IS NOT NULL AND t.state NOT IN (`+settledStatesSQL+`) AND `+openBlockedSQL+`
 		) x WHERE rn <= $1 ORDER BY project,rn`, projectReasonLimit)
 	if err != nil {
@@ -249,7 +249,7 @@ func projectBlockedRows(ctx context.Context, tx transaction, out []ProjectOvervi
 func projectBlockedRowsMySQL(ctx context.Context, tx transaction, out []ProjectOverview, index map[string]int) error {
 	rows, err := tx.Query(ctx, `SELECT project,id,title,priority FROM (
 		SELECT t.project,t.id,t.title,t.priority,
-		  ROW_NUMBER() OVER (PARTITION BY t.project ORDER BY t.priority DESC,t.id) AS rn
+		  ROW_NUMBER() OVER (PARTITION BY t.project ORDER BY (t.priority = 0),t.priority,t.id) AS rn
 		FROM tasks t WHERE t.project IS NOT NULL AND t.state NOT IN (`+settledStatesSQL+`) AND `+openBlockedSQL+`
 		) x WHERE rn <= ? ORDER BY project,rn`, projectReasonLimit)
 	if err != nil {
