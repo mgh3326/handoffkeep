@@ -14,6 +14,17 @@ func (s Server) jobHostAllowed(client, host string) bool {
 	return s.HostGrants.Allows(client, host)
 }
 
+// jobUpdateAllowed: a host grant lets the client write any field of a record
+// on that host. Without one, a job-owner grant (HANDOFFKEEP_JOB_OWNER_) lets it
+// write the owner fence alone, so the hub can adopt jobs from every host
+// (hk 7169). Every other field from such a client is still refused.
+func (s Server) jobUpdateAllowed(client, host string, u store.JobUpdate) bool {
+	if s.jobHostAllowed(client, host) {
+		return true
+	}
+	return s.JobOwners.Allows(client) && u.OwnerPairOnly()
+}
+
 // jobClaim is POST /v1/jobs: {job_id, task_id, host} claims an id on the
 // executing host. An identical replay answers 200, a different claim on a
 // taken id answers 409 job_id_taken.
@@ -74,8 +85,9 @@ func (s Server) jobUpdate(w http.ResponseWriter, r *http.Request) {
 		appErr(w, r, err)
 		return
 	}
-	// The record's host decides which clients may write it; the row is
-	// fetched here so a forbidden write never reaches the store.
+	// The record's host and the update's fields decide whether the client may
+	// write it; the row is fetched here so a forbidden write never reaches the
+	// store.
 	j, found, err := s.Service.Store.GetJob(r.Context(), id)
 	if err != nil {
 		appErr(w, r, err)
@@ -85,7 +97,7 @@ func (s Server) jobUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
-	if !s.jobHostAllowed(client, j.Host) {
+	if !s.jobUpdateAllowed(client, j.Host, input) {
 		writeError(w, http.StatusForbidden, "job_host_forbidden")
 		return
 	}

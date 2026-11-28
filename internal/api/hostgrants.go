@@ -80,6 +80,60 @@ func parseHostGrants(data string, tokens Tokens) HostGrants {
 	return grants
 }
 
+// jobOwnerGrantPrefix starts an auth-file line that makes a client a job-owner
+// writer: HANDOFFKEEP_JOB_OWNER_<CLIENT>=1. Such a client may write the owner
+// fence (owner, expected_owner) on a job of any host, and only that, on a host
+// it holds no HANDOFFKEEP_HOSTS_ line for (hk 7169).
+const jobOwnerGrantPrefix = "HANDOFFKEEP_JOB_OWNER_"
+
+// JobOwnerGrants is the set of client ids that hold the job-owner grant.
+type JobOwnerGrants map[string]bool
+
+// Allows reports whether client holds the job-owner grant.
+func (g JobOwnerGrants) Allows(client string) bool {
+	return g[client]
+}
+
+// LoadJobOwnerGrants reads the HANDOFFKEEP_JOB_OWNER_<CLIENT> lines of the auth
+// file. Like the host grants, a bad line is logged and skipped, never a
+// startup error, and a line for a client without a token is dropped. The only
+// value that grants is 1; any other value is a bad line and grants nothing, so
+// the default for every client is no job-owner grant.
+func LoadJobOwnerGrants(path string, tokens Tokens) (JobOwnerGrants, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return parseJobOwnerGrants(string(b), tokens), nil
+}
+
+func parseJobOwnerGrants(data string, tokens Tokens) JobOwnerGrants {
+	grants := JobOwnerGrants{}
+	for _, line := range strings.Split(data, "\n") {
+		line = strings.TrimSpace(line)
+		k, v, ok := strings.Cut(line, "=")
+		id, isOwner := strings.CutPrefix(k, jobOwnerGrantPrefix)
+		if !isOwner {
+			continue
+		}
+		id = strings.TrimSpace(id)
+		if id == "" {
+			log.Printf("api.job_owner_grants_skipped reason=invalid_line line=%q", line)
+			continue
+		}
+		if _, known := tokens[id]; !known {
+			log.Printf("api.job_owner_grants_skipped reason=unknown_client client=%q", id)
+			continue
+		}
+		if !ok || strings.TrimSpace(v) != "1" {
+			log.Printf("api.job_owner_grants_skipped reason=invalid_line client=%q line=%q", id, line)
+			continue
+		}
+		grants[id] = true
+	}
+	return grants
+}
+
 // parseHostList splits a comma-separated list of host ids. Any empty or
 // malformed entry makes the whole list invalid.
 func parseHostList(v string) ([]string, bool) {

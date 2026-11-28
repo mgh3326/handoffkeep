@@ -234,6 +234,14 @@ func (u JobUpdate) terminalOnly() bool {
 	return u.lateWrite() && u.noOtherWrite()
 }
 
+// OwnerPairOnly reports an update that sets nothing but the owner fence:
+// owner and/or expected_owner, at least one of them. It is the only write a
+// job-owner grant may make on a host the client holds no host grant for (hk
+// 7169). The fence rules still apply to it in UpdateJob.
+func (u JobUpdate) OwnerPairOnly() bool {
+	return (u.Owner != nil || u.ExpectedOwner != nil) && !u.lateWrite() && u.noOtherWrite()
+}
+
 // lateWrite reports a write from the terminal late-write set.
 func (u JobUpdate) lateWrite() bool {
 	return u.Usage != nil || u.Skills != nil || u.SkillsSupported != nil || u.ReportDoc != nil || u.ReportSHA256 != nil
