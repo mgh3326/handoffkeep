@@ -194,9 +194,15 @@ function HostCard({ host, live, onChanged }: { host: FleetStatusHost; live: Live
         ) : (
           <span className="hk-chip hk-chip--neutral">전원 정보 없음</span>
         )}
-        <span className={`hk-chip ${accepting ? "hk-chip--done" : "hk-chip--input"}`} title={acceptTitle}>
-          {accepting ? "스폰 수락" : "스폰 안 받음"}
-        </span>
+        {live.state === "failed" ? (
+          <span className="hk-chip hk-chip--neutral" title="실시간 전원 정보를 읽지 못해 스폰 여부를 알 수 없습니다">
+            스폰 여부 확인 불가
+          </span>
+        ) : (
+          <span className={`hk-chip ${accepting ? "hk-chip--done" : "hk-chip--input"}`} title={acceptTitle}>
+            {accepting ? "스폰 수락" : "스폰 안 받음"}
+          </span>
+        )}
       </div>
       <div className="fs-host-meta">
         <span>

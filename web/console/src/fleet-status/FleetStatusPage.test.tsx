@@ -353,6 +353,9 @@ describe("FleetStatusPage live power", () => {
     expect(within(hosts).queryByText("전원 연결")).toBeNull();
     expect(within(hosts).queryByRole("switch")).toBeNull();
     expect(within(hosts).getByText(/실시간 전원 정보를 읽지 못했습니다 \(status_500\)/)).toBeTruthy();
+    expect(within(hosts).queryByText("스폰 수락")).toBeNull();
+    expect(within(hosts).queryByText("스폰 안 받음")).toBeNull();
+    expect(within(hosts).getAllByText("스폰 여부 확인 불가")).toHaveLength(2);
   });
 
   it("gives machine-a and machine-a-alt their own rows and their own switches", async () => {
@@ -400,6 +403,9 @@ describe("FleetStatusPage live power", () => {
     expect(within(hostCard(hosts, "node-a")).queryByText("배터리")).toBeNull();
     expect(within(hostCard(hosts, "node-a")).getByText("전원 확인 실패")).toBeTruthy();
     expect(within(hosts).queryByText("배터리라 스폰 안 받음")).toBeNull();
+    // The accept verdict depends on the unread power, so it is unknown too.
+    expect(within(hostCard(hosts, "node-a")).queryByText("스폰 수락")).toBeNull();
+    expect(within(hostCard(hosts, "node-a")).getByText("스폰 여부 확인 불가")).toBeTruthy();
   });
 
   it("treats a payload without the power block as malformed", async () => {
