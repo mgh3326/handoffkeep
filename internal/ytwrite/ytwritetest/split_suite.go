@@ -950,6 +950,13 @@ func RunSplitProtocol(t *testing.T, nl NewSplitLedger) {
 		if n := e.part(op, 2); n != 0 {
 			t.Fatalf("part 2 made %d times by a stopped step", n)
 		}
+		// The final drive runs under the default window. Its marks are real
+		// time, so a 30ms window they overrun on a loaded runner fails the
+		// apply as "remote deadline passed during its mark" (hk 7298). The
+		// settlement proof above is the stopped step, which keeps the 30ms
+		// window and the work deadline it times.
+		e.dispatch = 0
+		e.restart(ctxSettleLedger{splitLedger: e.ledger.(splitLedger)})
 		e.clock.Advance(time.Hour)
 		e.drive()
 		got := e.wantState(op, ytwrite.StateApplied, "")
