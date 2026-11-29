@@ -30,9 +30,10 @@ const (
 	baseBackoff   = 30 * time.Second
 	maxBackoff    = 10 * time.Minute
 	batchSize     = 200
-	// hubLaneTextMaxBytes is the current panewire relay ingress limit. Handoffkeep
-	// stores the full outbox text; this cap applies only to the forwarded copy.
-	hubLaneTextMaxBytes = 2048
+	// hubLaneTextMaxBytes is the panewire relay ingress limit, shared with the
+	// store, which splits a drift delivery to fit it. Handoffkeep stores the full
+	// outbox text; this cap applies only to the forwarded copy.
+	hubLaneTextMaxBytes = store.LaneTextMaxBytes
 	laneTextMarker      = "… [truncated; full text in hk]"
 	// label is the hub's name for this sender.
 	label = "hk-outbox"
