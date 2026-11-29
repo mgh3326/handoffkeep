@@ -950,6 +950,12 @@ func RunSplitProtocol(t *testing.T, nl NewSplitLedger) {
 		if n := e.part(op, 2); n != 0 {
 			t.Fatalf("part 2 made %d times by a stopped step", n)
 		}
+		// The stopped step must be the one the hook marks: if the first
+		// recovery read failed, reconcile_failed would hold and the hook
+		// would never fire, leaving the settlement untested.
+		if hook.after != nil {
+			t.Fatal("step 0's mark never ran")
+		}
 		// The final drive runs under the default window. Its marks are real
 		// time, so a 30ms window they overrun on a loaded runner fails the
 		// apply as "remote deadline passed during its mark" (hk 7298). The
