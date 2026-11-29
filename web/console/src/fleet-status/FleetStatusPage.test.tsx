@@ -5,6 +5,7 @@ import { parseFleetStatus } from "./api";
 import { FleetStatusPage } from "./FleetStatusPage";
 import { goldenSnapshot } from "./fixture";
 import type {
+  FleetStatusParked,
   FleetStatusPower,
   FleetStatusPowerHost,
   FleetStatusResponse,
@@ -36,6 +37,30 @@ function batteryRow(overrides: Partial<FleetStatusPowerHost> = {}): FleetStatusP
     ...overrides,
   };
 }
+
+function parkedEntry(overrides: Partial<FleetStatusParked> = {}): FleetStatusParked {
+  return {
+    request_id: "6a3f",
+    job: "athk7274-aside-runner",
+    task_id: 7274,
+    owner_lane: "auto_trader-design",
+    host: "mac-work",
+    reason: "host_not_accepting(on_battery)",
+    since: "2026-11-29T05:10:02Z",
+    next_check_at: "2026-11-29T05:12:02Z",
+    urgent: false,
+    ...overrides,
+  };
+}
+
+/** The golden snapshot with a third host, so a parked entry has a card. */
+const withMacWork: FleetStatusSnapshot = {
+  ...goldenSnapshot,
+  hosts: [
+    ...goldenSnapshot.hosts,
+    { host: "mac-work", connected: true, accepting: true, lanes_used: 0, lanes_cap: 4 },
+  ],
+};
 
 /** The host card whose name is `machine`, inside the hosts region. */
 function hostCard(region: HTMLElement, machine: string): HTMLElement {
@@ -443,6 +468,92 @@ describe("FleetStatusPage live power", () => {
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(screen.getByText(/불러오지 못했습니다/)).toBeTruthy();
     expect(() => parseFleetStatus({ snapshot: null })).toThrow(/root\.power/);
+  });
+});
+
+describe("FleetStatusPage parked spawn requests", () => {
+  it("shows an on_battery request with its 해소 방법 and counts it on the host card", async () => {
+    serve(withSnapshot({ ...withMacWork, parked: [parkedEntry()] }, powerOf([batteryRow({ machine_id: "mac-work" })])));
+    render(<FleetStatusPage />);
+
+    const section = await screen.findByRole("region", { name: "사람이 필요한 대기 스폰" });
+    expect(within(section).getByText("mac-work")).toBeTruthy();
+    expect(within(section).getByText("배터리 사용 중")).toBeTruthy();
+    expect(within(section).getByText("해소 방법: 전원을 연결하거나 이 호스트의 배터리 스폰 스위치를 켭니다.")).toBeTruthy();
+    expect(within(section).getByText("athk7274-aside-runner")).toBeTruthy();
+    expect(within(section).getByRole("link", { name: "작업 #7274" }).getAttribute("href")).toBe("/ui/tasks/7274");
+    expect(within(section).getByText("auto_trader-design")).toBeTruthy();
+    expect(within(section).getByText("2026-11-29 05:10 UTC")).toBeTruthy();
+    expect(within(section).queryByText("긴급")).toBeNull();
+
+    const hosts = screen.getByRole("region", { name: "호스트" });
+    const count = within(hostCard(hosts, "mac-work")).getByRole("link", { name: "대기 1" });
+    expect(count.getAttribute("href")).toBe("#fs-parked");
+    // Only mac-work carries the request; the other cards show no count.
+    expect(within(hostCard(hosts, "node-a")).queryByText(/대기 \d/)).toBeNull();
+  });
+
+  it("shows the urgent chip and 호스트 없음 for a request with no host", async () => {
+    serve(withSnapshot({ ...goldenSnapshot, parked: [parkedEntry({ request_id: "r2", host: "", urgent: true })] }));
+    render(<FleetStatusPage />);
+
+    const section = await screen.findByRole("region", { name: "사람이 필요한 대기 스폰" });
+    expect(within(section).getByText("호스트 없음")).toBeTruthy();
+    expect(within(section).getByText("긴급")).toBeTruthy();
+  });
+
+  it("parses the pool out of login_missing and names it in the label", async () => {
+    serve(withSnapshot({ ...goldenSnapshot, parked: [parkedEntry({ request_id: "r3", reason: "login_missing(claude)", host: "" })] }));
+    render(<FleetStatusPage />);
+
+    const section = await screen.findByRole("region", { name: "사람이 필요한 대기 스폰" });
+    expect(within(section).getByText("claude 로그인 없음")).toBeTruthy();
+    expect(within(section).getByText("해소 방법: 그 호스트에서 claude에 로그인합니다.")).toBeTruthy();
+  });
+
+  it("shows an unknown reason code raw with 알 수 없는 사유", async () => {
+    serve(withSnapshot({ ...goldenSnapshot, parked: [parkedEntry({ request_id: "r4", reason: "future_code(x)" })] }));
+    render(<FleetStatusPage />);
+
+    const section = await screen.findByRole("region", { name: "사람이 필요한 대기 스폰" });
+    expect(within(section).getByText("알 수 없는 사유")).toBeTruthy();
+    expect(within(section).getByText("future_code(x)")).toBeTruthy();
+  });
+
+  it("shows the not-reported state when the hub has no parked key", async () => {
+    serve(withSnapshot(goldenSnapshot));
+    render(<FleetStatusPage />);
+
+    const section = await screen.findByRole("region", { name: "사람이 필요한 대기 스폰" });
+    expect(within(section).getByText("허브가 아직 대기 스폰을 보고하지 않습니다")).toBeTruthy();
+    expect(within(section).queryByText("사람이 필요한 대기 스폰 없음")).toBeNull();
+  });
+
+  it("shows the none state for a present empty array", async () => {
+    serve(withSnapshot({ ...goldenSnapshot, parked: [] }));
+    render(<FleetStatusPage />);
+
+    const section = await screen.findByRole("region", { name: "사람이 필요한 대기 스폰" });
+    expect(within(section).getByText("사람이 필요한 대기 스폰 없음")).toBeTruthy();
+    expect(within(section).queryByText("허브가 아직 대기 스폰을 보고하지 않습니다")).toBeNull();
+  });
+
+  it("says there are more when parked_truncated is set", async () => {
+    serve(withSnapshot({ ...goldenSnapshot, parked: [parkedEntry()], parked_truncated: true }));
+    render(<FleetStatusPage />);
+
+    const section = await screen.findByRole("region", { name: "사람이 필요한 대기 스폰" });
+    expect(within(section).getByText(/더 많은 대기 스폰이 있습니다/)).toBeTruthy();
+  });
+
+  it("refuses a malformed parked entry instead of rendering it as empty", () => {
+    const wire = (parked: unknown) => ({ snapshot: { ...goldenSnapshot, parked }, power: LIVE_OK });
+    expect(() => parseFleetStatus(wire([{ ...parkedEntry(), request_id: undefined }]))).toThrow(/parked\[0\]\.request_id/);
+    expect(() => parseFleetStatus(wire([{ ...parkedEntry(), urgent: "yes" }]))).toThrow(/parked\[0\]\.urgent/);
+    expect(() => parseFleetStatus(wire({}))).toThrow(/parked is not an array/);
+    expect(() => parseFleetStatus({ ...withSnapshot(goldenSnapshot), snapshot: { ...goldenSnapshot, parked_truncated: "yes" } })).toThrow(
+      /parked_truncated/,
+    );
   });
 });
 

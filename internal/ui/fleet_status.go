@@ -31,6 +31,28 @@ type fleetStatusSnapshot struct {
 	Hosts []fleetStatusHost  `json:"hosts"`
 	Quota []fleetStatusQuota `json:"quota"`
 	Plan  []fleetStatusPlan  `json:"plan"`
+	// Parked lists only the spawn requests parked for a reason that needs a
+	// person (hk 7317's class needs_person). It is nil when the hub does not
+	// report parks yet — the key is absent, which the page shows as "not
+	// reported" — and a present array, empty or not, otherwise. Do not
+	// normalize it to an empty array: that would hide the absent state.
+	Parked          []fleetStatusParked `json:"parked"`
+	ParkedTruncated bool                `json:"parked_truncated"`
+}
+
+// fleetStatusParked is one parked spawn request, oldest first in the hub's
+// list. Host is "" when no pinned host or refusal names the cause; TaskID is
+// 0 when the request has no hk task.
+type fleetStatusParked struct {
+	RequestID   string    `json:"request_id"`
+	Job         string    `json:"job"`
+	TaskID      int64     `json:"task_id"`
+	OwnerLane   string    `json:"owner_lane"`
+	Host        string    `json:"host"`
+	Reason      string    `json:"reason"`
+	Since       time.Time `json:"since"`
+	NextCheckAt time.Time `json:"next_check_at"`
+	Urgent      bool      `json:"urgent"`
 }
 
 type fleetStatusHost struct {
@@ -221,6 +243,20 @@ func (s *fleetStatusSnapshot) validate() error {
 	for _, plan := range s.Plan {
 		if plan.Grade == "" || plan.T == "" || plan.Outcome == "" {
 			return errors.New("plan row missing grade, scale or outcome")
+		}
+	}
+	for _, parked := range s.Parked {
+		if parked.RequestID == "" || parked.Job == "" || parked.OwnerLane == "" || parked.Reason == "" {
+			return errors.New("parked entry missing request_id, job, owner_lane or reason")
+		}
+		if parked.TaskID < 0 {
+			return errors.New("parked entry has a negative task_id")
+		}
+		if parked.Since.IsZero() {
+			return errors.New("parked entry missing since")
+		}
+		if parked.NextCheckAt.IsZero() {
+			return errors.New("parked entry missing next_check_at")
 		}
 	}
 	return nil
