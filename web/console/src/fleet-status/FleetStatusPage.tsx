@@ -226,7 +226,7 @@ function HostsSection({
         <span className="fs-section-note">연결 · 전원 · 스폰 수락 · 레인 사용량</span>
       </div>
       {!power.ok ? (
-        <p className="fs-stale" role="alert">
+        <p className="fs-stale" role="status">
           실시간 전원 정보를 읽지 못했습니다 ({power.error ?? "unknown"}). 전원 값은 읽기가 성공할 때까지 표시하지 않습니다.
         </p>
       ) : null}
@@ -423,7 +423,13 @@ function SnapshotView({
           {" "}· 아래 값은 마지막 스냅샷 기준입니다.
         </p>
       ) : null}
-      <HostsSection snapshot={snapshot} power={power} onChanged={onChanged} />
+      {/* A failed refresh keeps the last snapshot, but its power readings are
+          not current: hide them until a read succeeds. */}
+      <HostsSection
+        snapshot={snapshot}
+        power={refreshFailed ? { ok: false, error: "refresh_failed", hosts: [] } : power}
+        onChanged={onChanged}
+      />
       <QuotaSection snapshot={snapshot} snapAge={snapAge} />
       <PlanSection snapshot={snapshot} />
     </div>

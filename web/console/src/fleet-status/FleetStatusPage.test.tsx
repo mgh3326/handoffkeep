@@ -383,6 +383,25 @@ describe("FleetStatusPage live power", () => {
     expect(within(hostCard(hosts, "machine-a-alt")).queryByText("배터리라 스폰 안 받음")).toBeNull();
   });
 
+  it("hides the earlier power reading when a refresh fails", async () => {
+    serve(withSnapshot(goldenSnapshot, powerOf([batteryRow()])));
+    render(<FleetStatusPage />);
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    expect(within(hostCard(hosts, "node-a")).getByRole("switch")).toBeTruthy();
+
+    serve({ error: "internal_error" }, 500);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(within(hostCard(hosts, "node-a")).queryByRole("switch")).toBeNull());
+    expect(within(hostCard(hosts, "node-a")).queryByText("배터리")).toBeNull();
+    expect(within(hostCard(hosts, "node-a")).getByText("전원 확인 실패")).toBeTruthy();
+    expect(within(hosts).queryByText("배터리라 스폰 안 받음")).toBeNull();
+  });
+
   it("treats a payload without the power block as malformed", async () => {
     serve({ snapshot: null });
     render(<FleetStatusPage />);

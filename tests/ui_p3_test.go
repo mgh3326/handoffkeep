@@ -413,6 +413,26 @@ func TestUIP3ServiceIdentityBoundaryAndFailClosed(t *testing.T) {
 	})
 }
 
+// p3BatteryWrite sends an operator (email identity) battery-spawn write with
+// the Origin, CSRF header and cookie the console requires for email writes.
+func p3BatteryWrite(t *testing.T, client *http.Client, rawURL, origin, assertion string, cookie *http.Cookie, csrf string, body []byte) *http.Response {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, rawURL, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Cf-Access-Jwt-Assertion", assertion)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", origin)
+	req.Header.Set("X-CSRF-Token", csrf)
+	req.AddCookie(cookie)
+	response, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return response
+}
+
 func TestUIP3BatterySpawnEmailCSRFAndHubProxy(t *testing.T) {
 	s := uiStore(t)
 	fixture := newUIJWTFixture(t)
@@ -496,20 +516,20 @@ func TestUIP3BatterySpawnEmailCSRFAndHubProxy(t *testing.T) {
 		t.Fatalf("service write reached hub calls=%d", hub.calls())
 	}
 	hub.set("battery", http.StatusBadRequest, `{"error":"fixture_bad"}`)
-	response = p3Request(t, h.Client(), http.MethodPost, h.URL+path, email, payload, "application/json")
+	response = p3BatteryWrite(t, h.Client(), h.URL+path, h.URL, email, cookie, csrf, payload)
 	if response.StatusCode != http.StatusBadRequest || responseText(t, response) != `{"error":"hub_rejected"}` {
 		t.Fatalf("hub 400 status=%d", response.StatusCode)
 	}
 	calls := hub.calls()
 	for _, machine := range []string{"Machine-A", strings.Repeat("a", 33), "a_b"} {
-		response = p3Request(t, h.Client(), http.MethodPost, h.URL+"/ui/api/nodes/"+machine+"/battery-spawn", email, payload, "application/json")
+		response = p3BatteryWrite(t, h.Client(), h.URL+"/ui/api/nodes/"+machine+"/battery-spawn", h.URL, email, cookie, csrf, payload)
 		if response.StatusCode != http.StatusBadRequest {
 			body := responseText(t, response)
 			t.Fatalf("machine %q status=%d body=%q", machine, response.StatusCode, body)
 		}
 		_ = responseText(t, response)
 	}
-	response = p3Request(t, h.Client(), http.MethodPost, h.URL+path, email, []byte(`{"allow":true,"floor":1}`), "application/json")
+	response = p3BatteryWrite(t, h.Client(), h.URL+path, h.URL, email, cookie, csrf, []byte(`{"allow":true,"floor":1}`))
 	if response.StatusCode != http.StatusBadRequest {
 		body := responseText(t, response)
 		t.Fatalf("unknown field status=%d body=%q", response.StatusCode, body)
@@ -519,7 +539,7 @@ func TestUIP3BatterySpawnEmailCSRFAndHubProxy(t *testing.T) {
 		t.Fatalf("invalid battery-spawn reached hub calls=%d want=%d", hub.calls(), calls)
 	}
 	hub.server.Close()
-	response = p3Request(t, h.Client(), http.MethodPost, h.URL+path, email, payload, "application/json")
+	response = p3BatteryWrite(t, h.Client(), h.URL+path, h.URL, email, cookie, csrf, payload)
 	if response.StatusCode != http.StatusBadGateway || responseText(t, response) != `{"error":"hub_unavailable"}` {
 		t.Fatalf("hub unavailable status=%d", response.StatusCode)
 	}
