@@ -33,6 +33,13 @@ function optionalText(o: Record<string, unknown>, key: string): string | undefin
   return typeof value === "string" ? value : undefined;
 }
 
+/** Absent means undefined; a present value must be a string, null included. */
+function optionalString(o: Record<string, unknown>, key: string, path: string): string | undefined {
+  if (!(key in o) || o[key] === undefined) return undefined;
+  const value = o[key];
+  return typeof value === "string" ? value : fail(`${path}.${key}`, "is not a string");
+}
+
 function num(o: Record<string, unknown>, key: string, path: string): number {
   const value = o[key];
   return typeof value === "number" && Number.isFinite(value)
@@ -125,7 +132,7 @@ function parsePowerHost(raw: unknown, path: string): FleetStatusPowerHost {
     machine_id: text(o, "machine_id", path),
     laptop: bool(o, "laptop", path),
     power_source: text(o, "power_source", path),
-    power_reported_at: optionalText(o, "power_reported_at"),
+    power_reported_at: optionalString(o, "power_reported_at", path),
     allow_on_battery: bool(o, "allow_on_battery", path),
     power_refusal: text(o, "power_refusal", path),
   };
@@ -135,7 +142,7 @@ function parsePower(raw: unknown, path: string): FleetStatusPower {
   const o = object(raw, path);
   return {
     ok: bool(o, "ok", path),
-    error: optionalText(o, "error"),
+    error: optionalString(o, "error", path),
     hosts: list(o.hosts, `${path}.hosts`, parsePowerHost),
   };
 }

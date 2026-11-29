@@ -108,7 +108,7 @@ func TestBatterySpawnRelaysExactBodyWithHubCredential(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatalf("body %q: %v", w.Body.String(), err)
 	}
-	if got != (batterySpawnResult{MachineID: "machine-a", AllowOnBattery: true, Changed: true}) {
+	if got.MachineID != "machine-a" || got.AllowOnBattery == nil || !*got.AllowOnBattery || got.Changed == nil || !*got.Changed {
 		t.Fatalf("result=%+v", got)
 	}
 	calls := fake.recorded()
@@ -140,6 +140,9 @@ func TestBatterySpawnMapsHubAnswers(t *testing.T) {
 		{"hub 500 is hub_error", http.StatusInternalServerError, `oops`, http.StatusBadGateway, "hub_error"},
 		{"hub 200 with another machine", http.StatusOK, `{"machine_id":"machine-a-alt","allow_on_battery":true,"changed":true}`, http.StatusBadGateway, "hub_invalid"},
 		{"hub 200 not json", http.StatusOK, `not json`, http.StatusBadGateway, "hub_invalid"},
+		{"hub 200 without allow_on_battery", http.StatusOK, `{"machine_id":"machine-a"}`, http.StatusBadGateway, "hub_invalid"},
+		{"hub 200 without changed", http.StatusOK, `{"machine_id":"m","allow_on_battery":false}`, http.StatusBadGateway, "hub_invalid"},
+		{"hub 200 with null changed", http.StatusOK, `{"machine_id":"machine-a","allow_on_battery":false,"changed":null}`, http.StatusBadGateway, "hub_invalid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := newBatteryFakeHub(t)
@@ -150,6 +153,23 @@ func TestBatterySpawnMapsHubAnswers(t *testing.T) {
 				t.Fatalf("status=%d body=%q want %d %s", w.Code, w.Body.String(), tc.wantStatus, tc.wantError)
 			}
 		})
+	}
+}
+
+func TestBatterySpawnAcceptsExplicitFalseFromHub(t *testing.T) {
+	fake := newBatteryFakeHub(t)
+	fake.setSwitch(http.StatusOK, `{"machine_id":"machine-a","allow_on_battery":false,"changed":false}`)
+	h := batteryHandler(fake.server.URL)
+	w := batterySpawnPost(t, h, batteryOperator, "/ui/api/nodes/machine-a/battery-spawn", `{"allow":false}`, true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%q want 200", w.Code, w.Body.String())
+	}
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("body %q is not JSON: %v", w.Body.String(), err)
+	}
+	if got["machine_id"] != "machine-a" || got["allow_on_battery"] != false || got["changed"] != false {
+		t.Fatalf("relayed body = %v, want machine-a with allow_on_battery=false changed=false", got)
 	}
 }
 
