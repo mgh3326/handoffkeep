@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 )
@@ -24,6 +25,17 @@ const fleetStatusDocKey = "fleet/status/latest"
 // fleetStatusVersion is the only snapshot version this console parses; a
 // different v is off-contract and answers the named error, never a guess.
 const fleetStatusVersion = 1
+
+// fleetParkedMax is the hub's contract for the parked list: at most 50
+// entries, oldest first (hk 7317, comment 40175). A longer list is off-contract
+// and refused with fleet_status_invalid, never cut; the hub sets
+// parked_truncated for the entries it left out.
+const fleetParkedMax = 50
+
+// fleetParkedTextMax caps each string field of a parked entry, in Unicode code
+// points. It is a console bound, not a hub one, and has the same value as
+// FLEET_PARKED_TEXT_MAX in web/console/src/fleet-status/api.ts.
+const fleetParkedTextMax = 256
 
 type fleetStatusSnapshot struct {
 	V     int                `json:"v"`
@@ -53,6 +65,29 @@ type fleetStatusParked struct {
 	Since       time.Time `json:"since"`
 	NextCheckAt time.Time `json:"next_check_at"`
 	Urgent      bool      `json:"urgent"`
+}
+
+// UnmarshalJSON requires host and urgent to be present and not null. The hub
+// always sends both ("" and false when unset), so an omitted value is a
+// malformed entry, not a default. The console's TS parser refuses the same
+// input.
+func (p *fleetStatusParked) UnmarshalJSON(data []byte) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for _, key := range []string{"host", "urgent"} {
+		if raw, ok := fields[key]; !ok || string(raw) == "null" {
+			return errors.New("parked entry missing " + key)
+		}
+	}
+	type plain fleetStatusParked
+	var v plain
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	*p = fleetStatusParked(v)
+	return nil
 }
 
 type fleetStatusHost struct {
@@ -245,7 +280,15 @@ func (s *fleetStatusSnapshot) validate() error {
 			return errors.New("plan row missing grade, scale or outcome")
 		}
 	}
+	if len(s.Parked) > fleetParkedMax {
+		return errors.New("parked list over the cap")
+	}
 	for _, parked := range s.Parked {
+		for _, text := range []string{parked.RequestID, parked.Job, parked.OwnerLane, parked.Host, parked.Reason} {
+			if utf8.RuneCountInString(text) > fleetParkedTextMax {
+				return errors.New("parked entry text over the cap")
+			}
+		}
 		if parked.RequestID == "" || parked.Job == "" || parked.OwnerLane == "" || parked.Reason == "" {
 			return errors.New("parked entry missing request_id, job, owner_lane or reason")
 		}

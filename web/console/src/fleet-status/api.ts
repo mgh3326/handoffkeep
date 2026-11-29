@@ -13,6 +13,16 @@ import type {
   FleetStatusWindow,
 } from "./types";
 
+/** The hub's parked-list contract: at most 50 entries, oldest first (hk 7317,
+ * comment 40175). A longer list is refused, never cut. Same value as
+ * fleetParkedMax in internal/ui/fleet_status.go. */
+export const FLEET_PARKED_MAX = 50;
+
+/** Cap on each string field of a parked entry, in code points. A console
+ * bound, not a hub one. Same value as fleetParkedTextMax in
+ * internal/ui/fleet_status.go. */
+export const FLEET_PARKED_TEXT_MAX = 256;
+
 function fail(path: string, what: string): never {
   throw new Error(`malformed fleet-status payload: ${path} ${what}`);
 }
@@ -122,15 +132,24 @@ function parsePlan(raw: unknown, path: string): FleetStatusPlan {
   };
 }
 
+/** A string field of a parked entry: present, a string, and within the cap. */
+function parkedText(o: Record<string, unknown>, key: string, path: string): string {
+  const value = text(o, key, path);
+  if ([...value].length > FLEET_PARKED_TEXT_MAX) {
+    fail(`${path}.${key}`, `is longer than ${FLEET_PARKED_TEXT_MAX} code points`);
+  }
+  return value;
+}
+
 function parseParked(raw: unknown, path: string): FleetStatusParked {
   const o = object(raw, path);
   return {
-    request_id: text(o, "request_id", path),
-    job: text(o, "job", path),
+    request_id: parkedText(o, "request_id", path),
+    job: parkedText(o, "job", path),
     task_id: num(o, "task_id", path),
-    owner_lane: text(o, "owner_lane", path),
-    host: text(o, "host", path),
-    reason: text(o, "reason", path),
+    owner_lane: parkedText(o, "owner_lane", path),
+    host: parkedText(o, "host", path),
+    reason: parkedText(o, "reason", path),
     since: text(o, "since", path),
     next_check_at: text(o, "next_check_at", path),
     urgent: bool(o, "urgent", path),
@@ -138,10 +157,14 @@ function parseParked(raw: unknown, path: string): FleetStatusParked {
 }
 
 /** Absent or null is the hub's "no parks reported yet" state; a present value
- * must be an array and every entry must match the wire shape. */
+ * must be an array of at most FLEET_PARKED_MAX entries, and every entry must
+ * match the wire shape. */
 function parseParkedList(o: Record<string, unknown>, path: string): FleetStatusParked[] | null {
   const value = o.parked;
   if (value === undefined || value === null) return null;
+  if (Array.isArray(value) && value.length > FLEET_PARKED_MAX) {
+    fail(`${path}.parked`, `has more than ${FLEET_PARKED_MAX} entries`);
+  }
   return list(value, `${path}.parked`, parseParked);
 }
 
