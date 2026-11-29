@@ -141,7 +141,7 @@ func TestBatterySpawnMapsHubAnswers(t *testing.T) {
 		{"hub 200 with another machine", http.StatusOK, `{"machine_id":"machine-a-alt","allow_on_battery":true,"changed":true}`, http.StatusBadGateway, "hub_invalid"},
 		{"hub 200 not json", http.StatusOK, `not json`, http.StatusBadGateway, "hub_invalid"},
 		{"hub 200 without allow_on_battery", http.StatusOK, `{"machine_id":"machine-a"}`, http.StatusBadGateway, "hub_invalid"},
-		{"hub 200 without changed", http.StatusOK, `{"machine_id":"m","allow_on_battery":false}`, http.StatusBadGateway, "hub_invalid"},
+		{"hub 200 without changed", http.StatusOK, `{"machine_id":"machine-a","allow_on_battery":false}`, http.StatusBadGateway, "hub_invalid"},
 		{"hub 200 with null changed", http.StatusOK, `{"machine_id":"machine-a","allow_on_battery":false,"changed":null}`, http.StatusBadGateway, "hub_invalid"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
