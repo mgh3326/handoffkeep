@@ -4,8 +4,6 @@ import (
 	"crypto/hmac"
 	"encoding/json"
 	"fmt"
-	"io"
-	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,9 +14,6 @@ import (
 )
 
 const glanceBodyLimit = 256 * 1024
-
-// acceptingBodyLimit is this route's small JSON request-memory budget.
-const acceptingBodyLimit = 4 * 1024
 
 var glanceStates = append(store.TaskStates(), store.AwaitingDecisionKey)
 
@@ -138,8 +133,8 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request, identity cfac
 		h.inboxState(w, r, identity)
 	case r.Method == http.MethodPost && r.URL.Path == inboxUndoPath:
 		h.inboxUndo(w, r, identity)
-	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/ui/api/nodes/"):
-		h.setAccepting(w, r, identity)
+	case r.Method == http.MethodPost && batterySpawnPathRE.MatchString(r.URL.Path):
+		h.batterySpawn(w, r, identity)
 	default:
 		if r.Method == http.MethodPost {
 			h.audit(apiIdentity(identity), writeAction(r.URL.Path), "-", "-", "invalid")
@@ -291,68 +286,6 @@ func (h *Handler) writeGlance(w http.ResponseWriter, response glanceResponse) {
 	_, _ = w.Write(body)
 }
 
-func (h *Handler) setAccepting(w http.ResponseWriter, r *http.Request, identity cfaccess.Identity) {
-	outcome := writeOutcome{action: "accepting", target: "-", eventID: "-", result: "invalid"}
-	defer func() {
-		h.audit(apiIdentity(identity), outcome.action, outcome.target, outcome.eventID, outcome.result)
-	}()
-
-	machine, matched := strings.CutPrefix(r.URL.Path, "/ui/api/nodes/")
-	if !matched {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	machine, matched = strings.CutSuffix(machine, "/accepting")
-	if !matched || !store.ValidHostID(machine) {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	outcome.target = machine
-	if identity.ServiceName != "" {
-		if !jsonContentType(r.Header.Get("Content-Type")) {
-			outcome.result = "content_type_reject"
-			w.WriteHeader(http.StatusUnsupportedMediaType)
-			return
-		}
-	} else if !sameOrigin(r) {
-		outcome.result = "origin_reject"
-		w.WriteHeader(http.StatusForbidden)
-		return
-	} else if !h.validHeaderCSRF(r, identity.Email) {
-		outcome.result = "csrf_reject"
-		w.WriteHeader(http.StatusForbidden)
-		return
-	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, acceptingBodyLimit)
-	var input struct {
-		Accepting *bool  `json:"accepting"`
-		Reason    string `json:"reason"`
-	}
-	decoder := json.NewDecoder(r.Body)
-	if err := decoder.Decode(&input); err != nil || input.Accepting == nil || len([]byte(input.Reason)) > 120 {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	status, body, contentType, err := h.hub.setAccepting(r.Context(), machine, *input.Accepting, input.Reason)
-	if err != nil {
-		outcome.result = "hub_error"
-		writeJSONError(w, http.StatusBadGateway, "hub_unavailable")
-		return
-	}
-	outcome.result = "ok"
-	if status < http.StatusOK || status >= http.StatusMultipleChoices {
-		outcome.result = fmt.Sprintf("status_%d", status)
-	}
-	w.Header().Set("Content-Type", contentType)
-	w.WriteHeader(status)
-	_, _ = w.Write(body)
-}
-
 func (h *Handler) validHeaderCSRF(r *http.Request, email string) bool {
 	cookie, err := r.Cookie(csrfCookie)
 	if err != nil || cookie.Value == "" {
@@ -360,11 +293,6 @@ func (h *Handler) validHeaderCSRF(r *http.Request, email string) bool {
 	}
 	token := r.Header.Get("X-CSRF-Token")
 	return token != "" && hmac.Equal([]byte(token), []byte(cookie.Value)) && h.validCSRFToken(token, email)
-}
-
-func jsonContentType(raw string) bool {
-	mediaType, _, err := mime.ParseMediaType(raw)
-	return err == nil && mediaType == "application/json"
 }
 
 func apiIdentity(identity cfaccess.Identity) string {

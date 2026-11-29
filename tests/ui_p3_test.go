@@ -33,20 +33,20 @@ type p3FakeHub struct {
 	code  map[string]int
 	body  map[string]string
 
-	acceptingCalls int
-	server         *httptest.Server
+	batteryCalls int
+	server       *httptest.Server
 }
 
 func newP3FakeHub(t *testing.T) *p3FakeHub {
 	t.Helper()
 	hub := &p3FakeHub{
 		token: p3HubToken,
-		code:  map[string]int{"nodes": http.StatusOK, "lanes": http.StatusOK, "jobs": http.StatusOK, "accepting": http.StatusOK},
+		code:  map[string]int{"nodes": http.StatusOK, "lanes": http.StatusOK, "jobs": http.StatusOK, "battery": http.StatusOK},
 		body: map[string]string{
-			"nodes":     p3Nodes,
-			"lanes":     p3Lanes,
-			"jobs":      p3Jobs,
-			"accepting": `{"machine_id":"machine-a","accepting":true}`,
+			"nodes":   p3Nodes,
+			"lanes":   p3Lanes,
+			"jobs":    p3Jobs,
+			"battery": `{"machine_id":"machine-a","allow_on_battery":true,"changed":true}`,
 		},
 	}
 	hub.server = httptest.NewServer(http.HandlerFunc(hub.serveHTTP))
@@ -69,15 +69,15 @@ func (h *p3FakeHub) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		key = "lanes"
 	case "/v1/jobs":
 		key = "jobs"
-	case "/v1/nodes/machine-a/accepting":
-		key = "accepting"
+	case "/v1/nodes/machine-a/battery-spawn":
+		key = "battery"
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
 	h.mu.Lock()
-	if key == "accepting" {
-		h.acceptingCalls++
+	if key == "battery" {
+		h.batteryCalls++
 	}
 	status, body := h.code[key], h.body[key]
 	h.mu.Unlock()
@@ -95,7 +95,7 @@ func (h *p3FakeHub) set(key string, status int, body string) {
 func (h *p3FakeHub) calls() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.acceptingCalls
+	return h.batteryCalls
 }
 
 func newP3UITestServer(t *testing.T, s *store.Store, fixture *uiJWTFixture, hubURL, hubToken string, services []string) *httptest.Server {
@@ -413,7 +413,7 @@ func TestUIP3ServiceIdentityBoundaryAndFailClosed(t *testing.T) {
 	})
 }
 
-func TestUIP3AcceptingEmailCSRFAndServiceProxy(t *testing.T) {
+func TestUIP3BatterySpawnEmailCSRFAndHubProxy(t *testing.T) {
 	s := uiStore(t)
 	fixture := newUIJWTFixture(t)
 	hub := newP3FakeHub(t)
@@ -421,10 +421,12 @@ func TestUIP3AcceptingEmailCSRFAndServiceProxy(t *testing.T) {
 	defer h.Close()
 	email := fixture.token(t, "admin@example.com", "ui-audience", time.Now().Add(time.Hour), nil)
 	service := p3ServiceAssertion(t, fixture)
-	payload := []byte(`{"accepting":true,"reason":"synthetic"}`)
+	payload := []byte(`{"allow":true}`)
+	const path = "/ui/api/nodes/machine-a/battery-spawn"
+	const okBody = `{"machine_id":"machine-a","allow_on_battery":true,"changed":true}`
 
 	cookie, csrf := uiCSRF(t, h.Client(), h.URL+"/ui/queue", email)
-	validReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.URL+"/ui/api/nodes/machine-a/accepting", bytes.NewReader(payload))
+	validReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.URL+path, bytes.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,15 +439,13 @@ func TestUIP3AcceptingEmailCSRFAndServiceProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if response.StatusCode != http.StatusOK {
-		body := responseText(t, response)
-		t.Fatalf("email accepting status=%d body=%q", response.StatusCode, body)
+	if response.StatusCode != http.StatusOK || responseText(t, response) != okBody {
+		t.Fatalf("email battery-spawn status=%d", response.StatusCode)
 	}
-	_ = responseText(t, response)
 	if hub.calls() != 1 {
 		t.Fatalf("email CSRF calls=%d", hub.calls())
 	}
-	missingOrigin, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.URL+"/ui/api/nodes/machine-a/accepting", bytes.NewReader(payload))
+	missingOrigin, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.URL+path, bytes.NewReader(payload))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,7 +463,7 @@ func TestUIP3AcceptingEmailCSRFAndServiceProxy(t *testing.T) {
 	}
 	_ = responseText(t, response)
 	for _, token := range []string{"", "wrong"} {
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.URL+"/ui/api/nodes/machine-a/accepting", bytes.NewReader(payload))
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.URL+path, bytes.NewReader(payload))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -488,41 +488,38 @@ func TestUIP3AcceptingEmailCSRFAndServiceProxy(t *testing.T) {
 		t.Fatalf("CSRF failure reached hub calls=%d", hub.calls())
 	}
 
-	response = p3Request(t, h.Client(), http.MethodPost, h.URL+"/ui/api/nodes/machine-a/accepting", service, payload, "application/json")
-	if response.StatusCode != http.StatusOK || responseText(t, response) != `{"machine_id":"machine-a","accepting":true}` {
-		t.Fatalf("service accepting proxy status=%d", response.StatusCode)
+	response = p3Request(t, h.Client(), http.MethodPost, h.URL+path, service, payload, "application/json")
+	if response.StatusCode != http.StatusForbidden || responseText(t, response) != `{"error":"operator_only"}` {
+		t.Fatalf("service battery-spawn status=%d", response.StatusCode)
 	}
-	hub.set("accepting", http.StatusBadRequest, `{"error":"fixture_bad"}`)
-	response = p3Request(t, h.Client(), http.MethodPost, h.URL+"/ui/api/nodes/machine-a/accepting", service, payload, "application/json")
-	if response.StatusCode != http.StatusBadRequest || responseText(t, response) != `{"error":"fixture_bad"}` {
-		t.Fatalf("hub 4xx status=%d", response.StatusCode)
+	if hub.calls() != 1 {
+		t.Fatalf("service write reached hub calls=%d", hub.calls())
+	}
+	hub.set("battery", http.StatusBadRequest, `{"error":"fixture_bad"}`)
+	response = p3Request(t, h.Client(), http.MethodPost, h.URL+path, email, payload, "application/json")
+	if response.StatusCode != http.StatusBadRequest || responseText(t, response) != `{"error":"hub_rejected"}` {
+		t.Fatalf("hub 400 status=%d", response.StatusCode)
 	}
 	calls := hub.calls()
 	for _, machine := range []string{"Machine-A", strings.Repeat("a", 33), "a_b"} {
-		response = p3Request(t, h.Client(), http.MethodPost, h.URL+"/ui/api/nodes/"+machine+"/accepting", service, payload, "application/json")
+		response = p3Request(t, h.Client(), http.MethodPost, h.URL+"/ui/api/nodes/"+machine+"/battery-spawn", email, payload, "application/json")
 		if response.StatusCode != http.StatusBadRequest {
 			body := responseText(t, response)
 			t.Fatalf("machine %q status=%d body=%q", machine, response.StatusCode, body)
 		}
 		_ = responseText(t, response)
 	}
-	response = p3Request(t, h.Client(), http.MethodPost, h.URL+"/ui/api/nodes/machine-a/accepting", service, []byte(`{"accepting":true,"reason":"`+strings.Repeat("x", 121)+`"}`), "application/json")
+	response = p3Request(t, h.Client(), http.MethodPost, h.URL+path, email, []byte(`{"allow":true,"floor":1}`), "application/json")
 	if response.StatusCode != http.StatusBadRequest {
 		body := responseText(t, response)
-		t.Fatalf("long reason status=%d body=%q", response.StatusCode, body)
-	}
-	_ = responseText(t, response)
-	response = p3Request(t, h.Client(), http.MethodPost, h.URL+"/ui/api/nodes/machine-a/accepting", service, payload, "")
-	if response.StatusCode != http.StatusUnsupportedMediaType {
-		body := responseText(t, response)
-		t.Fatalf("missing content type status=%d body=%q", response.StatusCode, body)
+		t.Fatalf("unknown field status=%d body=%q", response.StatusCode, body)
 	}
 	_ = responseText(t, response)
 	if hub.calls() != calls {
-		t.Fatalf("invalid accepting calls=%d want=%d", hub.calls(), calls)
+		t.Fatalf("invalid battery-spawn reached hub calls=%d want=%d", hub.calls(), calls)
 	}
 	hub.server.Close()
-	response = p3Request(t, h.Client(), http.MethodPost, h.URL+"/ui/api/nodes/machine-a/accepting", service, payload, "application/json")
+	response = p3Request(t, h.Client(), http.MethodPost, h.URL+path, email, payload, "application/json")
 	if response.StatusCode != http.StatusBadGateway || responseText(t, response) != `{"error":"hub_unavailable"}` {
 		t.Fatalf("hub unavailable status=%d", response.StatusCode)
 	}

@@ -1,17 +1,62 @@
 import { readFileSync } from "node:fs";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseFleetStatus } from "./api";
 import { FleetStatusPage } from "./FleetStatusPage";
 import { goldenSnapshot } from "./fixture";
-import type { FleetStatusResponse, FleetStatusSnapshot } from "./types";
+import type {
+  FleetStatusPower,
+  FleetStatusPowerHost,
+  FleetStatusResponse,
+  FleetStatusSnapshot,
+} from "./types";
 
 function serve(body: unknown, status = 200) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status })));
 }
 
-function withSnapshot(snapshot: FleetStatusSnapshot | null): FleetStatusResponse {
-  return { snapshot, updated_at: snapshot ? "2026-11-15T12:00:30Z" : undefined };
+const LIVE_OK: FleetStatusPower = { ok: true, hosts: [] };
+
+function withSnapshot(snapshot: FleetStatusSnapshot | null, power: FleetStatusPower = LIVE_OK): FleetStatusResponse {
+  return { snapshot, updated_at: snapshot ? "2026-11-15T12:00:30Z" : undefined, power };
 }
+
+function powerOf(hosts: FleetStatusPowerHost[]): FleetStatusPower {
+  return { ok: true, hosts };
+}
+
+function batteryRow(overrides: Partial<FleetStatusPowerHost> = {}): FleetStatusPowerHost {
+  return {
+    machine_id: "node-a",
+    laptop: true,
+    power_source: "battery",
+    power_reported_at: "2026-11-15T11:59:00Z",
+    allow_on_battery: false,
+    power_refusal: "on_battery",
+    ...overrides,
+  };
+}
+
+/** The host card whose name is `machine`, inside the hosts region. */
+function hostCard(region: HTMLElement, machine: string): HTMLElement {
+  const card = [...region.querySelectorAll<HTMLElement>(".fs-host")].find(
+    (el) => el.querySelector(".fs-host-name")?.textContent === machine,
+  );
+  if (!card) throw new Error(`no host card for ${machine}`);
+  return card;
+}
+
+/** Routes each request by URL and method; the handler returns the body and status. */
+function route(handler: (url: string, init?: RequestInit) => { status?: number; body: unknown }) {
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    const out = handler(url, init);
+    return new Response(JSON.stringify(out.body), { status: out.status ?? 200 });
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+const CSRF = "csrf-token-7279";
 
 const css = () => readFileSync("src/fleet-status/fleetStatus.css", "utf8");
 
@@ -204,3 +249,146 @@ describe("FleetStatusPage", () => {
     expect(narrow).toContain(".fs-quota-chips");
   });
 });
+
+describe("FleetStatusPage live power", () => {
+  beforeEach(() => {
+    const meta = document.createElement("meta");
+    meta.name = "hk-csrf";
+    meta.content = CSRF;
+    document.head.appendChild(meta);
+  });
+
+  afterEach(() => {
+    document.querySelector('meta[name="hk-csrf"]')?.remove();
+  });
+
+  it("shows battery and the refusal for a laptop on battery with the switch off", async () => {
+    serve(withSnapshot(goldenSnapshot, powerOf([batteryRow()])));
+    render(<FleetStatusPage />);
+
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    const card = hostCard(hosts, "node-a");
+    expect(within(card).getByText("배터리")).toBeTruthy();
+    expect(within(card).getByText("배터리라 스폰 안 받음")).toBeTruthy();
+    // The node still advertises accepting; placement's refusal wins on the chip.
+    expect(within(card).getByText("스폰 안 받음")).toBeTruthy();
+    const toggle = within(card).getByRole("switch", { name: "배터리에서도 스폰 수락" });
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("turning the switch on posts allow true for that machine and re-reads the live state", async () => {
+    let allow = false;
+    const fetchMock = route((_url, init) => {
+      if (init?.method === "POST") {
+        allow = true;
+        return { body: { machine_id: "node-a", allow_on_battery: true, changed: true } };
+      }
+      return {
+        body: withSnapshot(goldenSnapshot, powerOf([batteryRow({ allow_on_battery: allow, power_refusal: allow ? "" : "on_battery" })])),
+      };
+    });
+    render(<FleetStatusPage />);
+
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    const toggle = within(hostCard(hosts, "node-a")).getByRole("switch", { name: "배터리에서도 스폰 수락" });
+    await act(async () => {
+      fireEvent.click(toggle);
+    });
+
+    await waitFor(() =>
+      expect(within(hostCard(hosts, "node-a")).getByRole("switch").getAttribute("aria-checked")).toBe("true"),
+    );
+    const calls = fetchMock.mock.calls as unknown as [string, RequestInit | undefined][];
+    const post = calls.find(([, init]) => init?.method === "POST");
+    expect(post?.[0]).toBe("/ui/api/nodes/node-a/battery-spawn");
+    expect(post?.[1]?.body).toBe('{"allow":true}');
+    expect((post?.[1]?.headers as Record<string, string>)["X-CSRF-Token"]).toBe(CSRF);
+    const reads = calls.filter(([url, init]) => url === "/ui/api/fleet-status" && init === undefined);
+    expect(reads.length).toBeGreaterThanOrEqual(2);
+    expect(within(hostCard(hosts, "node-a")).getByText("스폰 수락")).toBeTruthy();
+  });
+
+  it("names a failed switch write and leaves the switch where it was", async () => {
+    route((_url, init) =>
+      init?.method === "POST"
+        ? { status: 502, body: { error: "hub_unavailable" } }
+        : { body: withSnapshot(goldenSnapshot, powerOf([batteryRow()])) },
+    );
+    render(<FleetStatusPage />);
+
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    await act(async () => {
+      fireEvent.click(within(hostCard(hosts, "node-a")).getByRole("switch"));
+    });
+
+    const alert = await within(hostCard(hosts, "node-a")).findByRole("alert");
+    expect(alert.textContent).toContain("허브에 연결하지 못했습니다.");
+    expect(within(hostCard(hosts, "node-a")).getByRole("switch").getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("shows no switch and no battery on a host that is not a laptop", async () => {
+    serve(
+      withSnapshot(
+        goldenSnapshot,
+        powerOf([
+          { machine_id: "node-a", laptop: false, power_source: "ac", allow_on_battery: false, power_refusal: "" },
+          { machine_id: "node-b", laptop: false, power_source: "unknown", allow_on_battery: false, power_refusal: "" },
+        ]),
+      ),
+    );
+    render(<FleetStatusPage />);
+
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    expect(within(hostCard(hosts, "node-a")).getByText("전원 연결")).toBeTruthy();
+    expect(within(hostCard(hosts, "node-b")).getByText("전원 알 수 없음")).toBeTruthy();
+    expect(hosts.querySelector('[role="switch"]')).toBeNull();
+  });
+
+  it("shows an error for the power fields when the live read fails, never 전원 연결", async () => {
+    serve(withSnapshot(goldenSnapshot, { ok: false, error: "status_500", hosts: [] }));
+    render(<FleetStatusPage />);
+
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    expect(within(hosts).getAllByText("전원 확인 실패")).toHaveLength(2);
+    expect(within(hosts).queryByText("전원 연결")).toBeNull();
+    expect(within(hosts).queryByRole("switch")).toBeNull();
+    expect(within(hosts).getByText(/실시간 전원 정보를 읽지 못했습니다 \(status_500\)/)).toBeTruthy();
+  });
+
+  it("gives machine-a and machine-a-alt their own rows and their own switches", async () => {
+    const snap: FleetStatusSnapshot = {
+      ...goldenSnapshot,
+      hosts: [
+        { host: "machine-a", connected: true, accepting: true, lanes_used: 0, lanes_cap: 4 },
+        { host: "machine-a-alt", connected: true, accepting: true, lanes_used: 1, lanes_cap: 4 },
+      ],
+      quota: [],
+      plan: [],
+    };
+    serve(
+      withSnapshot(
+        snap,
+        powerOf([
+          batteryRow({ machine_id: "machine-a" }),
+          batteryRow({ machine_id: "machine-a-alt", allow_on_battery: true, power_refusal: "" }),
+        ]),
+      ),
+    );
+    render(<FleetStatusPage />);
+
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    const switches = within(hosts).getAllByRole("switch");
+    expect(switches.map((sw) => sw.getAttribute("aria-checked"))).toEqual(["false", "true"]);
+    expect(within(hostCard(hosts, "machine-a")).getByText("배터리라 스폰 안 받음")).toBeTruthy();
+    expect(within(hostCard(hosts, "machine-a-alt")).queryByText("배터리라 스폰 안 받음")).toBeNull();
+  });
+
+  it("treats a payload without the power block as malformed", async () => {
+    serve({ snapshot: null });
+    render(<FleetStatusPage />);
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByText(/불러오지 못했습니다/)).toBeTruthy();
+    expect(() => parseFleetStatus({ snapshot: null })).toThrow(/root\.power/);
+  });
+});
+

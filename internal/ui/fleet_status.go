@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -76,6 +77,59 @@ type fleetStatusResponse struct {
 	// UpdatedAt is when the store last recorded the document, so the page
 	// can tell a stalled writer from old readings inside a fresh snapshot.
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+	// Power is the hub's live power view, read on every request. The snapshot
+	// is minutes old and carries no power source, so the page merges these by
+	// machine id and shows the named error when the read failed.
+	Power fleetPowerView `json:"power"`
+}
+
+// fleetPowerView is the hub's live power state per node. Error is set and
+// Hosts empty when the read did not succeed; a page must not render power for
+// a host from an earlier read.
+type fleetPowerView struct {
+	OK    bool             `json:"ok"`
+	Error string           `json:"error,omitempty"`
+	Hosts []fleetPowerHost `json:"hosts"`
+}
+
+type fleetPowerHost struct {
+	MachineID       string     `json:"machine_id"`
+	Laptop          bool       `json:"laptop"`
+	PowerSource     string     `json:"power_source"`
+	PowerReportedAt *time.Time `json:"power_reported_at,omitempty"`
+	AllowOnBattery  bool       `json:"allow_on_battery"`
+	PowerRefusal    string     `json:"power_refusal"`
+}
+
+// fleetPower reads the hub's nodes with hk's hub credential and keeps only the
+// power fields. An unconfigured hub and a failed read are named errors.
+func (h *Handler) fleetPower(ctx context.Context) fleetPowerView {
+	if !h.hub.configured() {
+		return fleetPowerView{Error: "unconfigured", Hosts: []fleetPowerHost{}}
+	}
+	var wrapped struct {
+		Nodes []hubNode `json:"nodes"`
+	}
+	status, err := h.hub.getJSON(ctx, "/v1/nodes", &wrapped)
+	if err != nil {
+		code := "hub_invalid"
+		if status != http.StatusOK {
+			code = glanceHubError(status)
+		}
+		return fleetPowerView{Error: code, Hosts: []fleetPowerHost{}}
+	}
+	hosts := make([]fleetPowerHost, 0, len(wrapped.Nodes))
+	for _, node := range wrapped.Nodes {
+		hosts = append(hosts, fleetPowerHost{
+			MachineID:       node.MachineID,
+			Laptop:          node.Laptop,
+			PowerSource:     node.PowerSource,
+			PowerReportedAt: node.PowerReportedAt,
+			AllowOnBattery:  node.AllowOnBattery,
+			PowerRefusal:    node.PowerRefusal,
+		})
+	}
+	return fleetPowerView{OK: true, Hosts: hosts}
 }
 
 // fleetStatusAPI serves GET /ui/api/fleet-status: the stored snapshot parsed
@@ -94,7 +148,7 @@ func (h *Handler) fleetStatusAPI(w http.ResponseWriter, r *http.Request, identit
 		return
 	}
 	if !found {
-		writeBoardJSON(w, fleetStatusResponse{})
+		writeBoardJSON(w, fleetStatusResponse{Power: h.fleetPower(r.Context())})
 		return
 	}
 	snapshot, err := parseFleetStatusSnapshot(doc.Body)
@@ -104,7 +158,7 @@ func (h *Handler) fleetStatusAPI(w http.ResponseWriter, r *http.Request, identit
 		return
 	}
 	updated := doc.UpdatedAt.UTC()
-	writeBoardJSON(w, fleetStatusResponse{Snapshot: snapshot, UpdatedAt: &updated})
+	writeBoardJSON(w, fleetStatusResponse{Snapshot: snapshot, UpdatedAt: &updated, Power: h.fleetPower(r.Context())})
 }
 
 // parseFleetStatusSnapshot decodes one JSON document into the contract's

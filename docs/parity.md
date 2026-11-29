@@ -28,8 +28,8 @@ field, note, refs). **decision record** is the structured request answer with it
 actor, channel and provenance. **outbox** is `youtrack_outbox` /
 `youtrack_processed_activities`. "Operator" means a Cloudflare Access email
 identity; "bearer" means an hk token client. Service Access identities may read
-`/ui/api/*` and may set a host's accepting flag; the operator task, decision,
-inbox and disposition writes refuse them.
+`/ui/api/*`; the operator task, decision, inbox, disposition and fleet
+battery-spawn writes refuse them.
 
 | Group | Capability | YouTrack (3404 sync) | Console (/ui) | API (/v1) | CLI | MCP tool | Who may | Audit | Undo / recovery | Tests |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -86,7 +86,7 @@ inbox and disposition writes refuse them.
 | Translations | Read Korean translations | YouTrack owns the Korean summary and displays it | Rendered title/body/question/options everywhere | GET /v1/translations/missing | translations list | task_show (title_ko), decisions_pending (question_ko, options_ko) | Operator, bearer, MCP bearer/Access | Translation row (source hash, translator, stale flag) | n/a | internal/api/translations_test.go, internal/mcp/operator_test.go |
 | Translations | Write Korean translations | The YouTrack summary is the operator's edit path for the displayed title | — | PUT /v1/translations | translations put, translations import | — | bearer | Translation row (translator, source hash) | Overwrite; a changed original marks the row stale | internal/api/translations_test.go, cmd/handoffkeep/translations_test.go |
 | YouTrack | Map hk projects to YouTrack projects | `youtrack_projects` is the mapping | — | — | youtrack projects list, youtrack projects put | — | bearer (CLI) | youtrack_projects row | put again | internal/youtrack/client_test.go, cmd/handoffkeep/youtrack_test.go |
-| Fleet | Set a host's accepting flag | — | POST /ui/api/nodes/{machine}/accepting | — (the hub route is /v1/nodes/{machine}/accepting on the hub, not hk) | — | — | Operator, or a service identity with JSON content type | ui.write | Set again | internal/ui/routes_test.go |
+| Fleet | Set a host's battery spawn switch | — | POST /ui/api/nodes/{machine}/battery-spawn | — (the hub route is /v1/nodes/{machine}/battery-spawn on the hub, not hk) | — | — | Operator | ui.write | Set again | internal/ui/battery_spawn_test.go |
 | Fleet | Inspect quota, host/account presence and recent placement attempts | — | — | GET /v1/quota/accounts/{key}/latest, GET /v1/quota/presence, GET /v1/placements | — | fleet_capacity | Operator, bearer, MCP bearer/Access | None (read) | n/a | internal/mcp/fleet_capacity_test.go |
 | Relay | Compose one lane event | — | retired with the legacy console (hk 4429) | POST /v1/relay/events | — | — | bearer (API) | relay event row | A new event is a new record; delivery is tracked separately | internal/ui/routes_test.go |
 | Meta | Describe the task state machine | — | State labels and transitions are rendered in the console | — | — | task_states | MCP bearer/Access; local stdio | None (read) | n/a | internal/mcp/meta_test.go |

@@ -49,7 +49,33 @@ export interface FleetStatusSnapshot {
   plan: FleetStatusPlan[];
 }
 
+// The hub's live power state per node (hk 7278 wire shape), read on every
+// request. ok false means the read failed: error names why and hosts is empty,
+// so a power field is never shown from an earlier read.
+export interface FleetStatusPowerHost {
+  machine_id: string;
+  laptop: boolean;
+  power_source: string;
+  power_reported_at?: string;
+  allow_on_battery: boolean;
+  power_refusal: string;
+}
+
+export interface FleetStatusPower {
+  ok: boolean;
+  error?: string;
+  hosts: FleetStatusPowerHost[];
+}
+
 export interface FleetStatusResponse {
   snapshot: FleetStatusSnapshot | null;
   updated_at?: string;
+  power: FleetStatusPower;
+}
+
+// Answer to POST /ui/api/nodes/{machine}/battery-spawn.
+export interface BatterySpawnResult {
+  machine_id: string;
+  allow_on_battery: boolean;
+  changed: boolean;
 }

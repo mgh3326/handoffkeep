@@ -1,7 +1,11 @@
+import { readCsrfToken } from "../shared/boardApi";
 import { getJSON } from "../shared/http";
 import type {
+  BatterySpawnResult,
   FleetStatusHost,
   FleetStatusPlan,
+  FleetStatusPower,
+  FleetStatusPowerHost,
   FleetStatusQuota,
   FleetStatusResponse,
   FleetStatusSnapshot,
@@ -115,16 +119,89 @@ function parseSnapshot(raw: unknown, path: string): FleetStatusSnapshot {
   };
 }
 
+function parsePowerHost(raw: unknown, path: string): FleetStatusPowerHost {
+  const o = object(raw, path);
+  return {
+    machine_id: text(o, "machine_id", path),
+    laptop: bool(o, "laptop", path),
+    power_source: text(o, "power_source", path),
+    power_reported_at: optionalText(o, "power_reported_at"),
+    allow_on_battery: bool(o, "allow_on_battery", path),
+    power_refusal: text(o, "power_refusal", path),
+  };
+}
+
+function parsePower(raw: unknown, path: string): FleetStatusPower {
+  const o = object(raw, path);
+  return {
+    ok: bool(o, "ok", path),
+    error: optionalText(o, "error"),
+    hosts: list(o.hosts, `${path}.hosts`, parsePowerHost),
+  };
+}
+
 export function parseFleetStatus(raw: unknown): FleetStatusResponse {
   const root = object(raw, "root");
   const snapshot = root.snapshot;
   return {
     snapshot: snapshot === null || snapshot === undefined ? null : parseSnapshot(snapshot, "root.snapshot"),
     updated_at: optionalText(root, "updated_at"),
+    power: parsePower(root.power, "root.power"),
   };
 }
 
 export async function loadFleetStatus(): Promise<FleetStatusResponse> {
   const raw = await getJSON<unknown>("/ui/api/fleet-status");
   return parseFleetStatus(raw);
+}
+
+/** Failed battery-spawn write: status 0 is a network failure, otherwise the
+ * console's error code (for example hub_unavailable or csrf_rejected). */
+export class BatterySpawnError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string) {
+    super(`battery spawn write failed: ${code}`);
+    this.name = "BatterySpawnError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function parseBatterySpawn(raw: unknown, machine: string): BatterySpawnResult {
+  const o = object(raw, "battery-spawn");
+  const machineID = text(o, "machine_id", "battery-spawn");
+  if (machineID !== machine) fail("battery-spawn.machine_id", "names another machine");
+  return {
+    machine_id: machineID,
+    allow_on_battery: bool(o, "allow_on_battery", "battery-spawn"),
+    changed: bool(o, "changed", "battery-spawn"),
+  };
+}
+
+/** Sets one host's battery spawn switch through the console's operator write
+ * path: the same origin and CSRF checks as the other console writes. */
+export async function setBatterySpawn(machine: string, allow: boolean): Promise<BatterySpawnResult> {
+  const csrf = readCsrfToken();
+  if (!csrf) throw new BatterySpawnError(0, "missing_csrf");
+  let response: Response;
+  try {
+    response = await fetch(`/ui/api/nodes/${encodeURIComponent(machine)}/battery-spawn`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({ allow }),
+    });
+  } catch {
+    throw new BatterySpawnError(0, "network");
+  }
+  const data: unknown = await response.json().catch(() => null);
+  if (!response.ok) {
+    const code =
+      typeof data === "object" && data !== null && typeof (data as { error?: unknown }).error === "string"
+        ? (data as { error: string }).error
+        : "unknown";
+    throw new BatterySpawnError(response.status, code);
+  }
+  return parseBatterySpawn(data, machine);
 }
