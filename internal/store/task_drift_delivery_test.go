@@ -98,6 +98,92 @@ func TestDriftSummaryEventIDNeverCollidesWithLaneIDs(t *testing.T) {
 		if id := DriftNoticeEventID(lane, day); id == summary {
 			t.Fatalf("summary id %q equals lane %q notice id", summary, lane)
 		}
+		for part := 2; part <= 3; part++ {
+			if id := DriftNoticePartEventID(lane, day, part); id == summary {
+				t.Fatalf("summary id %q equals lane %q part %d id", summary, lane, part)
+			}
+		}
+	}
+}
+
+// longDriftRows builds n idle_started rows of one lane whose titles make the
+// whole notice several times the forwarder limit.
+func longDriftRows(lane string, n int, since time.Time) []DriftDeliveryRow {
+	rows := make([]DriftDeliveryRow, 0, n)
+	for i := 1; i <= n; i++ {
+		title := strings.Repeat("long split title ", 12) + strconv.Itoa(i)
+		rows = append(rows, DriftDeliveryRow{Class: "idle_started", Task: driftTask(int64(7000+i), lane, title, since)})
+	}
+	return rows
+}
+
+// TestDriftNoticePartsFitTheLimit: a delivery longer than the relay limit
+// renders as several parts, each within the limit, carrying every row once and
+// in order, with deterministic part ids and headers that name the part.
+func TestDriftNoticePartsFitTheLimit(t *testing.T) {
+	day := "2026-11-18"
+	since := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	rows := longDriftRows("lane-p", 40, since)
+	d := DriftLaneDelivery{Lane: "lane-p", Rows: rows}
+	if n := len(DriftLaneNoticeText(day, d)); n <= LaneTextMaxBytes {
+		t.Fatalf("fixture is %d bytes, want more than the limit %d", n, LaneTextMaxBytes)
+	}
+	parts := driftNoticeParts(day, d, LaneTextMaxBytes)
+	if len(parts) < 2 {
+		t.Fatalf("parts = %d, want several", len(parts))
+	}
+	next := 0
+	for n, text := range parts {
+		if len(text) > LaneTextMaxBytes {
+			t.Fatalf("part %d is %d bytes, limit %d", n+1, len(text), LaneTextMaxBytes)
+		}
+		lines := strings.Split(text, "\n")
+		want := "[hk drift " + day + "] lane-p: part " + strconv.Itoa(n+1) + "/" + strconv.Itoa(len(parts)) + ", 40 rows"
+		if lines[0] != want {
+			t.Fatalf("part %d header = %q, want %q", n+1, lines[0], want)
+		}
+		for _, line := range lines[1:] {
+			if next >= len(rows) || !strings.HasPrefix(line, "idle_started #"+strconv.FormatInt(rows[next].Task.ID, 10)+" ") {
+				t.Fatalf("part %d line %d = %q, want row %d in order", n+1, next, line, next)
+			}
+			next++
+		}
+	}
+	if next != len(rows) {
+		t.Fatalf("parts carry %d rows, want %d", next, len(rows))
+	}
+	if got := DriftNoticePartEventID("lane-p", day, 1); got != "drift-lane-p-2026-11-18" {
+		t.Fatalf("part 1 id = %q", got)
+	}
+	if got := DriftNoticePartEventID("lane-p", day, 2); got != "drift-lane-p-2026-11-18-p2" {
+		t.Fatalf("part 2 id = %q", got)
+	}
+}
+
+// TestDriftNoticeFittingDeliveryIsOneNotice: a delivery within the limit is
+// one notice with the old id and the old text shape.
+func TestDriftNoticeFittingDeliveryIsOneNotice(t *testing.T) {
+	day := "2026-11-18"
+	since := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	d := DriftLaneDelivery{Lane: "lane-s", Rows: longDriftRows("lane-s", 2, since)}
+	parts := driftNoticeParts(day, d, LaneTextMaxBytes)
+	if len(parts) != 1 || parts[0] != DriftLaneNoticeText(day, d) {
+		t.Fatalf("fitting delivery parts = %d; want one notice equal to the whole text", len(parts))
+	}
+	if !strings.HasPrefix(parts[0], "[hk drift 2026-11-18] lane-s: 2 rows\n") {
+		t.Fatalf("old header lost:\n%s", parts[0])
+	}
+}
+
+// TestDriftNoticeOversizeRowStaysWhole: a single row longer than the limit is
+// one part; the forwarder cuts it, and no row is split here.
+func TestDriftNoticeOversizeRowStaysWhole(t *testing.T) {
+	since := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	huge := driftTask(9001, "lane-h", strings.Repeat("x", LaneTextMaxBytes+100), since)
+	d := DriftLaneDelivery{Lane: "lane-h", Rows: []DriftDeliveryRow{{Class: "idle_started", Task: huge}}}
+	parts := driftNoticeParts("2026-11-18", d, LaneTextMaxBytes)
+	if len(parts) != 1 || !strings.Contains(parts[0], huge.Title) {
+		t.Fatalf("oversize row parts = %d; want one part holding the whole row", len(parts))
 	}
 }
 
@@ -393,5 +479,56 @@ func TestDriftNoticesDeliverToProjectDesignLane(t *testing.T) {
 	summary := outboxText(DriftSummaryEventID(day))
 	if !strings.Contains(summary, "idle_started: 3 (builder-w:1 builder-z:1 d-lane:1)") {
 		t.Fatalf("summary counts follow the task lane, not the delivery lane:\n%s", summary)
+	}
+}
+
+// TestDriftEnqueueSplitsLongLaneDelivery: a lane whose delivery is several
+// parts writes one outbox row per part, once; a repeat the same day writes
+// nothing. The lane name is unique to this test.
+func TestDriftEnqueueSplitsLongLaneDelivery(t *testing.T) {
+	s, pool := searchTestStore(t)
+	ctx := t.Context()
+	lane := "split-lane-7223"
+	now := time.Date(2026, 11, 18, 1, 0, 0, 0, time.UTC)
+	since := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	rows := longDriftRows(lane, 40, since)
+	drift := TaskDrift{IdleStarted: TaskDriftClass{Count: len(rows)}}
+	for _, r := range rows {
+		drift.IdleStarted.Tasks = append(drift.IdleStarted.Tasks, r.Task)
+	}
+	wantParts := len(driftNoticeParts("2026-11-18", DriftLaneDelivery{Lane: lane, Rows: rows}, LaneTextMaxBytes))
+	if wantParts < 2 {
+		t.Fatalf("fixture makes %d parts, want several", wantParts)
+	}
+	if n, err := s.EnqueueDriftNotices(ctx, now, drift, TaskHygieneReport{}); err != nil || n != wantParts+1 {
+		t.Fatalf("enqueue = %d, %v; want %d (parts + summary)", n, err, wantParts+1)
+	}
+	if n, err := s.EnqueueDriftNotices(ctx, now.Add(5*time.Minute), drift, TaskHygieneReport{}); err != nil || n != 0 {
+		t.Fatalf("repeat enqueue = %d, %v; want 0", n, err)
+	}
+	laneRows, err := pool.Query(ctx, `SELECT event_id,text FROM notification_outbox WHERE kind='task_drift' AND target_lane='split-lane-7223' ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer laneRows.Close()
+	var events []string
+	for laneRows.Next() {
+		var event, text string
+		if err := laneRows.Scan(&event, &text); err != nil {
+			t.Fatal(err)
+		}
+		if len(text) > LaneTextMaxBytes {
+			t.Fatalf("%s is %d bytes, limit %d", event, len(text), LaneTextMaxBytes)
+		}
+		events = append(events, event)
+	}
+	if err := laneRows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != wantParts {
+		t.Fatalf("lane rows = %d, want %d: %v", len(events), wantParts, events)
+	}
+	if events[0] != "drift-split-lane-7223-2026-11-18" || events[1] != "drift-split-lane-7223-2026-11-18-p2" {
+		t.Fatalf("event ids = %v", events)
 	}
 }

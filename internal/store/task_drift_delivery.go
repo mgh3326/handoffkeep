@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -32,10 +33,27 @@ func DriftDue(now time.Time) bool {
 	return now.In(driftKST).Hour() >= DriftRunHourKST
 }
 
+// LaneTextMaxBytes is the most bytes one lane notice may carry on the panewire
+// relay: the forwarder (internal/hubforward) cuts its copy at this size and
+// replaces the rest with a truncation marker. A drift delivery longer than this
+// is split into parts (driftNoticeParts), so no row is cut.
+const LaneTextMaxBytes = 2048
+
 // DriftNoticeEventID is the idempotent outbox id of one lane's delivery for
-// one day.
+// one day. It is part 1's id; see DriftNoticePartEventID.
 func DriftNoticeEventID(lane, day string) string {
 	return "drift-" + lane + "-" + day
+}
+
+// DriftNoticePartEventID is the outbox id of part (1-based) of one lane's
+// delivery for one day. Part 1 keeps DriftNoticeEventID, so a day already
+// delivered in one notice is not sent again; part n>1 adds -p<n>, which never
+// equals DriftSummaryEventID (its suffix is -summary).
+func DriftNoticePartEventID(lane, day string, part int) string {
+	if part == 1 {
+		return DriftNoticeEventID(lane, day)
+	}
+	return DriftNoticeEventID(lane, day) + "-p" + strconv.Itoa(part)
 }
 
 // DriftSummaryEventID is the idempotent outbox id of the operator-desk
@@ -120,26 +138,83 @@ func GroupDriftForDelivery(drift TaskDrift, deliveryLane map[int64]string) []Dri
 	return out
 }
 
-// DriftLaneNoticeText renders one lane's delivery: one line per row with
-// class, task id, title and since, and the merged_without_deploy count.
+// DriftLaneNoticeText renders one lane's delivery as one notice: one line per
+// row with class, task id, title and since, and the merged_without_deploy
+// count. It is the whole delivery; driftNoticeParts splits it when it is long.
 func DriftLaneNoticeText(day string, d DriftLaneDelivery) string {
+	return driftNoticeText(day, d, 1, 1, d.Rows)
+}
+
+// driftRowLine is one listed row of a lane notice.
+func driftRowLine(lane string, r DriftDeliveryRow) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "[hk drift %s] %s: %d rows", day, d.Lane, len(d.Rows))
+	fmt.Fprintf(&b, "%s #%d %s %s since=%s",
+		r.Class, r.Task.ID, r.Task.Kind, r.Task.Title, r.Task.Since.Format(time.RFC3339))
+	if r.Task.PR != "" {
+		fmt.Fprintf(&b, " pr=%s", r.Task.PR)
+	}
+	// A row delivered to a project's design lane names the task's own lane.
+	if r.Task.Lane != lane {
+		fmt.Fprintf(&b, " lane=%s", r.Task.Lane)
+	}
+	return b.String()
+}
+
+// driftNoticeText renders part of a lane's notice: its header, then rows, one
+// line each. A notice of several parts names the part and the lane's total row
+// count; a single notice keeps the one-notice header.
+func driftNoticeText(day string, d DriftLaneDelivery, part, parts int, rows []DriftDeliveryRow) string {
+	var b strings.Builder
+	if parts == 1 {
+		fmt.Fprintf(&b, "[hk drift %s] %s: %d rows", day, d.Lane, len(d.Rows))
+	} else {
+		fmt.Fprintf(&b, "[hk drift %s] %s: part %d/%d, %d rows", day, d.Lane, part, parts, len(d.Rows))
+	}
 	if d.MergedWithoutDeploy > 0 {
 		fmt.Fprintf(&b, " (+%d merged_without_deploy, see console)", d.MergedWithoutDeploy)
 	}
-	for _, r := range d.Rows {
-		fmt.Fprintf(&b, "\n%s #%d %s %s since=%s",
-			r.Class, r.Task.ID, r.Task.Kind, r.Task.Title, r.Task.Since.Format(time.RFC3339))
-		if r.Task.PR != "" {
-			fmt.Fprintf(&b, " pr=%s", r.Task.PR)
-		}
-		// A row delivered to a project's design lane names the task's own lane.
-		if r.Task.Lane != d.Lane {
-			fmt.Fprintf(&b, " lane=%s", r.Task.Lane)
-		}
+	for _, r := range rows {
+		b.WriteString("\n")
+		b.WriteString(driftRowLine(d.Lane, r))
 	}
 	return b.String()
+}
+
+// driftNoticeParts splits one lane's delivery into notice texts of at most
+// limit bytes each, rows whole and in order. A delivery that fits is one text,
+// the same as DriftLaneNoticeText. A single row longer than limit stays alone
+// in its part; the forwarder cuts it.
+func driftNoticeParts(day string, d DriftLaneDelivery, limit int) []string {
+	whole := DriftLaneNoticeText(day, d)
+	if len(whole) <= limit {
+		return []string{whole}
+	}
+	// A part's number is at most len(d.Rows), so the header that names the
+	// largest number is the widest any part's header can be; budget against it.
+	widest := len(driftNoticeText(day, d, len(d.Rows), len(d.Rows), nil))
+	budget := limit - widest
+	var groups [][]DriftDeliveryRow
+	var cur []DriftDeliveryRow
+	used := 0
+	for _, r := range d.Rows {
+		cost := 1 + len(driftRowLine(d.Lane, r))
+		if len(cur) > 0 && used+cost > budget {
+			groups = append(groups, cur)
+			cur, used = nil, 0
+		}
+		cur = append(cur, r)
+		used += cost
+	}
+	groups = append(groups, cur)
+	if len(groups) == 1 {
+		// Only one row, longer than limit: it is the part.
+		return []string{whole}
+	}
+	texts := make([]string, len(groups))
+	for i, g := range groups {
+		texts[i] = driftNoticeText(day, d, i+1, len(groups), g)
+	}
+	return texts
 }
 
 // DriftSummaryText renders the operator-desk summary: counts per class and
@@ -290,12 +365,19 @@ func (s *Store) enqueueDriftNoticesOnce(ctx context.Context, now time.Time, drif
 	ds := GroupDriftForDelivery(drift, deliveryLane)
 	wrote := 0
 	for _, d := range ds {
-		ok, err := insertNotificationOutboxOnce(ctx, tx, OutboxKindTaskDrift, d.Lane, DriftNoticeEventID(d.Lane, day), DriftLaneNoticeText(day, d), now)
-		if err != nil {
-			return 0, err
-		}
-		if ok {
-			wrote++
+		for i, text := range driftNoticeParts(day, d, LaneTextMaxBytes) {
+			ok, err := insertNotificationOutboxOnce(ctx, tx, OutboxKindTaskDrift, d.Lane, DriftNoticePartEventID(d.Lane, day, i+1), text, now)
+			if err != nil {
+				return 0, err
+			}
+			if ok {
+				wrote++
+			}
+			// Part 1 already queued for this day: the lane's day was delivered,
+			// so no later part of it is sent.
+			if i == 0 && !ok {
+				break
+			}
 		}
 	}
 	ok, err := insertNotificationOutboxOnce(ctx, tx, OutboxKindTaskDrift, "operator-desk", DriftSummaryEventID(day), DriftSummaryText(day, ds, drift, hygiene), now)
