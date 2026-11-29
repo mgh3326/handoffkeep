@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,7 +28,7 @@ func TestGroupDriftForDelivery(t *testing.T) {
 			driftTask(8, "lane-c", "old merge 3", since),
 		}},
 	}
-	got := GroupDriftForDelivery(drift)
+	got := GroupDriftForDelivery(drift, nil)
 	if len(got) != 3 || got[0].Lane != "lane-a" || got[1].Lane != "lane-b" || got[2].Lane != "lane-c" {
 		t.Fatalf("lanes = %+v", got)
 	}
@@ -270,7 +271,7 @@ func TestDriftDeliverySkipsExplicitTasks(t *testing.T) {
 			t.Fatalf("hygiene proposes a close for explicit task %d: %+v", explicit.ID, c)
 		}
 	}
-	ds := GroupDriftForDelivery(drift)
+	ds := GroupDriftForDelivery(drift, nil)
 	var lane *DriftLaneDelivery
 	for i := range ds {
 		for _, r := range ds[i].Rows {
@@ -304,5 +305,91 @@ func TestMetricsPrefixExcludedFromMirror(t *testing.T) {
 	}
 	if YTArticleExcluded("design/2026-11-18/hk5112-track-b", 0) {
 		t.Fatal("design docs must still mirror")
+	}
+}
+
+// TestGroupDriftForDelivery_DeliveryLaneMap: a listed task whose id is in the
+// delivery map goes to that lane, in every class it appears in; an unmapped
+// task keeps its own lane.
+func TestGroupDriftForDelivery_DeliveryLaneMap(t *testing.T) {
+	since := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	drift := TaskDrift{
+		IdleStarted:         TaskDriftClass{Count: 2, Tasks: []TaskDriftTask{driftTask(1, "builder-x", "mapped", since), driftTask(2, "builder-y", "unmapped", since)}},
+		MergedWithoutDeploy: TaskDriftClass{Count: 1, Tasks: []TaskDriftTask{driftTask(1, "builder-x", "mapped merge", since)}},
+	}
+	got := GroupDriftForDelivery(drift, map[int64]string{1: "d-lane"})
+	if len(got) != 2 || got[0].Lane != "builder-y" || got[1].Lane != "d-lane" {
+		t.Fatalf("lanes = %+v", got)
+	}
+	if len(got[1].Rows) != 1 || got[1].Rows[0].Task.ID != 1 || got[1].MergedWithoutDeploy != 1 {
+		t.Fatalf("d-lane delivery = %+v", got[1])
+	}
+	if len(got[0].Rows) != 1 || got[0].Rows[0].Task.ID != 2 {
+		t.Fatalf("builder-y delivery = %+v", got[0])
+	}
+	for _, d := range got {
+		if d.Lane == "builder-x" {
+			t.Fatalf("drift still goes to the task lane: %+v", got)
+		}
+	}
+	if text := DriftLaneNoticeText("2026-11-18", got[1]); !strings.Contains(text, "lane=builder-x") || strings.Contains(text, "lane=d-lane") {
+		t.Fatalf("design-lane notice must name the task lane once, in the row:\n%s", text)
+	}
+}
+
+// TestDriftNoticesDeliverToProjectDesignLane: a drift row for a task in a
+// project with a design lane goes to that lane, not the task lane. A task with
+// no project, or in a project with an empty design lane, goes to its own lane.
+// The summary's per-lane counts follow the delivery lane.
+func TestDriftNoticesDeliverToProjectDesignLane(t *testing.T) {
+	s, pool := searchTestStore(t)
+	ctx := t.Context()
+	dotsNoteProject(t, s, "drift-proj", "d-lane")
+	dotsNoteProject(t, s, "drift-plain", "")
+	inProject := dotsNoteTask(t, s, "builder-x", "drift-proj", "in design project")
+	plain := dotsNoteTask(t, s, "builder-z", "drift-plain", "in plain project")
+	unproj, err := s.CreateTask(ctx, Task{Lane: "builder-w", Title: "no project", Kind: "ops", Priority: 3, CreatedBy: "tester"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	day := DriftDayOf(now)
+	since := now.Add(-48 * time.Hour)
+	drift := TaskDrift{IdleStarted: TaskDriftClass{Count: 3, Tasks: []TaskDriftTask{
+		{ID: inProject.ID, Lane: "builder-x", Title: inProject.Title, Kind: "ops", State: inProject.State, Since: since},
+		{ID: plain.ID, Lane: "builder-z", Title: plain.Title, Kind: "ops", State: plain.State, Since: since},
+		{ID: unproj.ID, Lane: "builder-w", Title: unproj.Title, Kind: "ops", State: unproj.State, Since: since},
+	}}}
+	if _, err := s.EnqueueDriftNotices(ctx, now, drift, TaskHygieneReport{}); err != nil {
+		t.Fatal(err)
+	}
+	// outboxText returns the body of one drift outbox row, or "" when no row
+	// has that event id.
+	outboxText := func(eventID string) string {
+		var text string
+		err := pool.QueryRow(ctx, `SELECT text FROM notification_outbox WHERE kind=$1 AND event_id=$2`, OutboxKindTaskDrift, eventID).Scan(&text)
+		if errors.Is(err, ErrNoRows) {
+			return ""
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	if text := outboxText(DriftNoticeEventID("d-lane", day)); !strings.Contains(text, "idle_started #"+strconv.FormatInt(inProject.ID, 10)+" ") || !strings.Contains(text, "lane=builder-x") {
+		t.Fatalf("d-lane notice lacks the project task:\n%s", text)
+	}
+	if text := outboxText(DriftNoticeEventID("builder-x", day)); text != "" {
+		t.Fatalf("task lane builder-x got a drift notice for a design-lane task:\n%s", text)
+	}
+	if text := outboxText(DriftNoticeEventID("builder-z", day)); !strings.Contains(text, "idle_started #"+strconv.FormatInt(plain.ID, 10)) {
+		t.Fatalf("empty design lane notice lacks its task:\n%s", text)
+	}
+	if text := outboxText(DriftNoticeEventID("builder-w", day)); !strings.Contains(text, "idle_started #"+strconv.FormatInt(unproj.ID, 10)) {
+		t.Fatalf("no-project notice lacks its task:\n%s", text)
+	}
+	summary := outboxText(DriftSummaryEventID(day))
+	if !strings.Contains(summary, "idle_started: 3 (builder-w:1 builder-z:1 d-lane:1)") {
+		t.Fatalf("summary counts follow the task lane, not the delivery lane:\n%s", summary)
 	}
 }
