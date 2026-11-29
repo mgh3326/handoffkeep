@@ -80,10 +80,12 @@ type DriftLaneDelivery struct {
 	MergedWithoutDeploy int                `json:"merged_without_deploy"`
 }
 
-// GroupDriftForDelivery groups a drift report by owning lane, in lane order.
-// Rows keep class order, then task id. A lane with no named rows but a
-// merged_without_deploy share still gets a delivery (the count).
-func GroupDriftForDelivery(drift TaskDrift) []DriftLaneDelivery {
+// GroupDriftForDelivery groups a drift report by delivery lane, in lane order.
+// deliveryLane maps a listed task id to the lane its drift goes to (the
+// project's design_lane; see driftDeliveryLanes); a task it does not name goes
+// to its own lane. Rows keep class order, then task id. A lane with no named
+// rows but a merged_without_deploy share still gets a delivery (the count).
+func GroupDriftForDelivery(drift TaskDrift, deliveryLane map[int64]string) []DriftLaneDelivery {
 	byLane := map[string]*DriftLaneDelivery{}
 	at := func(lane string) *DriftLaneDelivery {
 		d, ok := byLane[lane]
@@ -93,14 +95,20 @@ func GroupDriftForDelivery(drift TaskDrift) []DriftLaneDelivery {
 		}
 		return d
 	}
+	laneOf := func(x TaskDriftTask) string {
+		if lane, ok := deliveryLane[x.ID]; ok {
+			return lane
+		}
+		return x.Lane
+	}
 	for _, c := range driftDeliveryClasses {
 		for _, x := range c.class(&drift).Tasks {
-			d := at(x.Lane)
+			d := at(laneOf(x))
 			d.Rows = append(d.Rows, DriftDeliveryRow{Class: c.name, Task: x})
 		}
 	}
 	for _, x := range drift.MergedWithoutDeploy.Tasks {
-		at(x.Lane).MergedWithoutDeploy++
+		at(laneOf(x)).MergedWithoutDeploy++
 	}
 	// Truncated classes name more candidates than listed: the unlisted rows'
 	// per-lane split is unknown, so the count covers only listed rows.
@@ -125,6 +133,10 @@ func DriftLaneNoticeText(day string, d DriftLaneDelivery) string {
 			r.Class, r.Task.ID, r.Task.Kind, r.Task.Title, r.Task.Since.Format(time.RFC3339))
 		if r.Task.PR != "" {
 			fmt.Fprintf(&b, " pr=%s", r.Task.PR)
+		}
+		// A row delivered to a project's design lane names the task's own lane.
+		if r.Task.Lane != d.Lane {
+			fmt.Fprintf(&b, " lane=%s", r.Task.Lane)
 		}
 	}
 	return b.String()
@@ -181,6 +193,61 @@ func DriftSummaryText(day string, ds []DriftLaneDelivery, drift TaskDrift, hygie
 	return b.String()
 }
 
+// driftDeliveryLanes maps each listed drift task to its delivery lane: the
+// design_lane of its project when it names one, else its own lane. That is the
+// rule TaskOrder uses (task_orders.go). Only tasks in projects with a design
+// lane appear in the map. It reads in tx, so the rows agree with the outbox
+// writes made in the same transaction.
+func (s *Store) driftDeliveryLanes(ctx context.Context, tx transaction, drift TaskDrift) (map[int64]string, error) {
+	var ids []any
+	seen := map[int64]bool{}
+	add := func(x TaskDriftTask) {
+		if !seen[x.ID] {
+			seen[x.ID] = true
+			ids = append(ids, x.ID)
+		}
+	}
+	for _, c := range driftDeliveryClasses {
+		for _, x := range c.class(&drift).Tasks {
+			add(x)
+		}
+	}
+	for _, x := range drift.MergedWithoutDeploy.Tasks {
+		add(x)
+	}
+	out := map[int64]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	pg, my := make([]string, len(ids)), make([]string, len(ids))
+	for i := range ids {
+		pg[i] = fmt.Sprintf("$%d", i+1)
+		my[i] = "?"
+	}
+	rows, err := tx.Query(ctx, s.q(
+		`SELECT t.id, p.design_lane FROM tasks t JOIN task_projects p ON p.name=t.project WHERE p.design_lane<>'' AND t.id IN (`+strings.Join(pg, ",")+`)`,
+		`SELECT t.id, p.design_lane FROM tasks t JOIN task_projects p ON p.name=t.project WHERE p.design_lane<>'' AND t.id IN (`+strings.Join(my, ",")+`)`), ids...)
+	if err != nil {
+		return nil, err
+	}
+	type idLane struct {
+		id   int64
+		lane string
+	}
+	pairs, err := collectRows(rows, func(row row) (idLane, error) {
+		var x idLane
+		err := row.Scan(&x.id, &x.lane)
+		return x, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, x := range pairs {
+		out[x.id] = x.lane
+	}
+	return out, nil
+}
+
 // EnqueueDriftNotices writes one task_drift outbox row per lane with rows and
 // one operator-desk summary row, all for the KST day of now. The summary goes
 // out every day, even when no lane has rows, so the day's delivery is
@@ -203,7 +270,6 @@ func (s *Store) EnqueueDriftNotices(ctx context.Context, now time.Time, drift Ta
 func (s *Store) enqueueDriftNoticesOnce(ctx context.Context, now time.Time, drift TaskDrift, hygiene TaskHygieneReport) (int, error) {
 	now = now.UTC()
 	day := DriftDayOf(now)
-	ds := GroupDriftForDelivery(drift)
 	tx, release, err := s.begin(ctx)
 	if err != nil {
 		return 0, err
@@ -217,6 +283,11 @@ func (s *Store) enqueueDriftNoticesOnce(ctx context.Context, now time.Time, drif
 	} else if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('drift_notices', 0))`); err != nil {
 		return 0, err
 	}
+	deliveryLane, err := s.driftDeliveryLanes(ctx, tx, drift)
+	if err != nil {
+		return 0, err
+	}
+	ds := GroupDriftForDelivery(drift, deliveryLane)
 	wrote := 0
 	for _, d := range ds {
 		ok, err := insertNotificationOutboxOnce(ctx, tx, OutboxKindTaskDrift, d.Lane, DriftNoticeEventID(d.Lane, day), DriftLaneNoticeText(day, d), now)
