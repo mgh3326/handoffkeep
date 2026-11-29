@@ -348,8 +348,10 @@ func TestDriftNoticesDeliverToProjectDesignLane(t *testing.T) {
 	dotsNoteProject(t, s, "drift-plain", "")
 	inProject := dotsNoteTask(t, s, "builder-x", "drift-proj", "in design project")
 	plain := dotsNoteTask(t, s, "builder-z", "drift-plain", "in plain project")
-	unproj, err := s.CreateTask(ctx, Task{Lane: "builder-w", Title: "no project", Kind: "ops", Priority: 3, CreatedBy: "tester"})
-	if err != nil {
+	// CreateTask requires a project, so the no-project case is a legacy row:
+	// create it in a project, then clear its stored project by id.
+	unproj := dotsNoteTask(t, s, "builder-w", "drift-plain", "no project")
+	if _, err := pool.Exec(ctx, s.q(`UPDATE tasks SET project=NULL WHERE id=$1`, `UPDATE tasks SET project=NULL WHERE id=?`), unproj.ID); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
