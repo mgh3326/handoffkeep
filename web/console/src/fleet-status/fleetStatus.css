@@ -195,6 +195,80 @@
   color: var(--hk-danger);
 }
 
+/* Parked spawn requests: one row per request, oldest first. The host card's
+ * 대기 chip links to the section. */
+.fs-parked-link {
+  text-decoration: none;
+}
+
+.fs-parked-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-2);
+}
+
+.fs-parked {
+  background: var(--hk-surface-1);
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-left: var(--hk-space-1) solid var(--hk-warning);
+  border-radius: var(--hk-radius-card);
+  padding: var(--hk-space-3) var(--hk-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-2);
+}
+
+.fs-parked-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--hk-space-2);
+}
+
+.fs-parked-host {
+  font-weight: var(--hk-weight-strong);
+  color: var(--hk-text-heading);
+}
+
+.fs-parked-detail {
+  font-size: var(--hk-type-meta);
+  color: var(--hk-text-muted);
+}
+
+.fs-parked-since {
+  margin-left: auto;
+  font-size: var(--hk-type-meta);
+  color: var(--hk-text-muted);
+}
+
+.fs-parked-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--hk-space-3);
+  font-size: var(--hk-type-meta);
+  color: var(--hk-text-secondary);
+}
+
+.fs-parked-task {
+  color: var(--hk-accent);
+}
+
+.fs-parked-fix {
+  margin: 0;
+  font-size: var(--hk-type-meta);
+  color: var(--hk-text-primary);
+}
+
+.fs-parked-more {
+  margin: 0;
+  font-size: var(--hk-type-meta);
+  color: var(--hk-text-muted);
+}
+
 /* Quota: one group per host, one card per (host, account) reading. */
 .fs-quota-group {
   display: flex;

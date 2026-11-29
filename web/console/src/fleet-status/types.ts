@@ -41,12 +41,32 @@ export interface FleetStatusPlan {
   outcome: string;
 }
 
+// One spawn request parked for a reason that needs a person (hk 7317's class
+// needs_person). task_id is 0 when the request has no hk task; host is "" when
+// no pinned host or refusal names the cause.
+export interface FleetStatusParked {
+  request_id: string;
+  job: string;
+  task_id: number;
+  owner_lane: string;
+  host: string;
+  reason: string;
+  since: string;
+  next_check_at: string;
+  urgent: boolean;
+}
+
 export interface FleetStatusSnapshot {
   v: number;
   at: string;
   hosts: FleetStatusHost[];
   quota: FleetStatusQuota[];
   plan: FleetStatusPlan[];
+  // null when the hub does not report parks yet (the snapshot predates hk
+  // 7317); an array, empty or not, once it does. The page shows the absent
+  // state separately from "present and empty".
+  parked?: FleetStatusParked[] | null;
+  parked_truncated?: boolean;
 }
 
 // The hub's live power state per node (hk 7278 wire shape), read on every

@@ -5,6 +5,7 @@ import { Mono } from "../shared/ui/Mono";
 import { BatterySpawnError, loadFleetStatus, setBatterySpawn } from "./api";
 import type {
   FleetStatusHost,
+  FleetStatusParked,
   FleetStatusPlan,
   FleetStatusPower,
   FleetStatusPowerHost,
@@ -43,6 +44,37 @@ const POWER_REFUSAL_LABEL: Record<string, string> = {
   power_unknown: "전원 정보 없음 — 스폰 안 받음",
 };
 
+// One closed table from the hub's needs_person reason code to a Korean label
+// and what clears it (hk 7317). A code outside the table is shown raw with
+// "알 수 없는 사유" rather than treated as an error: the code set is closed on
+// the hub side, so a new code arrives only with a page change beside it.
+type ParkedReason = { label: string; fix: string; detail?: string };
+
+function parkedReason(code: string): ParkedReason {
+  switch (code) {
+    case "host_not_accepting(on_battery)":
+      return { label: "배터리 사용 중", fix: "전원을 연결하거나 이 호스트의 배터리 스폰 스위치를 켭니다." };
+    case "host_not_accepting(power_unknown)":
+      return { label: "전원 정보 없음 (3분)", fix: "노드를 확인합니다." };
+    case "host_not_accepting(override_off)":
+      return { label: "수락 꺼짐", fix: "수락 설정을 켭니다." };
+    case "node_disconnected":
+      return { label: "노드 연결 끊김", fix: "노드를 다시 켭니다." };
+    case "branch_in_use":
+      return { label: "브랜치 사용 중", fix: "브랜치를 잡고 있는 작업을 정리합니다." };
+  }
+  const login = /^login_missing\(([^)]+)\)$/.exec(code);
+  if (login) {
+    const pool = login[1];
+    return { label: `${pool} 로그인 없음`, fix: `그 호스트에서 ${pool}에 로그인합니다.` };
+  }
+  const fault = /^launch_fault\(([^)]*)\)$/.exec(code);
+  if (fault) {
+    return { label: "실행 실패", fix: "호스트를 고칩니다 (panewire-design에 전달됨).", detail: fault[1] };
+  }
+  return { label: "알 수 없는 사유", fix: "", detail: code };
+}
+
 const BATTERY_WRITE_MESSAGE: Record<string, string> = {
   csrf_rejected: "보안 토큰이 만료되었습니다. 새로고침한 뒤 다시 시도하세요.",
   missing_csrf: "보안 토큰이 없습니다. 새로고침한 뒤 다시 시도하세요.",
@@ -80,6 +112,16 @@ function formatPct(pct: number | null): string {
 function formatInstant(iso: string | undefined): string {
   if (!iso) return "";
   return formatMinuteUTC(iso) ?? iso;
+}
+
+/** Count of parked entries per host; a request with host "" belongs to none. */
+function parkedCountByHost(parked: FleetStatusParked[] | null | undefined): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const entry of parked ?? []) {
+    if (entry.host === "") continue;
+    counts.set(entry.host, (counts.get(entry.host) ?? 0) + 1);
+  }
+  return counts;
 }
 
 /** The selection band each (host, account) carries in an admitted plan row —
@@ -207,7 +249,17 @@ function AcceptChip({ verdict }: { verdict: AcceptVerdict }) {
   }
 }
 
-function HostCard({ host, live, onChanged }: { host: FleetStatusHost; live: LivePower; onChanged: () => void }) {
+function HostCard({
+  host,
+  live,
+  parkedCount,
+  onChanged,
+}: {
+  host: FleetStatusHost;
+  live: LivePower;
+  parkedCount: number;
+  onChanged: () => void;
+}) {
   const row = live.state === "live" ? live.row : null;
   const refusal = row && row.power_refusal !== "" ? row.power_refusal : "";
   return (
@@ -229,6 +281,11 @@ function HostCard({ host, live, onChanged }: { host: FleetStatusHost; live: Live
           <span className="hk-chip hk-chip--neutral">전원 정보 없음</span>
         )}
         <AcceptChip verdict={acceptVerdict(host, live)} />
+        {parkedCount > 0 ? (
+          <a className="hk-chip hk-chip--working fs-parked-link" href="#fs-parked" title="사람이 필요한 대기 스폰">
+            대기 {parkedCount}
+          </a>
+        ) : null}
       </div>
       <div className="fs-host-meta">
         <span>
@@ -245,10 +302,12 @@ function HostCard({ host, live, onChanged }: { host: FleetStatusHost; live: Live
 function HostsSection({
   snapshot,
   power,
+  parkedCounts,
   onChanged,
 }: {
   snapshot: FleetStatusSnapshot;
   power: FleetStatusPower;
+  parkedCounts: Map<string, number>;
   onChanged: () => void;
 }) {
   return (
@@ -271,11 +330,71 @@ function HostsSection({
               key={host.host}
               host={host}
               live={livePowerFor(power, host.host)}
+              parkedCount={parkedCounts.get(host.host) ?? 0}
               onChanged={onChanged}
             />
           ))}
         </div>
       )}
+    </section>
+  );
+}
+
+function ParkedRow({ entry }: { entry: FleetStatusParked }) {
+  const reason = parkedReason(entry.reason);
+  return (
+    <li className="fs-parked">
+      <div className="fs-parked-head">
+        <Mono className="fs-parked-host">{entry.host || "호스트 없음"}</Mono>
+        <span className="hk-chip hk-chip--input">{reason.label}</span>
+        {reason.detail ? <Mono className="fs-parked-detail">{reason.detail}</Mono> : null}
+        {entry.urgent ? <span className="hk-chip hk-chip--failed">긴급</span> : null}
+        <time className="fs-parked-since" dateTime={entry.since}>
+          {formatMinuteUTC(entry.since) ?? entry.since}
+        </time>
+      </div>
+      <div className="fs-parked-meta">
+        <Mono className="fs-parked-job">{entry.job}</Mono>
+        {entry.task_id > 0 ? (
+          <a className="fs-parked-task" href={`/ui/tasks/${entry.task_id}`}>
+            작업 #{entry.task_id}
+          </a>
+        ) : null}
+        <span className="fs-parked-lane">{entry.owner_lane}</span>
+      </div>
+      {reason.fix ? <p className="fs-parked-fix">해소 방법: {reason.fix}</p> : null}
+    </li>
+  );
+}
+
+/** Spawn requests the hub parked for a reason only a person can clear. The
+ * three states are distinct: the hub has not reported parks yet (null), it
+ * reported none (empty array), or it reported entries. */
+function ParkedSection({ snapshot }: { snapshot: FleetStatusSnapshot }) {
+  const parked = snapshot.parked;
+  const truncated = snapshot.parked_truncated === true;
+  return (
+    <section className="fs-section" id="fs-parked" aria-label="사람이 필요한 대기 스폰">
+      <div className="fs-section-header">
+        <h2 className="fs-section-title">사람이 필요한 대기 스폰</h2>
+        <span className="fs-section-note">사람이 풀어야 하는 이유로 멈춘 스폰 요청</span>
+      </div>
+      {parked === null || parked === undefined ? (
+        <p className="fs-empty">허브가 아직 대기 스폰을 보고하지 않습니다</p>
+      ) : parked.length === 0 ? (
+        <p className="fs-empty">사람이 필요한 대기 스폰 없음</p>
+      ) : (
+        <ul className="fs-parked-list">
+          {parked.map((entry) => (
+            <ParkedRow key={entry.request_id} entry={entry} />
+          ))}
+        </ul>
+      )}
+      {truncated && parked !== null && parked !== undefined ? (
+        <p className="fs-parked-more" role="status">
+          더 많은 대기 스폰이 있습니다 (최대 50개 표시).
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -434,6 +553,7 @@ function SnapshotView({
 }) {
   const snapAge = snapshotAgeSec(snapshot.at) ?? 0;
   const lastOkIso = lastOkAt === null ? null : new Date(lastOkAt).toISOString();
+  const parkedCounts = useMemo(() => parkedCountByHost(snapshot.parked), [snapshot.parked]);
   return (
     <div className="fs-root" role="region" aria-label="플릿 현황">
       <header className="fs-header">
@@ -457,9 +577,11 @@ function SnapshotView({
       ) : null}
       {/* A failed refresh keeps the last snapshot, but its power readings are
           not current: hide them until a read succeeds. */}
+      <ParkedSection snapshot={snapshot} />
       <HostsSection
         snapshot={snapshot}
         power={refreshFailed ? { ok: false, error: "refresh_failed", hosts: [] } : power}
+        parkedCounts={parkedCounts}
         onChanged={onChanged}
       />
       <QuotaSection snapshot={snapshot} snapAge={snapAge} />

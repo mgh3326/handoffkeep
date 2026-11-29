@@ -3,6 +3,7 @@ import { getJSON } from "../shared/http";
 import type {
   BatterySpawnResult,
   FleetStatusHost,
+  FleetStatusParked,
   FleetStatusPlan,
   FleetStatusPower,
   FleetStatusPowerHost,
@@ -50,6 +51,12 @@ function num(o: Record<string, unknown>, key: string, path: string): number {
 function bool(o: Record<string, unknown>, key: string, path: string): boolean {
   const value = o[key];
   return typeof value === "boolean" ? value : fail(`${path}.${key}`, "is not a boolean");
+}
+
+/** Absent means undefined; a present value must be a boolean. */
+function optionalBool(o: Record<string, unknown>, key: string, path: string): boolean | undefined {
+  if (!(key in o) || o[key] === undefined) return undefined;
+  return bool(o, key, path);
 }
 
 function nullableNum(o: Record<string, unknown>, key: string, path: string): number | null {
@@ -115,6 +122,29 @@ function parsePlan(raw: unknown, path: string): FleetStatusPlan {
   };
 }
 
+function parseParked(raw: unknown, path: string): FleetStatusParked {
+  const o = object(raw, path);
+  return {
+    request_id: text(o, "request_id", path),
+    job: text(o, "job", path),
+    task_id: num(o, "task_id", path),
+    owner_lane: text(o, "owner_lane", path),
+    host: text(o, "host", path),
+    reason: text(o, "reason", path),
+    since: text(o, "since", path),
+    next_check_at: text(o, "next_check_at", path),
+    urgent: bool(o, "urgent", path),
+  };
+}
+
+/** Absent or null is the hub's "no parks reported yet" state; a present value
+ * must be an array and every entry must match the wire shape. */
+function parseParkedList(o: Record<string, unknown>, path: string): FleetStatusParked[] | null {
+  const value = o.parked;
+  if (value === undefined || value === null) return null;
+  return list(value, `${path}.parked`, parseParked);
+}
+
 function parseSnapshot(raw: unknown, path: string): FleetStatusSnapshot {
   const o = object(raw, path);
   return {
@@ -123,6 +153,8 @@ function parseSnapshot(raw: unknown, path: string): FleetStatusSnapshot {
     hosts: list(o.hosts, `${path}.hosts`, parseHost),
     quota: list(o.quota, `${path}.quota`, parseQuota),
     plan: list(o.plan, `${path}.plan`, parsePlan),
+    parked: parseParkedList(o, path),
+    parked_truncated: optionalBool(o, "parked_truncated", path),
   };
 }
 

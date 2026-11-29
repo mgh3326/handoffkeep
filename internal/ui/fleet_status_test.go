@@ -64,6 +64,49 @@ func TestFleetStatusSnapshotToleratesUnknownFields(t *testing.T) {
 	}
 }
 
+func TestFleetStatusSnapshotParkedStates(t *testing.T) {
+	const base = `"v":1,"at":"2026-11-15T12:00:00Z","hosts":[],"quota":[],"plan":[]`
+	entry := `{"request_id":"6a3f","job":"athk7274-aside-runner","task_id":7274,"owner_lane":"auto_trader-design","host":"mac-work","reason":"host_not_accepting(on_battery)","since":"2026-11-29T05:10:02Z","next_check_at":"2026-11-29T05:12:02Z","urgent":true}`
+
+	t.Run("absent", func(t *testing.T) {
+		snap, err := parseFleetStatusSnapshot(`{` + base + `}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.Parked != nil {
+			t.Fatalf("parked=%+v, want nil for a hub that does not report parks yet", snap.Parked)
+		}
+	})
+	t.Run("empty", func(t *testing.T) {
+		snap, err := parseFleetStatusSnapshot(`{` + base + `,"parked":[]}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if snap.Parked == nil || len(snap.Parked) != 0 {
+			t.Fatalf("parked=%+v (nil=%v), want a present empty array", snap.Parked, snap.Parked == nil)
+		}
+	})
+	t.Run("entries", func(t *testing.T) {
+		snap, err := parseFleetStatusSnapshot(`{` + base + `,"parked":[` + entry + `],"parked_truncated":true}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(snap.Parked) != 1 || !snap.ParkedTruncated {
+			t.Fatalf("parked=%+v truncated=%v", snap.Parked, snap.ParkedTruncated)
+		}
+		got := snap.Parked[0]
+		if got.RequestID != "6a3f" || got.Job != "athk7274-aside-runner" || got.TaskID != 7274 ||
+			got.OwnerLane != "auto_trader-design" || got.Host != "mac-work" ||
+			got.Reason != "host_not_accepting(on_battery)" || !got.Urgent {
+			t.Fatalf("parked entry=%+v", got)
+		}
+		wantSince := time.Date(2026, 11, 29, 5, 10, 2, 0, time.UTC)
+		if !got.Since.Equal(wantSince) {
+			t.Fatalf("since=%s, want %s", got.Since, wantSince)
+		}
+	})
+}
+
 func TestFleetStatusSnapshotRejectsMalformed(t *testing.T) {
 	for name, body := range map[string]string{
 		"not-json":          `not json`,
@@ -77,6 +120,12 @@ func TestFleetStatusSnapshotRejectsMalformed(t *testing.T) {
 		"quota-no-measured": `{"v":1,"at":"2026-11-15T12:00:00Z","hosts":[],"quota":[{"host":"h","pool":"p","account":"p:0123456789abcdef","windows":[]}],"plan":[]}`,
 		"window-no-name":    `{"v":1,"at":"2026-11-15T12:00:00Z","hosts":[],"quota":[{"host":"h","pool":"p","account":"p:0123456789abcdef","windows":[{"used_pct":1}],"measured_at":"2026-11-15T11:00:00Z"}],"plan":[]}`,
 		"plan-no-outcome":   `{"v":1,"at":"2026-11-15T12:00:00Z","hosts":[],"quota":[],"plan":[{"grade":"A","t":"T1"}]}`,
+		"parked-not-array":  `{"v":1,"at":"2026-11-15T12:00:00Z","hosts":[],"quota":[],"plan":[],"parked":{}}`,
+		"parked-no-request": `{"v":1,"at":"2026-11-15T12:00:00Z","hosts":[],"quota":[],"plan":[],"parked":[{"job":"j","owner_lane":"l","reason":"node_disconnected","since":"2026-11-29T05:10:02Z","next_check_at":"2026-11-29T05:12:02Z"}]}`,
+		"parked-no-reason":  `{"v":1,"at":"2026-11-15T12:00:00Z","hosts":[],"quota":[],"plan":[],"parked":[{"request_id":"r","job":"j","owner_lane":"l","since":"2026-11-29T05:10:02Z","next_check_at":"2026-11-29T05:12:02Z"}]}`,
+		"parked-no-since":   `{"v":1,"at":"2026-11-15T12:00:00Z","hosts":[],"quota":[],"plan":[],"parked":[{"request_id":"r","job":"j","owner_lane":"l","reason":"node_disconnected","next_check_at":"2026-11-29T05:12:02Z"}]}`,
+		"parked-bad-type":   `{"v":1,"at":"2026-11-15T12:00:00Z","hosts":[],"quota":[],"plan":[],"parked":[{"request_id":"r","job":"j","task_id":"7274","owner_lane":"l","reason":"node_disconnected","since":"2026-11-29T05:10:02Z","next_check_at":"2026-11-29T05:12:02Z"}]}`,
+		"parked-bad-urgent": `{"v":1,"at":"2026-11-15T12:00:00Z","hosts":[],"quota":[],"plan":[],"parked":[{"request_id":"r","job":"j","owner_lane":"l","reason":"node_disconnected","since":"2026-11-29T05:10:02Z","next_check_at":"2026-11-29T05:12:02Z","urgent":"yes"}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := parseFleetStatusSnapshot(body); err == nil {
@@ -139,6 +188,30 @@ func TestFleetStatusAPIServesGoldenSnapshot(t *testing.T) {
 	}
 	if response.UpdatedAt == nil || response.UpdatedAt.IsZero() {
 		t.Fatalf("updated_at=%v", response.UpdatedAt)
+	}
+}
+
+func TestFleetStatusAPIPassesParkedThrough(t *testing.T) {
+	h, st := fleetStatusHandler(t)
+	body := `{"v":1,"at":"2026-11-29T05:11:00Z","hosts":[],"quota":[],"plan":[],"parked":[{"request_id":"6a3f","job":"athk7274-aside-runner","task_id":7274,"owner_lane":"auto_trader-design","host":"mac-work","reason":"host_not_accepting(on_battery)","since":"2026-11-29T05:10:02Z","next_check_at":"2026-11-29T05:12:02Z","urgent":false}],"parked_truncated":true}`
+	if _, _, err := st.PutDocument(context.Background(), store.Document{
+		Key: fleetStatusDocKey, Kind: "note", Body: body, CreatedBy: "tester",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := fleetStatusGet(h, cfaccess.Identity{Email: "operator@example.com"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var response fleetStatusResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Snapshot == nil || len(response.Snapshot.Parked) != 1 || !response.Snapshot.ParkedTruncated {
+		t.Fatalf("snapshot=%+v", response.Snapshot)
+	}
+	if got := response.Snapshot.Parked[0]; got.RequestID != "6a3f" || got.Reason != "host_not_accepting(on_battery)" || got.Host != "mac-work" {
+		t.Fatalf("parked entry=%+v", got)
 	}
 }
 
