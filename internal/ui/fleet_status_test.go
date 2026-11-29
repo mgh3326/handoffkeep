@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -237,5 +238,80 @@ func TestFleetStatusAPIRefusesServicePrincipals(t *testing.T) {
 	w := fleetStatusGet(h, cfaccess.Identity{ServiceName: "svc"})
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("status=%d, want 403", w.Code)
+	}
+}
+
+// fleetParkedBody builds a snapshot whose parked list holds the given entries,
+// each already encoded as a JSON object.
+func fleetParkedBody(entries ...string) string {
+	return `{"v":1,"at":"2026-11-29T05:11:00Z","hosts":[],"quota":[],"plan":[],"parked":[` + strings.Join(entries, ",") + `]}`
+}
+
+func fleetParkedEntry(overrides map[string]string) string {
+	fields := map[string]string{
+		"request_id":    `"r"`,
+		"job":           `"j"`,
+		"task_id":       `7274`,
+		"owner_lane":    `"l"`,
+		"host":          `"mac-work"`,
+		"reason":        `"node_disconnected"`,
+		"since":         `"2026-11-29T05:10:02Z"`,
+		"next_check_at": `"2026-11-29T05:12:02Z"`,
+		"urgent":        `false`,
+	}
+	for key, value := range overrides {
+		fields[key] = value
+	}
+	parts := make([]string, 0, len(fields))
+	for _, key := range []string{"request_id", "job", "task_id", "owner_lane", "host", "reason", "since", "next_check_at", "urgent"} {
+		parts = append(parts, `"`+key+`":`+fields[key])
+	}
+	return `{` + strings.Join(parts, ",") + `}`
+}
+
+func TestFleetStatusParkedRequiresHostAndUrgent(t *testing.T) {
+	cases := map[string]string{
+		"host-null":      fleetParkedEntry(map[string]string{"host": "null"}),
+		"urgent-null":    fleetParkedEntry(map[string]string{"urgent": "null"}),
+		"host-missing":   strings.Replace(fleetParkedEntry(nil), `"host":"mac-work",`, "", 1),
+		"urgent-missing": strings.Replace(fleetParkedEntry(nil), `,"urgent":false`, "", 1),
+	}
+	for name, entry := range cases {
+		if _, err := parseFleetStatusSnapshot(fleetParkedBody(entry)); err == nil {
+			t.Fatalf("%s: accepted %s, want a refusal", name, entry)
+		}
+	}
+	// An empty host is present, so it is accepted; the page shows 호스트 없음.
+	if _, err := parseFleetStatusSnapshot(fleetParkedBody(fleetParkedEntry(map[string]string{"host": `""`}))); err != nil {
+		t.Fatalf("empty host: %v", err)
+	}
+}
+
+func TestFleetStatusParkedCountCap(t *testing.T) {
+	entries := make([]string, fleetParkedMax)
+	for i := range entries {
+		entries[i] = fleetParkedEntry(nil)
+	}
+	if _, err := parseFleetStatusSnapshot(fleetParkedBody(entries...)); err != nil {
+		t.Fatalf("%d entries: %v", fleetParkedMax, err)
+	}
+	entries = append(entries, fleetParkedEntry(nil))
+	if _, err := parseFleetStatusSnapshot(fleetParkedBody(entries...)); err == nil {
+		t.Fatalf("%d entries accepted, want a refusal, not a cut", len(entries))
+	}
+}
+
+func TestFleetStatusParkedTextCap(t *testing.T) {
+	// 256 code points of a 3-byte rune: over 256 bytes, still at the cap.
+	atCap := strings.Repeat("가", fleetParkedTextMax)
+	if _, err := parseFleetStatusSnapshot(fleetParkedBody(fleetParkedEntry(map[string]string{"reason": `"` + atCap + `"`}))); err != nil {
+		t.Fatalf("%d code points: %v", fleetParkedTextMax, err)
+	}
+	over := strings.Repeat("가", fleetParkedTextMax+1)
+	for _, field := range []string{"request_id", "job", "owner_lane", "host", "reason"} {
+		entry := fleetParkedEntry(map[string]string{field: `"` + over + `"`})
+		if _, err := parseFleetStatusSnapshot(fleetParkedBody(entry)); err == nil {
+			t.Fatalf("%s over the cap accepted, want a refusal", field)
+		}
 	}
 }

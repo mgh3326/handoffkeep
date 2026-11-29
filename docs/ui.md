@@ -201,6 +201,20 @@ email-or-service route as noted.
   `power_unknown`). A failed read is `power: {"ok": false, "error": ...}` with
   no hosts, so the page never shows an earlier power value as current.
 
+  The snapshot's `parked` list (hk 7317) has three states. `parked` absent or
+  `null` means the hub has not reported parks yet; the page shows "not reported"
+  and hides `parked_truncated`. `[]` means the hub reported none. A non-empty
+  array lists the entries, oldest first. The hub caps the list at 50 entries and
+  sets `parked_truncated` when it left some out; a list over 50 is off-contract
+  and refused, not cut. Each entry needs `request_id`, `job`, `owner_lane`,
+  `reason`, `since` and `next_check_at`, plus `host` (`""` when none) and
+  `urgent`, which must both be present and not null. Each string field is at
+  most 256 Unicode code points (a console bound, not a hub one). A malformed
+  entry, a missing required field, or an over-cap value fails the whole
+  snapshot with `502 fleet_status_invalid`; the page never renders a partial
+  list. The same limits apply in `internal/ui/fleet_status.go` and
+  `web/console/src/fleet-status/api.ts`.
+
 `POST /ui/api/nodes/{machine}/battery-spawn` accepts JSON `{ "allow": bool }`
 and nothing else: an unknown field, trailing data, or a missing or non-boolean
 `allow` is `400 invalid_request`, and a machine that fails the host id rule is

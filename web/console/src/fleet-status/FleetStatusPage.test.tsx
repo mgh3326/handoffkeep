@@ -557,3 +557,48 @@ describe("FleetStatusPage parked spawn requests", () => {
   });
 });
 
+
+describe("FleetStatusPage parked list contract", () => {
+  it("shows no truncation notice when parked is null, even with parked_truncated set", async () => {
+    serve(withSnapshot({ ...goldenSnapshot, parked: null, parked_truncated: true }));
+    render(<FleetStatusPage />);
+
+    const section = await screen.findByRole("region", { name: "사람이 필요한 대기 스폰" });
+    expect(within(section).getByText("허브가 아직 대기 스폰을 보고하지 않습니다")).toBeTruthy();
+    expect(within(section).queryByText(/더 많은 대기 스폰이 있습니다/)).toBeNull();
+  });
+
+  it("shows an entry whose host is missing from the hosts list, with no 대기 chip", async () => {
+    serve(withSnapshot({ ...goldenSnapshot, parked: [parkedEntry({ host: "ghost-host" })] }));
+    render(<FleetStatusPage />);
+
+    const section = await screen.findByRole("region", { name: "사람이 필요한 대기 스폰" });
+    expect(within(section).getByText("ghost-host")).toBeTruthy();
+    expect(within(section).getByText("athk7274-aside-runner")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /^대기 \d/ })).toBeNull();
+  });
+
+  it("refuses a parked entry with no host or no urgent", () => {
+    const wire = (entry: Record<string, unknown>) => ({ snapshot: { ...goldenSnapshot, parked: [entry] }, power: LIVE_OK });
+    const { host: _host, ...noHost } = parkedEntry();
+    const { urgent: _urgent, ...noUrgent } = parkedEntry();
+    expect(() => parseFleetStatus(wire(noHost))).toThrow(/parked\[0\]\.host/);
+    expect(() => parseFleetStatus(wire(noUrgent))).toThrow(/parked\[0\]\.urgent/);
+    expect(() => parseFleetStatus(wire({ ...parkedEntry(), host: null }))).toThrow(/parked\[0\]\.host/);
+    expect(parseFleetStatus(wire({ ...parkedEntry(), host: "" })).snapshot?.parked?.[0].host).toBe("");
+  });
+
+  it("refuses more than 50 parked entries instead of cutting them", () => {
+    const many = Array.from({ length: 51 }, (_, i) => parkedEntry({ request_id: `r${i}` }));
+    expect(() => parseFleetStatus({ snapshot: { ...goldenSnapshot, parked: many }, power: LIVE_OK })).toThrow(/parked has more than 50 entries/);
+    const fifty = many.slice(0, 50);
+    expect(parseFleetStatus({ snapshot: { ...goldenSnapshot, parked: fifty }, power: LIVE_OK }).snapshot?.parked).toHaveLength(50);
+  });
+
+  it("refuses a parked string over 256 code points and accepts exactly 256", () => {
+    const wire = (value: string) => ({ snapshot: { ...goldenSnapshot, parked: [parkedEntry({ reason: value })] }, power: LIVE_OK });
+    expect(parseFleetStatus(wire("가".repeat(256))).snapshot?.parked?.[0].reason).toHaveLength(256);
+    expect(() => parseFleetStatus(wire("가".repeat(257)))).toThrow(/parked\[0\]\.reason is longer than 256 code points/);
+    expect(() => parseFleetStatus(wire("x".repeat(257)))).toThrow(/parked\[0\]\.reason/);
+  });
+});
