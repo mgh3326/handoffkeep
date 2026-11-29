@@ -61,9 +61,9 @@ var ConsoleWrites = []ConsoleWrite{
 		Except: "follow-up: hk 3474 — attention inbox undo over MCP.",
 	},
 	{
-		Route:  "/ui/api/nodes/{machine}/accepting",
-		Source: "prefix:/ui/api/nodes/",
-		Except: "operator-only: setting a fleet host's accepting flag controls dispatch, not task data, and stays on the console fleet page.",
+		Route:  "/ui/api/nodes/{machine}/battery-spawn",
+		Source: "batterySpawnPathRE",
+		Except: "operator-only: a host's battery spawn switch controls dispatch, not task data, and stays on the console fleet page.",
 	},
 	{
 		Route:  "/ui/dispositions/answer",

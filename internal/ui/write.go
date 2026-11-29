@@ -127,8 +127,8 @@ func writeAction(path string) string {
 	case "/ui/api/inbox/undo":
 		return "inbox-undo"
 	default:
-		if strings.HasPrefix(path, "/ui/api/nodes/") && strings.HasSuffix(path, "/accepting") {
-			return "accepting"
+		if batterySpawnPathRE.MatchString(path) {
+			return "battery-spawn"
 		}
 		if taskPriorityPathRE.MatchString(path) {
 			return "task-priority"

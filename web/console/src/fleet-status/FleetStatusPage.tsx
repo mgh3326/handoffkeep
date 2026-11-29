@@ -1,10 +1,13 @@
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { usePoll } from "../shared/usePoll";
 import { formatAge, formatMinuteUTC } from "../shared/time";
 import { Mono } from "../shared/ui/Mono";
-import { loadFleetStatus } from "./api";
+import { BatterySpawnError, loadFleetStatus, setBatterySpawn } from "./api";
 import type {
+  FleetStatusHost,
   FleetStatusPlan,
+  FleetStatusPower,
+  FleetStatusPowerHost,
   FleetStatusQuota,
   FleetStatusSnapshot,
 } from "./types";
@@ -26,6 +29,33 @@ const FREE_STATE_LABEL: Record<string, string> = {
   available: "무료 여유",
   exhausted: "무료 소진",
   unknown: "무료 불명",
+};
+
+const POWER_SOURCE_LABEL: Record<string, string> = {
+  ac: "전원 연결",
+  battery: "배터리",
+};
+
+// Why placement refuses a laptop, from the hub's power_refusal. The switch
+// lifts only on_battery; power_unknown stays a refusal.
+const POWER_REFUSAL_LABEL: Record<string, string> = {
+  on_battery: "배터리라 스폰 안 받음",
+  power_unknown: "전원 정보 없음 — 스폰 안 받음",
+};
+
+const BATTERY_WRITE_MESSAGE: Record<string, string> = {
+  csrf_rejected: "보안 토큰이 만료되었습니다. 새로고침한 뒤 다시 시도하세요.",
+  missing_csrf: "보안 토큰이 없습니다. 새로고침한 뒤 다시 시도하세요.",
+  origin_rejected: "요청 출처가 맞지 않습니다. 새로고침한 뒤 다시 시도하세요.",
+  operator_only: "운영자 계정으로만 바꿀 수 있습니다.",
+  invalid_machine: "호스트 이름이 올바르지 않습니다.",
+  invalid_request: "요청이 올바르지 않습니다.",
+  hub_rejected: "허브가 이 설정을 거절했습니다.",
+  hub_unauthorized: "허브 인증에 실패했습니다.",
+  hub_unavailable: "허브에 연결하지 못했습니다.",
+  hub_invalid: "허브 응답을 읽지 못했습니다.",
+  hub_error: "허브가 오류를 돌려주었습니다.",
+  network: "네트워크 연결을 확인하세요.",
 };
 
 function outcomeLabel(outcome: string): string {
@@ -70,38 +100,153 @@ function planTiers(snapshot: FleetStatusSnapshot): Map<string, Set<string>> {
   return tiers;
 }
 
-function HostsSection({ snapshot }: { snapshot: FleetStatusSnapshot }) {
+function powerLabel(source: string): string {
+  return POWER_SOURCE_LABEL[source] ?? "전원 알 수 없음";
+}
+
+function powerChipClass(source: string): string {
+  if (source === "ac") return "hk-chip--done";
+  if (source === "battery") return "hk-chip--input";
+  return "hk-chip--neutral";
+}
+
+function powerTitle(iso: string | undefined): string {
+  return iso ? formatInstant(iso) : "전원 보고 시각 없음";
+}
+
+/** One host's live power, merged by machine id. A failed read is its own
+ * state: the page names the error and never shows an earlier value as current. */
+type LivePower =
+  | { state: "live"; row: FleetStatusPowerHost }
+  | { state: "missing" }
+  | { state: "failed"; error: string };
+
+function livePowerFor(power: FleetStatusPower, machine: string): LivePower {
+  if (!power.ok) return { state: "failed", error: power.error ?? "unknown" };
+  const row = power.hosts.find((h) => h.machine_id === machine);
+  return row ? { state: "live", row } : { state: "missing" };
+}
+
+function BatterySwitch({ machine, allow, onChanged }: { machine: string; allow: boolean; onChanged: () => void }) {
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const toggle = async () => {
+    setPending(true);
+    setError(null);
+    try {
+      await setBatterySpawn(machine, !allow);
+      onChanged();
+    } catch (err) {
+      const code = err instanceof BatterySpawnError ? err.code : "unknown";
+      setError(`스폰 설정을 바꾸지 못했습니다. ${BATTERY_WRITE_MESSAGE[code] ?? "잠시 후 다시 시도하세요."}`);
+    } finally {
+      setPending(false);
+    }
+  };
+  return (
+    <div className="fs-battery">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={allow}
+        className="fs-switch"
+        disabled={pending}
+        onClick={() => void toggle()}
+      >
+        <span className="fs-switch-track" aria-hidden="true">
+          <span className="fs-switch-thumb" />
+        </span>
+        <span className="fs-switch-label">배터리에서도 스폰 수락</span>
+      </button>
+      {error ? (
+        <p className="fs-switch-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function HostCard({ host, live, onChanged }: { host: FleetStatusHost; live: LivePower; onChanged: () => void }) {
+  const row = live.state === "live" ? live.row : null;
+  const refusal = row && row.power_refusal !== "" ? row.power_refusal : "";
+  const accepting = host.accepting && refusal === "";
+  const acceptTitle = refusal
+    ? (POWER_REFUSAL_LABEL[refusal] ?? "스폰 안 받음")
+    : accepting
+      ? undefined
+      : "이 호스트는 새 스폰을 받지 않습니다";
+  return (
+    <div className="fs-card fs-host">
+      <div className="fs-host-head">
+        <Mono className="fs-host-name">{host.host}</Mono>
+        <span className={`hk-chip ${host.connected ? "hk-chip--done" : "hk-chip--neutral"}`}>
+          {host.connected ? "연결됨" : "연결 끊김"}
+        </span>
+        {live.state === "live" ? (
+          <span className={`hk-chip ${powerChipClass(live.row.power_source)}`} title={powerTitle(live.row.power_reported_at)}>
+            {powerLabel(live.row.power_source)}
+          </span>
+        ) : live.state === "failed" ? (
+          <span className="hk-chip hk-chip--failed" title={live.error}>
+            전원 확인 실패
+          </span>
+        ) : (
+          <span className="hk-chip hk-chip--neutral">전원 정보 없음</span>
+        )}
+        {live.state === "failed" ? (
+          <span className="hk-chip hk-chip--neutral" title="실시간 전원 정보를 읽지 못해 스폰 여부를 알 수 없습니다">
+            스폰 여부 확인 불가
+          </span>
+        ) : (
+          <span className={`hk-chip ${accepting ? "hk-chip--done" : "hk-chip--input"}`} title={acceptTitle}>
+            {accepting ? "스폰 수락" : "스폰 안 받음"}
+          </span>
+        )}
+      </div>
+      <div className="fs-host-meta">
+        <span>
+          레인 <Mono>{host.lanes_used}</Mono>/<Mono>{host.lanes_cap}</Mono>
+        </span>
+        {host.version ? <span className="fs-host-version">{host.version}</span> : null}
+      </div>
+      {refusal ? <p className="fs-refusal">{POWER_REFUSAL_LABEL[refusal] ?? "스폰 안 받음"}</p> : null}
+      {row?.laptop ? <BatterySwitch machine={host.host} allow={row.allow_on_battery} onChanged={onChanged} /> : null}
+    </div>
+  );
+}
+
+function HostsSection({
+  snapshot,
+  power,
+  onChanged,
+}: {
+  snapshot: FleetStatusSnapshot;
+  power: FleetStatusPower;
+  onChanged: () => void;
+}) {
   return (
     <section className="fs-section" aria-label="호스트">
       <div className="fs-section-header">
         <h2 className="fs-section-title">호스트</h2>
-        <span className="fs-section-note">연결 · 스폰 수락 · 레인 사용량</span>
+        <span className="fs-section-note">연결 · 전원 · 스폰 수락 · 레인 사용량</span>
       </div>
+      {!power.ok ? (
+        <p className="fs-stale" role="status">
+          실시간 전원 정보를 읽지 못했습니다 ({power.error ?? "unknown"}). 전원 값은 읽기가 성공할 때까지 표시하지 않습니다.
+        </p>
+      ) : null}
       {snapshot.hosts.length === 0 ? (
         <p className="fs-empty">기록된 호스트가 없습니다.</p>
       ) : (
         <div className="fs-host-grid">
           {snapshot.hosts.map((host) => (
-            <div className="fs-card fs-host" key={host.host}>
-              <div className="fs-host-head">
-                <Mono className="fs-host-name">{host.host}</Mono>
-                <span className={`hk-chip ${host.connected ? "hk-chip--done" : "hk-chip--neutral"}`}>
-                  {host.connected ? "연결됨" : "연결 끊김"}
-                </span>
-                <span
-                  className={`hk-chip ${host.accepting ? "hk-chip--done" : "hk-chip--input"}`}
-                  title={host.accepting ? undefined : "이 호스트는 새 스폰을 받지 않습니다"}
-                >
-                  {host.accepting ? "스폰 수락" : "스폰 안 받음"}
-                </span>
-              </div>
-              <div className="fs-host-meta">
-                <span>
-                  레인 <Mono>{host.lanes_used}</Mono>/<Mono>{host.lanes_cap}</Mono>
-                </span>
-                {host.version ? <span className="fs-host-version">{host.version}</span> : null}
-              </div>
-            </div>
+            <HostCard
+              key={host.host}
+              host={host}
+              live={livePowerFor(power, host.host)}
+              onChanged={onChanged}
+            />
           ))}
         </div>
       )}
@@ -251,11 +396,15 @@ function SnapshotView({
   updatedAt,
   refreshFailed,
   lastOkAt,
+  power,
+  onChanged,
 }: {
   snapshot: FleetStatusSnapshot;
   updatedAt?: string;
   refreshFailed: boolean;
   lastOkAt: number | null;
+  power: FleetStatusPower;
+  onChanged: () => void;
 }) {
   const snapAge = snapshotAgeSec(snapshot.at) ?? 0;
   const lastOkIso = lastOkAt === null ? null : new Date(lastOkAt).toISOString();
@@ -280,7 +429,13 @@ function SnapshotView({
           {" "}· 아래 값은 마지막 스냅샷 기준입니다.
         </p>
       ) : null}
-      <HostsSection snapshot={snapshot} />
+      {/* A failed refresh keeps the last snapshot, but its power readings are
+          not current: hide them until a read succeeds. */}
+      <HostsSection
+        snapshot={snapshot}
+        power={refreshFailed ? { ok: false, error: "refresh_failed", hosts: [] } : power}
+        onChanged={onChanged}
+      />
       <QuotaSection snapshot={snapshot} snapAge={snapAge} />
       <PlanSection snapshot={snapshot} />
     </div>
@@ -288,7 +443,11 @@ function SnapshotView({
 }
 
 export function FleetStatusPage() {
-  const load = useCallback(() => loadFleetStatus(), []);
+  // usePoll restarts its loop when `load` changes identity, so bumping epoch
+  // re-reads the live state at once; a switch write does that after it lands.
+  const [epoch, setEpoch] = useState(0);
+  const load = useCallback(() => loadFleetStatus(), [epoch]);
+  const reload = useCallback(() => setEpoch((n) => n + 1), []);
   const { data, failed, at } = usePoll(load, 60_000);
 
   if (failed && !data) {
@@ -332,6 +491,8 @@ export function FleetStatusPage() {
       updatedAt={data.updated_at}
       refreshFailed={failed}
       lastOkAt={at}
+      power={data.power}
+      onChanged={reload}
     />
   );
 }

@@ -32,8 +32,8 @@ func routePattern(path string) string {
 		return "/ui/api/decisions/{id}"
 	case strings.HasPrefix(path, "/ui/api/board/tasks/"):
 		return "/ui/api/board/tasks/{id}"
-	case strings.HasPrefix(path, "/ui/api/nodes/"):
-		return "/ui/api/nodes/{machine}/accepting"
+	case batterySpawnPathRE.MatchString(path):
+		return "/ui/api/nodes/{machine}/battery-spawn"
 	case strings.HasPrefix(path, "/ui/doc/"):
 		return "/ui/doc/{key...}"
 	case strings.HasPrefix(path, "/ui/tasks/"):

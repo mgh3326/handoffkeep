@@ -63,9 +63,8 @@ assets contain only fetched operational fields, never the hub token.
 
 Email identities may use every console route. An allowlisted service identity
 may use only `/ui/api/*`; every page, document, file, static, and operator-write
-route returns `403`. The one exception is `POST /ui/api/nodes/{machine}/accepting`,
-which a service identity may call with `Content-Type: application/json` and
-without a CSRF token or origin check (see below). An empty
+route returns `403`, and so does the fleet battery spawn switch
+(`POST /ui/api/nodes/{machine}/battery-spawn`, `403 operator_only`). An empty
 `HANDOFFKEEP_UI_ALLOWED_SERVICE_NAMES` allowlist creates no service identity
 path.
 
@@ -93,7 +92,7 @@ stored value starts with `https://github.com/`.
 | `POST /ui/api/tasks/{id}/{action}` | Task lifecycle actions (close, hold, reopen, relane, drop) |
 | `POST /ui/api/inbox/state`, `POST /ui/api/inbox/undo` | Attention inbox state |
 | `POST /ui/tasks/{id}/comments` | Task comment |
-| `POST /ui/api/nodes/{machine}/accepting` | Fleet host accepting flag (relayed to the hub) |
+| `POST /ui/api/nodes/{machine}/battery-spawn` | Fleet host battery spawn switch (relayed to the hub; operator only) |
 | `POST /ui/dispositions/answer`, `POST /ui/dispositions/accept-batch`, `POST /ui/dispositions/renotify` | Disposition answers (email identity only; form-encoded) |
 
 Each write verifies the signed-in email, origin, and CSRF token before any hub
@@ -194,21 +193,32 @@ email-or-service route as noted.
   `unconfigured`, `unreachable`, or `status_<code>` as the health error. The
   body is capped at 256 KiB by dropping oldest entries from `tasks.active` and
   marking `truncated`.
+- `GET /ui/api/fleet-status` (email identity only) returns the hub's fleet
+  snapshot document and a `power` block read from the hub's `GET /v1/nodes` on
+  each request: `ok`, and per node `machine_id`, `laptop`, `power_source`
+  (`ac`, `battery` or `unknown`), `power_reported_at` (omitted when never
+  reported), `allow_on_battery` and `power_refusal` (`""`, `on_battery` or
+  `power_unknown`). A failed read is `power: {"ok": false, "error": ...}` with
+  no hosts, so the page never shows an earlier power value as current.
 
-`POST /ui/api/nodes/{machine}/accepting` accepts JSON `{ "accepting": bool,
-"reason": string }`, validates a lowercase machine name and a 120-byte reason,
-then relays it to the hub with the server-side credential. Hub status and up to
-64 KiB of its body are forwarded without exposing hub configuration; an
-unconfigured or unreachable hub returns `502 {"error":"hub_unavailable"}`.
+`POST /ui/api/nodes/{machine}/battery-spawn` accepts JSON `{ "allow": bool }`
+and nothing else: an unknown field, trailing data, or a missing or non-boolean
+`allow` is `400 invalid_request`, and a machine that fails the host id rule is
+`400 invalid_machine`. All of these are refused before any hub call. The route
+then relays `{"allow": bool}` to the hub's `POST /v1/nodes/{machine}/battery-spawn`
+with the server-side credential. A hub 200 is re-emitted as
+`{machine_id, allow_on_battery, changed}`; a hub 400 is `400 hub_rejected`; a
+hub 401 is `502 hub_unauthorized`, since the console's own credential was
+refused; any other hub status is `502 hub_error`; an unconfigured or unreachable
+hub is `502 hub_unavailable`. Each write is audited as `ui.write
+action=battery-spawn`.
 
 Who may call it, and which checks apply:
 
 - A signed-in email identity must send a same-host `Origin` (or `Referer` when
   Origin is absent) and the `X-CSRF-Token` header that matches its
   `hk_ui_csrf` cookie. A missing or wrong header is `403`.
-- A service identity (allowlisted Access service token) must send
-  `Content-Type: application/json`. It has no cookie, origin, or CSRF check. A
-  different content type is `415`.
+- A service identity is refused with `403 operator_only`.
 
 ## Frontend rules
 

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"strings"
 	"sync"
@@ -85,7 +84,9 @@ func newHubProxy(rawURL, token string, client *http.Client) *hubProxy {
 	return &hubProxy{url: strings.TrimRight(strings.TrimSpace(rawURL), "/"), token: strings.TrimSpace(token), client: client}
 }
 
-func (p *hubProxy) configured() bool { return p.url != "" && p.token != "" }
+// configured is false for a nil proxy too: a console built without a hub has
+// none to read, and its fleet page must say so rather than panic.
+func (p *hubProxy) configured() bool { return p != nil && p.url != "" && p.token != "" }
 
 func (p *hubProxy) current(ctx context.Context) hubView {
 	if !p.configured() {
@@ -224,43 +225,37 @@ func (p *hubProxy) emitLaneEvent(parent context.Context, lane, eventID, text str
 	}
 }
 
-// setAccepting relays the bounded operator command with server-side hub
-// credentials. Its caller decides how the opaque hub response is exposed.
-func (p *hubProxy) setAccepting(parent context.Context, machine string, accepting bool, reason string) (int, []byte, string, error) {
+// setBatterySpawn relays one host's battery spawn switch to the hub with
+// hk's hub credential. It returns the hub's status and body; the caller maps
+// the status, so the hub's own text never reaches the browser unexamined.
+func (p *hubProxy) setBatterySpawn(parent context.Context, machine string, allow bool) (int, []byte, error) {
 	if !p.configured() {
-		return 0, nil, "", errors.New("hub is not configured")
+		return 0, nil, errors.New("hub is not configured")
 	}
 	payload, err := json.Marshal(struct {
-		Accepting bool   `json:"accepting"`
-		Reason    string `json:"reason"`
-	}{Accepting: accepting, Reason: reason})
+		Allow bool `json:"allow"`
+	}{Allow: allow})
 	if err != nil {
-		return 0, nil, "", err
+		return 0, nil, err
 	}
 	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url+"/v1/nodes/"+machine+"/accepting", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url+"/v1/nodes/"+machine+"/battery-spawn", bytes.NewReader(payload))
 	if err != nil {
-		return 0, nil, "", err
+		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.token)
 	response, err := p.client.Do(req)
 	if err != nil {
-		return 0, nil, "", err
+		return 0, nil, err
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, 64*1024))
 	if err != nil {
-		return 0, nil, "", err
+		return 0, nil, err
 	}
-	mediaType, _, err := mime.ParseMediaType(response.Header.Get("Content-Type"))
-	if err != nil || mediaType != "application/json" {
-		mediaType = "text/plain; charset=utf-8"
-	} else {
-		mediaType = "application/json"
-	}
-	return response.StatusCode, body, mediaType, nil
+	return response.StatusCode, body, nil
 }
 
 type hubNode struct {
@@ -275,6 +270,13 @@ type hubNode struct {
 	Memory             *hubMemory          `json:"memory"`
 	RemoteMeta         json.RawMessage     `json:"remote_meta"`
 	SessionSnapshot    *hubSessionSnapshot `json:"session_snapshot"`
+	// The power fields come from hub GET /v1/nodes (hk 7278): Laptop says
+	// whether the switch applies, PowerRefusal is what placement applies.
+	Laptop          bool       `json:"laptop"`
+	PowerSource     string     `json:"power_source"`
+	PowerReportedAt *time.Time `json:"power_reported_at,omitempty"`
+	AllowOnBattery  bool       `json:"allow_on_battery"`
+	PowerRefusal    string     `json:"power_refusal"`
 }
 
 // hubSessionSnapshot mirrors the hub /v1/nodes nested projection. Field names
