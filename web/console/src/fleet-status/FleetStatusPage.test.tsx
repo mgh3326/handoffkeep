@@ -76,7 +76,12 @@ afterEach(() => {
 
 describe("FleetStatusPage", () => {
   it("renders the three parts from the golden snapshot", async () => {
-    serve(withSnapshot(goldenSnapshot));
+    serve(
+      withSnapshot(
+        goldenSnapshot,
+        powerOf([{ machine_id: "node-a", laptop: false, power_source: "ac", allow_on_battery: false, power_refusal: "" }]),
+      ),
+    );
     render(<FleetStatusPage />);
 
     const hosts = await screen.findByRole("region", { name: "호스트" });
@@ -354,8 +359,30 @@ describe("FleetStatusPage live power", () => {
     expect(within(hosts).queryByRole("switch")).toBeNull();
     expect(within(hosts).getByText(/실시간 전원 정보를 읽지 못했습니다 \(status_500\)/)).toBeTruthy();
     expect(within(hosts).queryByText("스폰 수락")).toBeNull();
-    expect(within(hosts).queryByText("스폰 안 받음")).toBeNull();
-    expect(within(hosts).getAllByText("스폰 여부 확인 불가")).toHaveLength(2);
+    // node-b is not accepting, so the failed read cannot change that verdict.
+    expect(within(hostCard(hosts, "node-b")).getByText("스폰 안 받음")).toBeTruthy();
+    expect(within(hostCard(hosts, "node-a")).getByText("스폰 여부 확인 불가")).toBeTruthy();
+    expect(within(hosts).getAllByText("스폰 여부 확인 불가")).toHaveLength(1);
+  });
+
+  it("shows the unknown accept verdict for an accepting host with no live row", async () => {
+    serve(withSnapshot(goldenSnapshot, powerOf([])));
+    render(<FleetStatusPage />);
+
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    expect(within(hostCard(hosts, "node-a")).getByText("스폰 여부 확인 불가")).toBeTruthy();
+    expect(within(hostCard(hosts, "node-b")).getByText("스폰 안 받음")).toBeTruthy();
+    expect(within(hosts).queryByText("스폰 수락")).toBeNull();
+  });
+
+  it("rejects a power_reported_at or power error that is not a string, null included", () => {
+    const row = { machine_id: "node-a", laptop: true, power_source: "battery", allow_on_battery: false, power_refusal: "on_battery" };
+    const wire = (host: object) => ({ snapshot: goldenSnapshot, power: { ok: true, hosts: [{ ...row, ...host }] } });
+    expect(() => parseFleetStatus(wire({ power_reported_at: 5 }))).toThrow(/power_reported_at/);
+    expect(() => parseFleetStatus(wire({ power_reported_at: null }))).toThrow(/power_reported_at/);
+    expect(() => parseFleetStatus({ ...withSnapshot(goldenSnapshot), power: { ok: false, error: null, hosts: [] } })).toThrow(
+      /power\.error/,
+    );
   });
 
   it("gives machine-a and machine-a-alt their own rows and their own switches", async () => {
@@ -403,9 +430,11 @@ describe("FleetStatusPage live power", () => {
     expect(within(hostCard(hosts, "node-a")).queryByText("배터리")).toBeNull();
     expect(within(hostCard(hosts, "node-a")).getByText("전원 확인 실패")).toBeTruthy();
     expect(within(hosts).queryByText("배터리라 스폰 안 받음")).toBeNull();
-    // The accept verdict depends on the unread power, so it is unknown too.
+    // node-a accepts only if its battery read allows it, so it is unknown now;
+    // node-b is not accepting and keeps its verdict.
     expect(within(hostCard(hosts, "node-a")).queryByText("스폰 수락")).toBeNull();
     expect(within(hostCard(hosts, "node-a")).getByText("스폰 여부 확인 불가")).toBeTruthy();
+    expect(within(hostCard(hosts, "node-b")).getByText("스폰 안 받음")).toBeTruthy();
   });
 
   it("treats a payload without the power block as malformed", async () => {

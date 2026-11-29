@@ -18,11 +18,13 @@ var batterySpawnPathRE = regexp.MustCompile(`^/ui/api/nodes/([^/]+)/battery-spaw
 // batterySpawnBodyLimit caps the switch body: one boolean and its key.
 const batterySpawnBodyLimit = 1 << 10
 
-// batterySpawnResult is the hub's answer to the switch write (hk 7278).
+// batterySpawnResult is the hub's answer to the switch write (hk 7278). The
+// booleans are pointers so an absent or null field is told apart from an
+// explicit false: a reply missing them is not a successful write.
 type batterySpawnResult struct {
 	MachineID      string `json:"machine_id"`
-	AllowOnBattery bool   `json:"allow_on_battery"`
-	Changed        bool   `json:"changed"`
+	AllowOnBattery *bool  `json:"allow_on_battery"`
+	Changed        *bool  `json:"changed"`
 }
 
 // batterySpawn sets one host's battery spawn switch. It is an operator write:
@@ -81,7 +83,8 @@ func (h *Handler) batterySpawn(w http.ResponseWriter, r *http.Request, identity 
 	switch status {
 	case http.StatusOK:
 		var result batterySpawnResult
-		if err := json.Unmarshal(body, &result); err != nil || result.MachineID != machine {
+		if err := json.Unmarshal(body, &result); err != nil || result.MachineID != machine ||
+			result.AllowOnBattery == nil || result.Changed == nil {
 			outcome.result = "hub_invalid"
 			writeJSONError(w, http.StatusBadGateway, "hub_invalid")
 			return

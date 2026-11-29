@@ -167,15 +167,49 @@ function BatterySwitch({ machine, allow, onChanged }: { machine: string; allow: 
   );
 }
 
+/** The one accept verdict a host card shows. host_refuses holds in every power
+ * state; with an accepting host, a failed or missing live read is unknown. */
+type AcceptVerdict =
+  | { kind: "host_refuses" }
+  | { kind: "unknown" }
+  | { kind: "power_refuses"; refusal: string }
+  | { kind: "accepting" };
+
+function acceptVerdict(host: FleetStatusHost, live: LivePower): AcceptVerdict {
+  if (!host.accepting) return { kind: "host_refuses" };
+  if (live.state !== "live") return { kind: "unknown" };
+  if (live.row.power_refusal !== "") return { kind: "power_refuses", refusal: live.row.power_refusal };
+  return { kind: "accepting" };
+}
+
+function AcceptChip({ verdict }: { verdict: AcceptVerdict }) {
+  switch (verdict.kind) {
+    case "accepting":
+      return <span className="hk-chip hk-chip--done">스폰 수락</span>;
+    case "host_refuses":
+      return (
+        <span className="hk-chip hk-chip--input" title="이 호스트는 새 스폰을 받지 않습니다">
+          스폰 안 받음
+        </span>
+      );
+    case "power_refuses":
+      return (
+        <span className="hk-chip hk-chip--input" title={POWER_REFUSAL_LABEL[verdict.refusal] ?? "스폰 안 받음"}>
+          스폰 안 받음
+        </span>
+      );
+    case "unknown":
+      return (
+        <span className="hk-chip hk-chip--neutral" title="실시간 전원 정보가 없어 스폰 여부를 알 수 없습니다">
+          스폰 여부 확인 불가
+        </span>
+      );
+  }
+}
+
 function HostCard({ host, live, onChanged }: { host: FleetStatusHost; live: LivePower; onChanged: () => void }) {
   const row = live.state === "live" ? live.row : null;
   const refusal = row && row.power_refusal !== "" ? row.power_refusal : "";
-  const accepting = host.accepting && refusal === "";
-  const acceptTitle = refusal
-    ? (POWER_REFUSAL_LABEL[refusal] ?? "스폰 안 받음")
-    : accepting
-      ? undefined
-      : "이 호스트는 새 스폰을 받지 않습니다";
   return (
     <div className="fs-card fs-host">
       <div className="fs-host-head">
@@ -194,15 +228,7 @@ function HostCard({ host, live, onChanged }: { host: FleetStatusHost; live: Live
         ) : (
           <span className="hk-chip hk-chip--neutral">전원 정보 없음</span>
         )}
-        {live.state === "failed" ? (
-          <span className="hk-chip hk-chip--neutral" title="실시간 전원 정보를 읽지 못해 스폰 여부를 알 수 없습니다">
-            스폰 여부 확인 불가
-          </span>
-        ) : (
-          <span className={`hk-chip ${accepting ? "hk-chip--done" : "hk-chip--input"}`} title={acceptTitle}>
-            {accepting ? "스폰 수락" : "스폰 안 받음"}
-          </span>
-        )}
+        <AcceptChip verdict={acceptVerdict(host, live)} />
       </div>
       <div className="fs-host-meta">
         <span>
