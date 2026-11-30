@@ -547,6 +547,44 @@ func TestSearchTasksWithoutMirroredProjectsAsksNothing(t *testing.T) {
 	}
 }
 
+func TestSearchSkipsYouTrackWhenCleanTextEmpty(t *testing.T) {
+	for _, scope := range []string{"tasks", "all"} {
+		for _, query := range []string{"++", "( )"} {
+			t.Run(scope+" "+query, func(t *testing.T) {
+				yt := &fakeSearchYT{issues: []Issue{{ID: "2-1", Summary: "symbol only"}}}
+				fs, svc := newSearchTest(t, yt, time.Second)
+				ctx := context.Background()
+				if err := fs.PutYouTrackProject(ctx, store.YouTrackProject{HKProject: "handoffkeep", ShortName: "HK"}); err != nil {
+					t.Fatal(err)
+				}
+				task := fs.addTask("handoffkeep", "operator-desk", "symbol only", "open", 1)
+				fs.mirror(task.ID, "2-1", "HK-1")
+
+				page, err := svc.SearchPage(ctx, query, scope, "", 20)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(page.Results) != 0 {
+					t.Fatalf("results = %+v, want none", page.Results)
+				}
+				if page.Partial || page.TimedOut {
+					t.Fatalf("page = partial %v timed_out %v, want neither", page.Partial, page.TimedOut)
+				}
+				for _, row := range page.Results {
+					if row.Truncated {
+						t.Fatalf("row %+v of an empty page is truncated", row)
+					}
+				}
+				for _, recorded := range yt.recorded() {
+					if strings.HasPrefix(recorded, "/api/issues?") || strings.HasPrefix(recorded, "/api/articles?") {
+						t.Fatalf("YouTrack query %q reached a search lane", recorded)
+					}
+				}
+			})
+		}
+	}
+}
+
 // seedDocArticles mirrors each key as a document and links it to its article
 // id, so the fake YouTrack's article hits map back to hk documents.
 func seedDocArticles(t *testing.T, fs *fakeStore, articleByKey map[string]string) {

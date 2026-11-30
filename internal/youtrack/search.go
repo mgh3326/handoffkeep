@@ -189,7 +189,7 @@ func (s *Service) SearchPage(ctx context.Context, q, scope, session string, limi
 		docsErr       error
 		wg            sync.WaitGroup
 	)
-	if len(names) > 0 {
+	if len(names) > 0 && clean != "" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
