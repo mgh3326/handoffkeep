@@ -2,7 +2,12 @@ package store
 
 import (
 	"testing"
+	"time"
 )
+
+func prEventAt(taskID int64, pr string, at time.Time) TaskSourceEvent {
+	return TaskSourceEvent{Source: SourceMergewakePR, SourceRef: pr, TaskID: taskID, At: &at}
+}
 
 // hk 7588: a mergewake.pr event sets refs.pr on an unsettled task, on the
 // applied path and on the not-applied path, so the PR a task waits on is
@@ -49,6 +54,70 @@ func TestLaterPREventReplacesNamedPR(t *testing.T) {
 	got := stateOf(t, s, x.ID)
 	if res.Applied || got.State != StateReviewing || got.Refs.PR != later {
 		t.Fatalf("applied=%t state=%s refs.pr=%q, want not applied, reviewing naming %s", res.Applied, got.State, got.Refs.PR, later)
+	}
+}
+
+// A delayed PR-opened event is recorded, but cannot replace a link established
+// by a later event.
+func TestOlderPREventDoesNotReplaceNewerLink(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	base := time.Date(2026, 11, 30, 1, 0, 0, 0, time.UTC)
+	a, b := testPR(7597), testPR(7598)
+	send(t, s, prEventAt(x.ID, b, base.Add(2*time.Minute)))
+
+	res := send(t, s, prEventAt(x.ID, a, base.Add(time.Minute)))
+	got := stateOf(t, s, x.ID)
+	rows := sourceRows(t, s, x.ID, SourceMergewakePR)
+	if res.Applied || got.Refs.PR != b {
+		t.Fatalf("applied=%t refs.pr=%q, want not applied and %s", res.Applied, got.Refs.PR, b)
+	}
+	if len(rows) != 2 || rows[0].SourceRef != a || rows[1].SourceRef != b || rows[0].Applied {
+		t.Fatalf("pr event rows %+v, want both events recorded and older event not applied", rows)
+	}
+}
+
+// A PR-opened event cannot relink a task to a PR with a held merge row.
+func TestMergedPREventDoesNotReplaceCurrentLink(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	base := time.Date(2026, 11, 30, 2, 0, 0, 0, time.UTC)
+	a, b := testPR(7599), testPR(7600)
+	send(t, s, prEventAt(x.ID, b, base.Add(2*time.Minute)))
+	merge := mergeEvent(x.ID, a)
+	mergeAt := base.Add(3 * time.Minute)
+	merge.At = &mergeAt
+	if res := send(t, s, merge); res.Applied {
+		t.Fatalf("merge result %+v, want a held merge", res)
+	}
+	merges := sourceRows(t, s, x.ID, SourceMergewakeMerge)
+	if len(merges) != 1 || merges[0].Applied || merges[0].SourceRef != a {
+		t.Fatalf("merge rows %+v, want one recorded held merge for %s", merges, a)
+	}
+
+	res := send(t, s, prEventAt(x.ID, a, base.Add(4*time.Minute)))
+	got := stateOf(t, s, x.ID)
+	prs := sourceRows(t, s, x.ID, SourceMergewakePR)
+	if res.Applied || got.Refs.PR != b {
+		t.Fatalf("applied=%t refs.pr=%q, want not applied and %s", res.Applied, got.Refs.PR, b)
+	}
+	if len(prs) != 2 || prs[1].SourceRef != a || prs[1].Applied {
+		t.Fatalf("pr event rows %+v, want the event for merged PR recorded but not applied", prs)
+	}
+}
+
+// A later PR-opened event may still replace a current link when its event
+// timestamp is newer.
+func TestNewerPREventReplacesCurrentLink(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	base := time.Date(2026, 11, 30, 3, 0, 0, 0, time.UTC)
+	a, b := testPR(7601), testPR(7602)
+	send(t, s, prEventAt(x.ID, a, base.Add(time.Minute)))
+	res := send(t, s, prEventAt(x.ID, b, base.Add(2*time.Minute)))
+	got := stateOf(t, s, x.ID)
+	if res.Applied || got.Refs.PR != b {
+		t.Fatalf("applied=%t refs.pr=%q, want not applied and replacement %s", res.Applied, got.Refs.PR, b)
 	}
 }
 
