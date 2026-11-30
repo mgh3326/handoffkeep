@@ -6,12 +6,12 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
@@ -478,30 +478,46 @@ func mirroredShortNames(projects []store.YouTrackProject) []string {
 	return names
 }
 
-var leadingConjunctionRE = regexp.MustCompile(`^(?i)(?:or|and)\s+`)
+var queryBracketReplacer = strings.NewReplacer("(", " ", ")", " ", "{", " ", "}", " ")
 
 var querySyntaxReplacer = strings.NewReplacer(
 	`\`, `\\`,
 	`"`, `\"`,
-	`{`, `\{`,
-	`}`, `\}`,
-	`(`, `\(`,
-	`)`, `\)`,
 	`#`, `\#`,
 	`:`, `\:`,
 )
 
-// escapeYouTrackQuery escapes YouTrack query syntax characters (backslash, quotes,
-// braces, parentheses, hash, colons) so user text matches literally while words
-// still match individually, preventing query syntax errors and filter injections.
+// escapeYouTrackQuery makes each word a literal YouTrack term. Brackets become
+// spaces because they cannot be escaped inside the grouped project clause;
+// words with no letter or digit drop out; syntax characters are escaped; and
+// every remaining word is prefixed with a backslash so YouTrack cannot read it
+// as an operator. Live YouTrack returned 400 invalid_query for bare operator
+// words at an edge ("notice and", "알림 및"), words starting with "-" ("notice
+// -cutoff"), and escaped closing brackets inside the grouped clause ("deploy
+// x)", "deploy \x\)", "deploy \x\}").
 func escapeYouTrackQuery(text string) string {
-	words := strings.Fields(text)
-	if len(words) == 0 {
-		return ""
+	words := strings.Fields(queryBracketReplacer.Replace(text))
+	escaped := make([]string, 0, len(words))
+	for _, word := range words {
+		if !hasLetterOrDigit(word) {
+			continue
+		}
+		word = querySyntaxReplacer.Replace(word)
+		if !strings.HasPrefix(word, "\\") {
+			word = "\\" + word
+		}
+		escaped = append(escaped, word)
 	}
-	s := strings.Join(words, " ")
-	escaped := querySyntaxReplacer.Replace(s)
-	return strings.TrimSpace(leadingConjunctionRE.ReplaceAllString(escaped, ""))
+	return strings.Join(escaped, " ")
+}
+
+func hasLetterOrDigit(word string) bool {
+	for _, r := range word {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // cleanSearchText escapes YouTrack query syntax characters so user text matches

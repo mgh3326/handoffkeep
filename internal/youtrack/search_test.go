@@ -446,8 +446,8 @@ func TestSearchRawTextQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		`/api/issues?(project: {HK}) and (project\: OTHER \"x\" \\ for\: me)`,
-		`/api/articles?project\: OTHER \"x\" \\ for\: me`,
+		"/api/issues?(project: {HK}) and (\\project\\: \\OTHER \\\"x\\\" \\for\\: \\me)",
+		"/api/articles?\\project\\: \\OTHER \\\"x\\\" \\for\\: \\me",
 	}
 	// The lanes are requested concurrently, so arrival order is not fixed.
 	got := yt.recorded()
@@ -845,44 +845,63 @@ func TestSearchHelpers(t *testing.T) {
 	if got := searchLimit("tasks", 80); got != 50 {
 		t.Fatalf("searchLimit(tasks, 80) = %d, want 50", got)
 	}
-	if q := issueSearchQuery([]string{"HK", "BIG"}, "x"); q != "(project: {HK} or project: {BIG}) and (x)" {
+	if q := issueSearchQuery([]string{"HK", "BIG"}, "x"); q != "(project: {HK} or project: {BIG}) and (\\x)" {
 		t.Fatalf("issueSearchQuery = %s", q)
 	}
 	// Korean partial words: matches individually, not wrapped in one phrase
-	for _, kw := range []string{"좌회", "택배", "배달 루프", "그랜저"} {
-		if q := issueSearchQuery([]string{"HK"}, kw); q != "(project: {HK}) and ("+kw+")" {
-			t.Fatalf("issueSearchQuery Korean %q = %s", kw, q)
+	for _, c := range []struct {
+		kw    string
+		clean string
+	}{
+		{"좌회", "\\좌회"},
+		{"택배", "\\택배"},
+		{"배달 루프", "\\배달 \\루프"},
+		{"그랜저", "\\그랜저"},
+	} {
+		if q := issueSearchQuery([]string{"HK"}, c.kw); q != "(project: {HK}) and ("+c.clean+")" {
+			t.Fatalf("issueSearchQuery Korean %q = %s", c.kw, q)
 		}
 	}
-	// Each special character escaped literally
+	// Every word is a literal term: brackets become spaces, words without a
+	// letter or digit drop out, syntax characters are escaped, and each word is
+	// prefixed so YouTrack cannot read it as an operator.
 	escapeCases := []struct {
 		in   string
 		want string
 	}{
-		{"project: HK", `project\: HK`},
-		{"for: me", `for\: me`},
-		{"#123", `\#123`},
-		{"#tag", `\#tag`},
-		{"unclosed { brace", `unclosed \{ brace`},
-		{"closed { brace }", `closed \{ brace \}`},
-		{"back\\slash", `back\\slash`},
-		{`"quoted text"`, `\"quoted text\"`},
-		{"parens (test)", `parens \(test\)`},
-		{"project: HK #bug {test} \"phrase\" \\path 좌회", `project\: HK \#bug \{test\} \"phrase\" \\path 좌회`},
-		{"or project: X", `project\: X`},
+		{"retry undeliverable notice and", "\\retry \\undeliverable \\notice \\and"},
+		{"PR #987 follow-ups: retry undeliverable notice and", "\\PR \\#987 \\follow-ups\\: \\retry \\undeliverable \\notice \\and"},
+		{"TradingView 알림 저장 불변성 및", "\\TradingView \\알림 \\저장 \\불변성 \\및"},
+		{"및 알림", "\\및 \\알림"},
+		{"notice AND", "\\notice \\AND"},
+		{"07:40 --cutoff", "\\07\\:40 \\--cutoff"},
+		{"notice -cutoff", "\\notice \\-cutoff"},
+		{"parens (test)", "\\parens \\test"},
+		{"closed { brace }", "\\closed \\brace"},
+		{"fix (hk 7279)", "\\fix \\hk \\7279"},
+		{"#123", "\\#123"},
+		{`"quoted text"`, "\\\"quoted \\text\\\""},
+		{"back\\slash", "\\back\\\\slash"},
+		{"project: HK", "\\project\\: \\HK"},
+		{"or project: X", "\\or \\project\\: \\X"},
+		{"- -- ( ) { }", ""},
+		{"좌회", "\\좌회"},
 	}
 	for _, c := range escapeCases {
 		if got := escapeYouTrackQuery(c.in); got != c.want {
 			t.Errorf("escapeYouTrackQuery(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
-	if q := issueSearchQuery([]string{"HK"}, "for: me"); q != `(project: {HK}) and (for\: me)` {
+	if q := issueSearchQuery([]string{"HK"}, "for: me"); q != "(project: {HK}) and (\\for\\: \\me)" {
 		t.Fatalf("issueSearchQuery for: me = %s", q)
 	}
-	if q := issueSearchQuery([]string{"HK"}, "unclosed { brace"); q != `(project: {HK}) and (unclosed \{ brace)` {
+	if q := issueSearchQuery([]string{"HK"}, "unclosed { brace"); q != "(project: {HK}) and (\\unclosed \\brace)" {
 		t.Fatalf("issueSearchQuery brace = %s", q)
 	}
-	if q := issueSearchQuery([]string{"HK"}, "or project: X"); q != `(project: {HK}) and (project\: X)` {
+	if q := issueSearchQuery([]string{"HK"}, "or project: X"); q != "(project: {HK}) and (\\or \\project\\: \\X)" {
 		t.Fatalf("issueSearchQuery leading conjunction = %s", q)
+	}
+	if q := issueSearchQuery([]string{"HK"}, "( )"); q != "(project: {HK})" {
+		t.Fatalf("issueSearchQuery brackets only = %s", q)
 	}
 }
