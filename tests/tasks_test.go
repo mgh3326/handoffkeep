@@ -175,12 +175,22 @@ func TestTaskTransitionGraphAndRefsSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := store.TaskRefs{PR: "https://github.com/example/app/pull/5", HeadSHA: "abc123", ReportPath: "report.md", JobID: "job-4"}
+	// A changed PR is stamped with its link time (hk 7634); the rest of the
+	// refs snapshot is preserved as it was.
+	if got.Refs.PRLinkedAt == nil {
+		t.Fatalf("refs=%+v: pr_linked_at not stamped on the PR change", got.Refs)
+	}
+	want := store.TaskRefs{PR: "https://github.com/example/app/pull/5", PRLinkedAt: got.Refs.PRLinkedAt, HeadSHA: "abc123", ReportPath: "report.md", JobID: "job-4"}
 	if !reflect.DeepEqual(got.Refs, want) {
 		t.Fatalf("refs=%+v want=%+v", got.Refs, want)
 	}
 	shown, found, err := s.GetTask(t.Context(), task.ID)
-	if err != nil || !found || len(shown.Events) != 2 || shown.Events[1].Refs == nil || !reflect.DeepEqual(*shown.Events[1].Refs, want) {
+	if err != nil || !found || len(shown.Events) != 2 || shown.Events[1].Refs == nil || !shown.Events[1].Refs.PRLinkedAt.Equal(*want.PRLinkedAt) {
+		t.Fatalf("show=%+v found=%v err=%v", shown, found, err)
+	}
+	evRefs := *shown.Events[1].Refs
+	evRefs.PRLinkedAt = want.PRLinkedAt
+	if !reflect.DeepEqual(evRefs, want) {
 		t.Fatalf("show=%+v found=%v err=%v", shown, found, err)
 	}
 }

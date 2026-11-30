@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MUTANTS = [
     (
         "reopen-keeps-previous-pr", "store/task_flow.go",
-        '\t\tx.Refs.PR = ""\n', "",
+        '\t\tsetTaskPR(&x, "", now)\n', "",
         "TestReopenClearsCycleRefs", "stale cycle refs after reopen",
     ),
     (
