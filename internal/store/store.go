@@ -143,6 +143,13 @@ type TaskClosure struct {
 type TaskRefs struct {
 	Closure         *TaskClosure     `json:"closure,omitempty"`
 	PR              string           `json:"pr,omitempty"`
+	// PRLinkedAt is when the current refs.pr was linked (hk 7634): the
+	// event's at for a mergewake.pr or mergewake.merge link, the write's now
+	// for a hand-set, transition, creation or parent-close link. setTaskPR is
+	// its only writer. Refs stored before it carried no stamp; a link on such
+	// refs is dated by the mergewake.pr row that names it, and one no
+	// mergewake.pr row names cannot be dated.
+	PRLinkedAt      *time.Time       `json:"pr_linked_at,omitempty"`
 	HeadSHA         string           `json:"head_sha,omitempty"`
 	ReportPath      string           `json:"report_path,omitempty"`
 	JobID           string           `json:"job_id,omitempty"`
@@ -2467,11 +2474,10 @@ func rejectTaskRefs(x TaskRefs) error {
 }
 
 // mergeTaskRefs applies only fields provided by a transition. Empty fields are
-// omitted by every supported client and therefore preserve the prior value.
+// omitted by every supported client and therefore preserve the prior value. A
+// patch's pr and pr_linked_at are not merged: pr lands through setTaskPR at
+// the call site, and only setTaskPR stamps a link.
 func mergeTaskRefs(old, patch TaskRefs) TaskRefs {
-	if patch.PR != "" {
-		old.PR = patch.PR
-	}
 	if patch.HeadSHA != "" {
 		old.HeadSHA = patch.HeadSHA
 	}
@@ -2741,6 +2747,11 @@ func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (
 	if err := rejectTaskRefs(x.Refs); err != nil {
 		return x, err
 	}
+	// Only setTaskPR writes refs.pr and its pr_linked_at stamp: the caller's
+	// pr is linked inside the transaction at created_at, and a pr_linked_at
+	// it sent is dropped here.
+	inputPR := x.Refs.PR
+	setTaskPR(&x, "", x.CreatedAt)
 	refs, err := json.Marshal(x.Refs)
 	if err != nil {
 		return x, errors.New("invalid task refs")
@@ -2770,12 +2781,12 @@ func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (
 		}
 		// refs.pr is one full PR URL on create too (hk 4844), so it is stored
 		// normalised; the refs JSON above is re-marshalled with it.
-		if x.Refs.PR != "" {
-			pr, err := normalisePRRefTx(ctx, tx, x.Project, x.Refs.PR)
+		if inputPR != "" {
+			pr, err := normalisePRRefTx(ctx, tx, x.Project, inputPR)
 			if err != nil {
 				return err
 			}
-			x.Refs.PR = pr
+			setTaskPR(&x, pr, x.CreatedAt)
 			if refs, err = json.Marshal(x.Refs); err != nil {
 				return errors.New("invalid task refs")
 			}

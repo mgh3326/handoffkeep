@@ -720,7 +720,7 @@ func (s *Store) autoCloseOneParentTx(ctx context.Context, tx transaction, p Task
 	if to == StateMerged && closePR != "" {
 		// The close is the parent's merge: it adopts the held merge's PR even
 		// when another open implements PR has since replaced refs.pr (hk 4172).
-		p.Refs.PR = closePR
+		setTaskPR(&p, closePR, now)
 	}
 	p.State, p.UpdatedAt = to, now
 	if err := applyLifecycle(&p, from, to, now, &TaskClosure{Type: "resolved", Evidence: ref}); err != nil {

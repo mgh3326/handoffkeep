@@ -4,6 +4,7 @@ import (
 	"context"
 	"regexp"
 	"strconv"
+	"time"
 )
 
 // The PR a task is delivered by is one full PR URL, so the deploy rule can
@@ -14,6 +15,24 @@ import (
 // barePRDigitsRE is refs.pr written as digits alone. A PR number is at most
 // nine digits; a longer run of digits is refused, not stored as text.
 var barePRDigitsRE = regexp.MustCompile(`^[0-9]+$`)
+
+// setTaskPR is the one writer of refs.pr (hk 7634): a link different from the
+// current one stamps refs.pr_linked_at with the link's time — the event's at
+// for a mergewake.pr or mergewake.merge link, the write's now otherwise —
+// while relinking to the PR already named changes nothing. An empty pr
+// clears both keys.
+func setTaskPR(x *Task, pr string, at time.Time) {
+	if pr == "" {
+		x.Refs.PR, x.Refs.PRLinkedAt = "", nil
+		return
+	}
+	if pr == x.Refs.PR {
+		return
+	}
+	x.Refs.PR = pr
+	at = at.UTC()
+	x.Refs.PRLinkedAt = &at
+}
 
 // normalisePRRefTx returns the refs.pr a task of project stores for pr. A
 // full URL is canonicalised as before. A bare number takes the one repo the

@@ -221,15 +221,33 @@ func TestOlderPREventKeepsCreatedPRLink(t *testing.T) {
 	}
 }
 
-// hk 7631: the set time of a hand-set link is the at of the first row of the
-// trailing run of event rows whose refs.pr names it — the rows after the
-// latest row naming another PR or none — not the latest such row. An
-// unrelated later event that only snapshots refs.pr no longer moves it
-// forward, so a genuinely newer delayed mergewake.pr event is not refused.
+// hk 7634: every refs.pr write goes through setTaskPR, which stamps
+// refs.pr_linked_at — the event's at for a mergewake link, the write's now
+// otherwise — and canLinkPREventTx compares a delayed event against the
+// stamp instead of reconstructing a set time from event rows (the hk 7631
+// trailing-run queries are gone). The run-shape tests below are their
+// pr_linked_at port: the link's stamp, not the rows that snapshot it,
+// decides a delayed event.
+
+// setRefsPRAt writes refs.pr and its pr_linked_at stamp the way setTaskPR
+// leaves them, at a chosen time; "" clears both keys, as a reopen does.
+func setRefsPRAt(t *testing.T, s *Store, id int64, pr string, at time.Time) {
+	t.Helper()
+	var err error
+	if pr == "" {
+		_, err = s.pool.Exec(t.Context(), `UPDATE tasks SET refs=refs-'pr'-'pr_linked_at' WHERE id=$1`, id)
+	} else {
+		_, err = s.pool.Exec(t.Context(), `UPDATE tasks SET refs=refs||jsonb_build_object('pr',$2::text,'pr_linked_at',$3::timestamptz) WHERE id=$1`, id, pr, at)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
 
 // prRunRow records an event row at a chosen time whose refs snapshot names
 // pr ("" for a snapshot without one), the way an unrelated event stores the
-// task's refs.
+// task's refs. The snapshot is not the link: pr_linked_at alone decides
+// whether a delayed event is newer than it.
 func prRunRow(t *testing.T, s *Store, id int64, pr string, at time.Time) {
 	t.Helper()
 	ctx := t.Context()
@@ -255,7 +273,7 @@ func prRunRow(t *testing.T, s *Store, id int64, pr string, at time.Time) {
 
 // prNoRefsRow records an event row at a chosen time that stores no refs
 // snapshot at all — the empty object relation rows and dots source events
-// write — so it can neither name the link nor bound its run.
+// write.
 func prNoRefsRow(t *testing.T, s *Store, id int64, kind, source, sourceRef string, at time.Time) {
 	t.Helper()
 	ctx := t.Context()
@@ -275,17 +293,16 @@ func prNoRefsRow(t *testing.T, s *Store, id int64, kind, source, sourceRef strin
 	}
 }
 
-// (a) P2 linked by hand at t5 and snapshotted again by an unrelated event at
-// t8: a delayed mergewake.pr for P1 at t6 (t5<t6<t8) is newer than the run's
-// first row and replaces the link.
+// (a) P2 linked at t5 and snapshotted again by an unrelated event at t8: a
+// delayed mergewake.pr for P1 at t6 (t5<t6<t8) is newer than the stamp and
+// replaces the link, restamping it at t6.
 func TestDelayedPREventInsideLinkRunReplacesHandSetPR(t *testing.T) {
 	s, pool := searchTestStore(t)
 	x := flowTask(t, s, pool, "implement", StateReviewing, true)
 	p1, p2 := testPR(7631), testPR(7632)
-	setRefsPR(t, s, x.ID, p2)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	setRefsPRAt(t, s, x.ID, p2, base.Add(5*time.Minute))
 	prRunRow(t, s, x.ID, p1, base.Add(time.Minute))
-	prRunRow(t, s, x.ID, p2, base.Add(5*time.Minute))
 	prRunRow(t, s, x.ID, p2, base.Add(8*time.Minute))
 
 	res := send(t, s, prEventAt(x.ID, p1, base.Add(6*time.Minute)))
@@ -299,16 +316,14 @@ func TestDelayedPREventInsideLinkRunReplacesHandSetPR(t *testing.T) {
 	}
 }
 
-// (b) The same hand-set link keeps a delayed event older than the run's
-// first row.
+// (b) The same stamped link keeps a delayed event older than the stamp.
 func TestDelayedPREventBeforeLinkRunKeepsHandSetPR(t *testing.T) {
 	s, pool := searchTestStore(t)
 	x := flowTask(t, s, pool, "implement", StateReviewing, true)
-	p1, p2 := testPR(7633), testPR(7634)
-	setRefsPR(t, s, x.ID, p2)
+	p1, p2 := testPR(7633), testPR(7646)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	setRefsPRAt(t, s, x.ID, p2, base.Add(5*time.Minute))
 	prRunRow(t, s, x.ID, p1, base.Add(time.Minute))
-	prRunRow(t, s, x.ID, p2, base.Add(5*time.Minute))
 	prRunRow(t, s, x.ID, p2, base.Add(8*time.Minute))
 
 	res := send(t, s, prEventAt(x.ID, p1, base.Add(4*time.Minute)))
@@ -318,20 +333,19 @@ func TestDelayedPREventBeforeLinkRunKeepsHandSetPR(t *testing.T) {
 	}
 }
 
-// (c) refs.pr changed P1->P2->P1 by hand: the trailing run starts at the
-// second P1 row, so a delayed event between the two P1 links is refused and
-// one after the second replaces it. The refused event's own not-applied row
-// snapshots the current refs at its backdated at; it must not move the run's
-// start earlier, or the next delayed event would slip inside the real link.
+// (c) refs.pr changed P1->P2->P1: the stamp is the second P1 link's time, so
+// a delayed event between the two P1 links is refused and one after the
+// second replaces it. The refused event's own not-applied row snapshots the
+// stamped refs at its backdated at; it does not move the stamp, so the next
+// delayed event cannot slip inside the real link.
 func TestHandSetPRLinkRunStartsAtLatestLink(t *testing.T) {
 	s, pool := searchTestStore(t)
 	x := flowTask(t, s, pool, "implement", StateReviewing, true)
 	p1, p2, p3, p4, p5 := testPR(7635), testPR(7636), testPR(7637), testPR(7638), testPR(7639)
-	setRefsPR(t, s, x.ID, p1)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
-	prRunRow(t, s, x.ID, p1, base.Add(time.Minute))
-	prRunRow(t, s, x.ID, p2, base.Add(3*time.Minute))
-	prRunRow(t, s, x.ID, p1, base.Add(5*time.Minute))
+	setRefsPRAt(t, s, x.ID, p1, base.Add(time.Minute))
+	setRefsPRAt(t, s, x.ID, p2, base.Add(3*time.Minute))
+	setRefsPRAt(t, s, x.ID, p1, base.Add(5*time.Minute))
 	prRunRow(t, s, x.ID, p1, base.Add(7*time.Minute))
 
 	res := send(t, s, prEventAt(x.ID, p3, base.Add(4*time.Minute)))
@@ -342,7 +356,7 @@ func TestHandSetPRLinkRunStartsAtLatestLink(t *testing.T) {
 	res = send(t, s, prEventAt(x.ID, p5, base.Add(4*time.Minute+30*time.Second)))
 	got = stateOf(t, s, x.ID)
 	if res.Applied || got.Refs.PR != p1 {
-		t.Fatalf("applied=%t refs.pr=%q, want the refused row's snapshot not to move the run's start: not applied and %s", res.Applied, got.Refs.PR, p1)
+		t.Fatalf("applied=%t refs.pr=%q, want the refused row's snapshot not to move the stamp: not applied and %s", res.Applied, got.Refs.PR, p1)
 	}
 	res = send(t, s, prEventAt(x.ID, p4, base.Add(6*time.Minute)))
 	got = stateOf(t, s, x.ID)
@@ -351,20 +365,18 @@ func TestHandSetPRLinkRunStartsAtLatestLink(t *testing.T) {
 	}
 }
 
-// (d) A relation row stores no refs snapshot: as the task's latest row it
-// neither ends the run nor bounds it, so the link's set time stays the run's
-// first row and an event older than that is still refused. created_at is
-// backdated so the empty-run fallback would wrongly accept the event.
+// (d) A relation row stores no refs snapshot: it does not move the link's
+// stamp, so an event older than the stamp is still refused even with the
+// task's created_at backdated.
 func TestNoSnapshotRowAfterLinkRunKeepsSetTime(t *testing.T) {
 	s, pool := searchTestStore(t)
 	x := flowTask(t, s, pool, "implement", StateReviewing, true)
 	p1, p2 := testPR(7640), testPR(7641)
-	setRefsPR(t, s, x.ID, p2)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	setRefsPRAt(t, s, x.ID, p2, base.Add(5*time.Minute))
 	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET created_at=$1 WHERE id=$2`, base, x.ID); err != nil {
 		t.Fatal(err)
 	}
-	prRunRow(t, s, x.ID, p2, base.Add(5*time.Minute))
 	prRunRow(t, s, x.ID, p2, base.Add(7*time.Minute))
 	prNoRefsRow(t, s, x.ID, TaskEventRelation, "", "", base.Add(9*time.Minute))
 
@@ -375,16 +387,14 @@ func TestNoSnapshotRowAfterLinkRunKeepsSetTime(t *testing.T) {
 	}
 }
 
-// (e) A dots source event inside the run stores no refs snapshot either:
-// the run still starts at its first row, so an event between the dots row
-// and the next snapshot is newer than the link and replaces it.
+// (e) A dots source event stores no refs snapshot either: an event newer
+// than the stamp replaces the link whatever rows sit between.
 func TestNoSnapshotRowInsideLinkRunKeepsFirstRow(t *testing.T) {
 	s, pool := searchTestStore(t)
 	x := flowTask(t, s, pool, "implement", StateReviewing, true)
 	p1, p2 := testPR(7642), testPR(7643)
-	setRefsPR(t, s, x.ID, p2)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
-	prRunRow(t, s, x.ID, p2, base.Add(5*time.Minute))
+	setRefsPRAt(t, s, x.ID, p2, base.Add(5*time.Minute))
 	prNoRefsRow(t, s, x.ID, TaskEventSource, "dots-request", "dots-req-1", base.Add(6*time.Minute))
 	prRunRow(t, s, x.ID, p2, base.Add(7*time.Minute))
 
@@ -395,23 +405,191 @@ func TestNoSnapshotRowInsideLinkRunKeepsFirstRow(t *testing.T) {
 	}
 }
 
-// (f) A row that records refs with no pr — an unset link or a reopen —
-// still bounds the run: the set time restarts at the later P1 rows, so a
-// delayed event between the two P1 links is refused.
+// (f) A clear between the two P1 links — an unset link or a reopen — does
+// not move the second link's stamp either: a delayed event between them is
+// still refused.
 func TestEmptyRefsRowStillBoundsLinkRun(t *testing.T) {
 	s, pool := searchTestStore(t)
 	x := flowTask(t, s, pool, "implement", StateReviewing, true)
 	p1, p2 := testPR(7644), testPR(7645)
-	setRefsPR(t, s, x.ID, p1)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
-	prRunRow(t, s, x.ID, p1, base.Add(time.Minute))
-	prRunRow(t, s, x.ID, "", base.Add(3*time.Minute))
-	prRunRow(t, s, x.ID, p1, base.Add(5*time.Minute))
+	setRefsPRAt(t, s, x.ID, p1, base.Add(time.Minute))
+	setRefsPRAt(t, s, x.ID, "", base.Add(3*time.Minute))
+	setRefsPRAt(t, s, x.ID, p1, base.Add(5*time.Minute))
 	prRunRow(t, s, x.ID, p1, base.Add(7*time.Minute))
 
 	res := send(t, s, prEventAt(x.ID, p2, base.Add(4*time.Minute)))
 	got := stateOf(t, s, x.ID)
 	if res.Applied || got.Refs.PR != p1 {
 		t.Fatalf("applied=%t refs.pr=%q, want not applied and %s", res.Applied, got.Refs.PR, p1)
+	}
+}
+
+// hk 7634 pr_linked_at tests.
+
+// (a) A mergewake.pr link stamps pr_linked_at with the event's at.
+func TestPREventLinkStampsLinkedAt(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	pr := testPR(7650)
+	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	send(t, s, prEventAt(x.ID, pr, at))
+	got := stateOf(t, s, x.ID)
+	if got.Refs.PR != pr || got.Refs.PRLinkedAt == nil || !got.Refs.PRLinkedAt.Equal(at) {
+		t.Fatalf("refs %+v, want pr %s stamped at %s", got.Refs, pr, at)
+	}
+}
+
+// (b) A hand-set link — a transition naming pr — stamps pr_linked_at with
+// the write's now, the at of its own transition row.
+func TestTransitionPRLinkStampsLinkedAt(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	pr := testPR(7651)
+	if _, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateReviewing, By: "tester", Refs: &TaskRefs{PR: pr}}); err != nil {
+		t.Fatal(err)
+	}
+	got := stateOf(t, s, x.ID)
+	if len(got.Events) != 1 {
+		t.Fatalf("events %+v, want the one transition row", got.Events)
+	}
+	at := got.Events[0].At
+	// The stamp is the write's now marshalled into refs JSON at nanosecond
+	// precision; the transition row's at went through timestamptz, so the two
+	// agree to the microsecond.
+	if got.Refs.PR != pr || got.Refs.PRLinkedAt == nil || got.Refs.PRLinkedAt.Sub(at).Abs() > time.Microsecond {
+		t.Fatalf("refs %+v, want pr %s stamped at the transition's %s", got.Refs, pr, at)
+	}
+}
+
+// (c) A delayed mergewake.pr older than pr_linked_at leaves the link and its
+// stamp alone; the event is still recorded.
+func TestOlderPREventKeepsStampedLink(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	p1, p2 := testPR(7652), testPR(7653)
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	setRefsPRAt(t, s, x.ID, p2, base.Add(2*time.Minute))
+
+	res := send(t, s, prEventAt(x.ID, p1, base.Add(time.Minute)))
+	got := stateOf(t, s, x.ID)
+	if res.Applied || got.Refs.PR != p2 || got.Refs.PRLinkedAt == nil || !got.Refs.PRLinkedAt.Equal(base.Add(2*time.Minute)) {
+		t.Fatalf("applied=%t refs %+v, want not applied, %s stamped at %s", res.Applied, got.Refs, p2, base.Add(2*time.Minute))
+	}
+	rows := sourceRows(t, s, x.ID, SourceMergewakePR)
+	if len(rows) != 1 || rows[0].SourceRef != p1 || rows[0].Applied {
+		t.Fatalf("pr event rows %+v, want the delayed event recorded but not applied", rows)
+	}
+}
+
+// (d) A delayed mergewake.pr newer than pr_linked_at replaces the link and
+// restamps it at the event's at.
+func TestNewerPREventRestampsLink(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	p1, p2 := testPR(7654), testPR(7655)
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	setRefsPRAt(t, s, x.ID, p1, base.Add(time.Minute))
+
+	res := send(t, s, prEventAt(x.ID, p2, base.Add(2*time.Minute)))
+	got := stateOf(t, s, x.ID)
+	if res.Applied || got.Refs.PR != p2 || got.Refs.PRLinkedAt == nil || !got.Refs.PRLinkedAt.Equal(base.Add(2*time.Minute)) {
+		t.Fatalf("applied=%t refs %+v, want not applied, %s stamped at %s", res.Applied, got.Refs, p2, base.Add(2*time.Minute))
+	}
+}
+
+// (e) hk 7633's scenario: a mergewake.pr event links OTHER while the move
+// does not apply (the task already sits in reviewing), a hand re-link to P1
+// follows, and a mergewake.pr for P2 delayed to between the two keeps P1.
+func TestDelayedPREventBetweenLinksKeepsHandSetPR(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	other, p1, p2 := testPR(7656), testPR(7657), testPR(7658)
+	t0 := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	send(t, s, prEventAt(x.ID, other, t0))
+	if got := stateOf(t, s, x.ID); got.Refs.PR != other {
+		t.Fatalf("refs.pr=%q, want the refused-move link %s", got.Refs.PR, other)
+	}
+	if _, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateReviewing, By: "tester", Refs: &TaskRefs{PR: p1}}); err != nil {
+		t.Fatal(err)
+	}
+	t3 := *stateOf(t, s, x.ID).Refs.PRLinkedAt
+	between := t0.Add(t3.Sub(t0) / 2)
+
+	res := send(t, s, prEventAt(x.ID, p2, between))
+	got := stateOf(t, s, x.ID)
+	if res.Applied || got.Refs.PR != p1 || got.Refs.PRLinkedAt == nil || !got.Refs.PRLinkedAt.Equal(t3) {
+		t.Fatalf("applied=%t refs %+v, want not applied, %s stamped at %s", res.Applied, got.Refs, p1, t3)
+	}
+}
+
+// (f) Refs stored before pr_linked_at keep the old comparison: a link a
+// mergewake.pr row names is dated by that row's at, and a link no
+// mergewake.pr row names cannot be dated, so the event applies.
+func TestLegacyRefsKeepEventRowComparison(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	p1, p2, p3 := testPR(7659), testPR(7660), testPR(7661)
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	// A mergewake.pr row names p1 at t1; stripping the stamp leaves refs as
+	// they were stored before pr_linked_at existed.
+	send(t, s, prEventAt(x.ID, p1, base.Add(time.Minute)))
+	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET refs=refs-'pr_linked_at' WHERE id=$1`, x.ID); err != nil {
+		t.Fatal(err)
+	}
+	res := send(t, s, prEventAt(x.ID, p2, base))
+	got := stateOf(t, s, x.ID)
+	if res.Applied || got.Refs.PR != p1 {
+		t.Fatalf("applied=%t refs.pr=%q, want not applied and %s", res.Applied, got.Refs.PR, p1)
+	}
+	res = send(t, s, prEventAt(x.ID, p3, base.Add(2*time.Minute)))
+	got = stateOf(t, s, x.ID)
+	if res.Applied || got.Refs.PR != p3 {
+		t.Fatalf("applied=%t refs.pr=%q, want not applied and %s", res.Applied, got.Refs.PR, p3)
+	}
+}
+
+// (f cont.) A legacy link no mergewake.pr row names — a hand-set link from
+// before the stamp — cannot be dated, so even an old delayed event applies.
+func TestLegacyRefsWithoutPRRowAllowsLink(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	p1, p2 := testPR(7662), testPR(7663)
+	setRefsPR(t, s, x.ID, p2)
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+
+	res := send(t, s, prEventAt(x.ID, p1, base))
+	got := stateOf(t, s, x.ID)
+	if res.Applied || got.Refs.PR != p1 || got.Refs.PRLinkedAt == nil || !got.Refs.PRLinkedAt.Equal(base) {
+		t.Fatalf("applied=%t refs %+v, want not applied, %s stamped at %s", res.Applied, got.Refs, p1, base)
+	}
+}
+
+// (g) A refs patch cannot set pr_linked_at: one carrying pr is stamped at
+// the transition's now instead, and one carrying pr_linked_at alone leaves
+// the link untouched.
+func TestRefsPatchCannotSetPRLinkedAt(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	p1 := testPR(7664)
+	past := time.Now().UTC().Add(-24 * time.Hour).Truncate(time.Second)
+	if _, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateReviewing, By: "tester", Refs: &TaskRefs{PR: p1, PRLinkedAt: &past}}); err != nil {
+		t.Fatal(err)
+	}
+	got := stateOf(t, s, x.ID)
+	if got.Refs.PR != p1 || got.Refs.PRLinkedAt == nil || got.Refs.PRLinkedAt.Equal(past) {
+		t.Fatalf("refs %+v, want pr %s stamped by the write, not %s", got.Refs, p1, past)
+	}
+	if at := got.Events[len(got.Events)-1].At; got.Refs.PRLinkedAt.Sub(at).Abs() > time.Microsecond {
+		t.Fatalf("pr_linked_at %s, want the transition row's %s", got.Refs.PRLinkedAt, at)
+	}
+
+	y := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	if _, err := s.TransitionTaskWith(t.Context(), y.ID, TransitionInput{To: StateReviewing, By: "tester", Refs: &TaskRefs{PRLinkedAt: &past}}); err != nil {
+		t.Fatal(err)
+	}
+	got = stateOf(t, s, y.ID)
+	if got.Refs.PR != "" || got.Refs.PRLinkedAt != nil {
+		t.Fatalf("refs %+v, want no link and no stamp", got.Refs)
 	}
 }
