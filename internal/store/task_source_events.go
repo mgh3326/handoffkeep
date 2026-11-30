@@ -485,6 +485,30 @@ func sourceEventRecordedTx(ctx context.Context, q rowQuerier, taskID int64, sour
 	return recorded, err
 }
 
+// canLinkPREventTx keeps an older PR event from replacing a newer task link,
+// and never relinks a task to a PR that already has a recorded merge event.
+func canLinkPREventTx(ctx context.Context, q rowQuerier, taskID int64, currentPR, eventPR string, eventAt time.Time) (bool, error) {
+	var merged bool
+	if err := q.QueryRow(ctx, sqlFor(q, `SELECT EXISTS(SELECT 1 FROM task_events WHERE task_id=$1 AND source=$2 AND source_ref=$3)`, `SELECT EXISTS(SELECT 1 FROM task_events WHERE task_id=? AND source=? AND source_ref=?)`), taskID, SourceMergewakeMerge, eventPR).Scan(&merged); err != nil {
+		return false, err
+	}
+	if merged {
+		return false, nil
+	}
+	if currentPR == "" || currentPR == eventPR {
+		return true, nil
+	}
+	var currentAt time.Time
+	err := q.QueryRow(ctx, sqlFor(q, `SELECT at FROM task_events WHERE task_id=$1 AND source=$2 AND source_ref=$3 ORDER BY at DESC,id DESC LIMIT 1`, `SELECT at FROM task_events WHERE task_id=? AND source=? AND source_ref=? ORDER BY at DESC,id DESC LIMIT 1`), taskID, SourceMergewakePR, currentPR).Scan(&currentAt)
+	if errors.Is(err, ErrNoRows) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return !eventAt.Before(currentAt), nil
+}
+
 // applySourceEventTx applies one event to x, which the caller has locked in
 // tx. A (task, source, source_ref) already recorded changes nothing. Every
 // other event is recorded: applied with the move, or with applied=false and
@@ -565,6 +589,12 @@ func (s *Store) applySourceEventTx(ctx context.Context, tx transaction, x Task, 
 	// either path, so a task already in reviewing (whose move does not
 	// apply) still names the PR it is waiting on. A later PR replaces it.
 	linksPR := ev.Source == SourceMergewakePR && ev.PR != "" && !IsSettledState(x.State)
+	if linksPR {
+		linksPR, err = canLinkPREventTx(ctx, tx, x.ID, x.Refs.PR, ev.PR, ev.At)
+		if err != nil {
+			return TaskEventResult{}, err
+		}
+	}
 	to, reason := sourceEventTarget(ev.Source, x.State, ev.To)
 	if reason == "" && ev.Source == SourceMergewakeMerge && canCompleteKind(x.Kind) {
 		// A decide, verify, research or ops task has no change to land. The merge of the
