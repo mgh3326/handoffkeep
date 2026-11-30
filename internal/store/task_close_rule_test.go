@@ -24,8 +24,9 @@ func TestExplicitMergeLeavesProgrammeTaskOpen(t *testing.T) {
 	if res.Applied || res.State != StateReviewing || !strings.Contains(res.Reason, "by hand") {
 		t.Fatalf("merge of an explicit task: %+v, want held at reviewing by hand", res)
 	}
-	if got := stateOf(t, s, x.ID); got.State != StateReviewing || got.Refs.PR != "" {
-		t.Fatalf("explicit task state=%s refs.pr=%q", got.State, got.Refs.PR)
+	// The PR-opened event named pr (hk 7588); the held merge leaves it there.
+	if got := stateOf(t, s, x.ID); got.State != StateReviewing || got.Refs.PR != pr {
+		t.Fatalf("explicit task state=%s refs.pr=%q, want %s", got.State, got.Refs.PR, pr)
 	}
 	c := mustChange(t, s, "example/app", 5112101)
 	if c.State != ChangeMerged {

@@ -634,6 +634,17 @@ func (s *Store) autoCloseTx(ctx context.Context, tx transaction, child Task, by 
 	return nil
 }
 
+// closedRefsPR is the PR of a task's refs.pr that its own close may exempt
+// from the holds. refs.pr names a PR the task merged only once the task is
+// merged or deployed. Before that it can be the task's own open PR, linked by
+// a mergewake.pr event (hk 7588), and that PR must still hold the close.
+func closedRefsPR(t Task) string {
+	if t.State == StateMerged || t.State == StateDeployed {
+		return t.Refs.PR
+	}
+	return ""
+}
+
 // autoCloseOneParentTx evaluates auto-close for parent p under its row lock.
 // It returns applied=true if the parent moved, along with the updated parent.
 func (s *Store) autoCloseOneParentTx(ctx context.Context, tx transaction, p Task, childID int64, childState string, now time.Time) (bool, Task, error) {
@@ -677,7 +688,7 @@ func (s *Store) autoCloseOneParentTx(ctx context.Context, tx transaction, p Task
 		// A sub-task is still merged and waiting for its deploy.
 		return false, p, nil
 	}
-	closePR := p.Refs.PR
+	closePR := closedRefsPR(p)
 	if to == StateMerged {
 		if heldPR, err := heldMergePRTx(ctx, tx, p.ID); err != nil {
 			return false, p, err

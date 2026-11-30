@@ -154,10 +154,20 @@ func TestEventTableEveryRow(t *testing.T) {
 			t.Run(row.source+"/from_"+from+"/recorded", func(t *testing.T) {
 				x := flowTask(t, s, pool, "implement", from, true)
 				n++
-				res := applyEvent(t, s, x.ID, testEvent(row.source, n))
+				ev := testEvent(row.source, n)
+				res := applyEvent(t, s, x.ID, ev)
 				got := stateOf(t, s, x.ID)
-				if res.Applied || res.Reason == "" || got.State != from || !got.UpdatedAt.Equal(x.UpdatedAt) {
+				if res.Applied || res.Reason == "" || got.State != from {
 					t.Fatalf("applied=%t reason=%q state=%s, want unchanged %s", res.Applied, res.Reason, got.State, from)
+				}
+				// hk 7588: an unsettled task takes a PR-opened event's PR as refs.pr
+				// (and its updated_at); every other recorded row leaves the task as it was.
+				if row.source == SourceMergewakePR && !IsSettledState(from) {
+					if got.Refs.PR != ev.PR {
+						t.Fatalf("refs.pr %q, want the event's PR %s", got.Refs.PR, ev.PR)
+					}
+				} else if !got.UpdatedAt.Equal(x.UpdatedAt) {
+					t.Fatalf("recorded row changed updated_at: %s -> %s", x.UpdatedAt, got.UpdatedAt)
 				}
 				recorded := sourceRows(t, s, x.ID, row.source)
 				if len(recorded) != 1 || recorded[0].Applied || recorded[0].Kind != TaskEventSource || recorded[0].From != from || recorded[0].To != from {

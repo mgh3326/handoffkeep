@@ -561,6 +561,10 @@ func (s *Store) applySourceEventTx(ctx context.Context, tx transaction, x Task, 
 	if ev.Source == SourceMergewakeRevert {
 		field, revertedPR = revertedPRField, ev.RevertedPR
 	}
+	// hk 7588: a mergewake.pr event links its PR to an unsettled task on
+	// either path, so a task already in reviewing (whose move does not
+	// apply) still names the PR it is waiting on. A later PR replaces it.
+	linksPR := ev.Source == SourceMergewakePR && ev.PR != "" && !IsSettledState(x.State)
 	to, reason := sourceEventTarget(ev.Source, x.State, ev.To)
 	if reason == "" && ev.Source == SourceMergewakeMerge && canCompleteKind(x.Kind) {
 		// A decide, verify, research or ops task has no change to land. The merge of the
@@ -601,6 +605,15 @@ func (s *Store) applySourceEventTx(ctx context.Context, tx transaction, x Task, 
 		if held {
 			field = heldMergeField
 		}
+		if linksPR {
+			// Only refs and updated_at change: state, claim and closure stay
+			// as the caller's x has them.
+			x.Refs.PR = ev.PR
+			x.UpdatedAt = now
+			if x, err = writeTaskTx(ctx, tx, x); err != nil {
+				return TaskEventResult{}, err
+			}
+		}
 		if _, _, err := insertEvent(ctx, tx, taskEventInput{
 			TaskID: x.ID, Kind: TaskEventSource, From: x.State, To: x.State, By: ev.Source, Note: note, Refs: x.Refs, At: ev.At,
 			Source: ev.Source, SourceRef: ev.SourceRef, Field: field, ToValue: revertedPR, Auto: true, NotApplied: true,
@@ -632,6 +645,10 @@ func (s *Store) applySourceEventTx(ctx context.Context, tx transaction, x Task, 
 	switch ev.Source {
 	case SourceMergewakeMerge:
 		x.Refs.PR = ev.PR
+	case SourceMergewakePR:
+		if linksPR {
+			x.Refs.PR = ev.PR
+		}
 	case SourceMergewakeRevert:
 		x.Refs.RevertPR = ev.RevertPR
 	}
