@@ -235,15 +235,33 @@ func TestBearerTokenRejectsRealTokens(t *testing.T) {
 	}
 }
 
+// TestBearerTokenRejectsLowercaseWithoutPlaceholderWord covers runs of
+// only lowercase letters and . _ - that name no placeholder word: a real
+// passphrase or base26 token looks like that and stays refused (hk 7617).
+func TestBearerTokenRejectsLowercaseWithoutPlaceholderWord(t *testing.T) {
+	for name, input := range map[string]string{
+		"alphabet run":         "Bearer " + "abcdefghijklmnopqrstuvwxyz",
+		"repeated letters":     "Bearer " + strings.Repeat("qk", 13),
+		"lowercase passphrase": "Bearer " + "correct" + "-horse-" + "battery-" + "staple",
+		"punctuation only run": "Bearer " + strings.Repeat("a._-", 10),
+	} {
+		if got := Match(input); got != "bearer_token" {
+			t.Fatalf("%s matched %q, want bearer_token", name, got)
+		}
+	}
+}
+
 // TestBearerTokenAllowsPlaceholders covers values of only lowercase letters
-// and . _ - after "Bearer ": placeholders, not tokens (hk 7615).
+// and . _ - after "Bearer " that contain a placeholder word: stand-ins,
+// not tokens (hk 7615, hk 7617).
 func TestBearerTokenAllowsPlaceholders(t *testing.T) {
 	for _, input := range []string{
-		"Bearer " + "abcdefghijklmnopqrstuvwxyz",
 		"Bearer " + "test-access-token-value",
 		"Bearer " + "placeholder_token_for_tests",
 		"Authorization: Bearer " + "example.lowercase.only.value",
-		"Bearer " + strings.Repeat("a._-", 10),
+		"Bearer " + "your-api-token-goes-here",
+		// A run under 20 stays accepted even without a placeholder word.
+		"Bearer " + strings.Repeat("zq", 9) + "z",
 	} {
 		if got := Match(input); got != "" {
 			t.Fatalf("placeholder %q matched %q", input, got)
