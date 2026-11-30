@@ -1,5 +1,6 @@
 {
-  "run": {"event": "push", "head_branch": "main", "run_attempt": 2, "conclusion": "failure"},
+  "run": {"event": "push", "head_branch": "main", "run_attempt": 2, "conclusion": "failure", "head_sha": "1111111111111111111111111111111111111111"},
+  "main_tip": "1111111111111111111111111111111111111111",
   "jobs": [
     {
       "name": "ci / deploy: macos",

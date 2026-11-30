@@ -50,14 +50,17 @@ func TestDeployInfraRetryWorkflowIsNarrowAndOneShot(t *testing.T) {
 	}
 	for _, want := range []string{
 		"scripts/deploy-infra-retry.sh retry-decision",
+		"scripts/deploy-infra-retry.sh annotations",
+		"repos/$REPOSITORY/commits/main",
+		"head_sha:$run.head_sha",
 		"gh run rerun \"$RUN_ID\" --failed",
 	} {
 		if !strings.Contains(runStep, want) {
 			t.Errorf("retry workflow must contain %q", want)
 		}
 	}
-	if fmt.Sprint(wf.Permissions["actions"]) != "write" || fmt.Sprint(wf.Permissions["contents"]) != "read" {
-		t.Errorf("permissions must be actions:write and contents:read, got %#v", wf.Permissions)
+	if fmt.Sprint(wf.Permissions["actions"]) != "write" || fmt.Sprint(wf.Permissions["checks"]) != "read" || fmt.Sprint(wf.Permissions["contents"]) != "read" {
+		t.Errorf("permissions must be actions:write, checks:read and contents:read, got %#v", wf.Permissions)
 	}
 }
 
@@ -68,23 +71,44 @@ func TestDeployPromoteSkipsSupersededCancelledMainRun(t *testing.T) {
 	}
 	var wf struct {
 		Jobs map[string]struct {
-			Steps []step `yaml:"steps"`
+			Steps []struct {
+				ID   string `yaml:"id"`
+				If   string `yaml:"if"`
+				Run  string `yaml:"run"`
+				Name string `yaml:"name"`
+			} `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(body, &wf); err != nil {
 		t.Fatal(err)
 	}
 	var promote string
+	var waitSeen bool
+	var downstreamGuards int
 	for _, s := range wf.Jobs["promote"].Steps {
 		promote += "\n" + s.Run
+		if s.ID == "main-tier" {
+			waitSeen = strings.Contains(s.Run, `echo "skip=true" >> "$GITHUB_OUTPUT"`) && !strings.Contains(s.Run, "exit 0")
+		}
+		if s.If == "${{ steps.main-tier.outputs.skip != 'true' }}" {
+			downstreamGuards++
+		}
 	}
 	for _, want := range []string{
 		"scripts/deploy-infra-retry.sh promote-decision",
 		"promote skipped: target $TARGET_SHA was superseded by main tip $main_tip",
-		"exit 0",
 	} {
 		if !strings.Contains(promote, want) {
 			t.Errorf("promote must contain %q", want)
 		}
+	}
+	if !waitSeen {
+		t.Error("main-tier step must publish skip=true without exiting, so later promotion steps can be skipped")
+	}
+	if downstreamGuards != 5 {
+		t.Errorf("setup, build, buildx, login and promote steps must all guard on the skip output; found %d guards", downstreamGuards)
+	}
+	if !strings.Contains(promote, `commits/$TARGET_SHA/status`) {
+		t.Error("wait step must preserve a successful ci-ok recovery status before skipping")
 	}
 }

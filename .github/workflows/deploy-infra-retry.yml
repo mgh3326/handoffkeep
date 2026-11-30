@@ -9,6 +9,7 @@ on:
     branches: [main]
 permissions:
   actions: write
+  checks: read
   contents: read
 jobs:
   retry:
@@ -27,14 +28,15 @@ jobs:
         run: |
           run_json=$(gh api "repos/$REPOSITORY/actions/runs/$RUN_ID")
           jobs_json=$(gh api "repos/$REPOSITORY/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100")
-          payload=$(jq -cn --argjson run "$run_json" --argjson response "$jobs_json" \
-            '{run:{event:$run.event,head_branch:$run.head_branch,run_attempt:$run.run_attempt,conclusion:$run.conclusion},jobs:[$response.jobs[] | . as $job | {name,conclusion,steps,check_run_id:($job.check_run_url | split("/") | last | tonumber),annotations:[]}]}')
+          main_tip=$(gh api "repos/$REPOSITORY/commits/main" -q '.sha') || main_tip=unknown
+          payload=$(jq -cn --argjson run "$run_json" --argjson response "$jobs_json" --arg main_tip "$main_tip" \
+            '{run:{event:$run.event,head_branch:$run.head_branch,run_attempt:$run.run_attempt,conclusion:$run.conclusion,head_sha:$run.head_sha},main_tip:$main_tip,jobs:[$response.jobs[] | . as $job | {name,conclusion,steps,check_run_id:($job.check_run_url | split("/") | last | tonumber),annotations:[]}]}')
           while IFS= read -r check_id; do
             [[ -n "$check_id" ]] || continue
-            annotations=$(gh api "repos/$REPOSITORY/check-runs/$check_id/annotations" 2>/dev/null || echo '[]')
+            annotations=$(bash scripts/deploy-infra-retry.sh annotations "$REPOSITORY" "$check_id")
             payload=$(jq -cn --argjson payload "$payload" --argjson id "$check_id" --argjson annotations "$annotations" \
               '$payload | .jobs |= map(if .check_run_id == $id then .annotations=$annotations else . end)')
-          done < <(jq -r '.jobs[] | select(.conclusion != "success") | .check_run_id // empty' <<<"$payload")
+          done < <(jq -r '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .check_run_id // empty' <<<"$payload")
 
           decision=$(bash scripts/deploy-infra-retry.sh retry-decision <<<"$payload")
           if [[ "$decision" == rerun-failed ]]; then
