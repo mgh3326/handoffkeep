@@ -4,6 +4,7 @@ package guard
 import (
 	"errors"
 	"regexp"
+	"strings"
 )
 
 // linePrefix matches the quote or comment markers that may start a PEM line:
@@ -41,9 +42,11 @@ var patterns = []struct {
 	// like "> > "), so a key pasted into a comment or blockquote is still
 	// key material (hk 3319).
 	{name: "private_key", re: regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:\s|\\[rn])+(?:` + linePrefix + `[A-Za-z-]+:[^\r\n\\]*(?:\r?\n|(?:\\r)?\\n))*(?:` + linePrefix + `(?:\s|\\[rn]))*` + linePrefix + `(?:[A-Za-z0-9+/](?:=|(?:\r?\n|\r|\\[rn])` + linePrefix + `)*){40,}`)},
-	// A bearer token must carry a digit or an uppercase letter; a value of
-	// only lowercase letters and . _ - is a placeholder like
-	// "test-access-token-value", not a token (hk 7615). The prefix alone is
+	// A bearer token must carry a digit or an uppercase letter, unless the
+	// value is a run of only lowercase letters and . _ - that names itself
+	// a placeholder by containing a word like "test" or "example" (hk
+	// 7615, hk 7617); any other lowercase-only run can be a real
+	// passphrase or base26 token and is refused. The prefix alone is
 	// matched so a "bearer " inside an earlier placeholder's value still
 	// gets its own check.
 	{name: "bearer_token", re: regexp.MustCompile(`(?i)\bbearer `), confirm: bearerValueLooksReal},
@@ -51,10 +54,18 @@ var patterns = []struct {
 	{name: "github_fine_grained_token", re: regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{82}\b`)},
 }
 
+// bearerPlaceholderWords marks a lowercase-only bearer run as a stand-in:
+// a run containing any of these substrings is a placeholder, not a token.
+var bearerPlaceholderWords = []string{
+	"placeholder", "example", "dummy", "sample", "fake", "mock",
+	"test", "xxx", "redacted", "changeme", "your",
+}
+
 // bearerValueLooksReal reports whether the text after a "bearer " prefix
-// holds a real token: a run of [A-Za-z0-9._-] at least 20 long carrying an
-// ASCII digit or uppercase letter. A run of only lowercase letters and
-// . _ -, or a shorter run, is a placeholder.
+// holds a real token: a run of [A-Za-z0-9._-] at least 20 long. A run
+// carrying an ASCII digit or uppercase letter is real. A run of only
+// lowercase letters and . _ - is real unless it contains a placeholder
+// word; a shorter run is never real.
 func bearerValueLooksReal(rest string) bool {
 	run := 0
 	for run < len(rest) {
@@ -74,7 +85,12 @@ func bearerValueLooksReal(rest string) bool {
 			return true
 		}
 	}
-	return false
+	for _, word := range bearerPlaceholderWords {
+		if strings.Contains(rest[:run], word) {
+			return false
+		}
+	}
+	return true
 }
 
 // Match returns only a stable pattern name; it never returns secret content.
