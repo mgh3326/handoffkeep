@@ -692,6 +692,9 @@ func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, 
 		}
 	}
 	if refs != nil {
+		if refs.PR != "" {
+			setTaskPR(&x, refs.PR, now)
+		}
 		x.Refs = mergeTaskRefs(x.Refs, *refs)
 		// A patch is validated alone above; a disposition item's merged refs
 		// must still be a valid disposition (one origin, closed options).
@@ -737,7 +740,7 @@ func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, 
 	if reopen {
 		x.ClaimedBy = ""
 		x.Refs.JobID = ""
-		x.Refs.PR = ""
+		setTaskPR(&x, "", now)
 		x.Refs.HeadSHA = ""
 		x.Refs.ReportPath = ""
 		// A reopen ends any dots run on the request: its run token is revoked
