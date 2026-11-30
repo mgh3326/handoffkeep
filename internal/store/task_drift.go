@@ -309,7 +309,7 @@ func (s *Store) annotateDriftHolds(ctx context.Context, tx transaction, c *TaskD
 		if err := scanTask(tx.QueryRow(ctx, sqlFor(tx, `SELECT `+taskColumns+` FROM tasks WHERE id=$1`, `SELECT `+taskColumns+` FROM tasks WHERE id=?`), x.ID), &t); err != nil {
 			return err
 		}
-		pr := x.PR
+		pr := closedRefsPR(t)
 		if verified, err := hygieneVerifiedPRTx(ctx, tx, t); err != nil {
 			return err
 		} else if verified != "" {

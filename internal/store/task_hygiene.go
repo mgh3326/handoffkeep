@@ -502,12 +502,10 @@ func (s *Store) hygieneDecideTx(ctx context.Context, tx transaction, c hygieneCa
 		if t.State == StateMerged {
 			d.pr = t.Refs.PR
 		} else {
+			// Not merged: refs.pr is not the PR this close merges (closedRefsPR, hk 7588).
 			d.pr, err = heldMergePRTx(ctx, tx, t.ID)
 			if err != nil {
 				return d, err
-			}
-			if d.pr == "" {
-				d.pr = t.Refs.PR
 			}
 		}
 		holdPR = d.pr
