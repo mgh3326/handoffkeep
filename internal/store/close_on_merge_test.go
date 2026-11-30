@@ -23,8 +23,10 @@ func TestMergeWaitsForEveryImplementsChange(t *testing.T) {
 	if rows := sourceRows(t, s, x.ID, SourceMergewakeMerge); len(rows) != 1 || rows[0].Applied || !strings.Contains(rows[0].Note, second) {
 		t.Fatalf("held merge rows %+v", rows)
 	}
-	if got := stateOf(t, s, x.ID); got.State != StateReviewing || got.Refs.PR != "" {
-		t.Fatalf("held task state=%s refs.pr=%q", got.State, got.Refs.PR)
+	// The held merge does not move refs.pr; the later open PR (hk 7588) is the
+	// one the task names.
+	if got := stateOf(t, s, x.ID); got.State != StateReviewing || got.Refs.PR != second {
+		t.Fatalf("held task state=%s refs.pr=%q, want reviewing naming %s", got.State, got.Refs.PR, second)
 	}
 	// The held merge still marks its change merged.
 	if c := mustChange(t, s, "example/app", 3294); c.State != ChangeMerged {

@@ -121,8 +121,9 @@ func TestDriftMergedPRFindsTheTaskThroughItsChange(t *testing.T) {
 	if res := send(t, s, mergeEvent(x.ID, first)); res.Applied {
 		t.Fatalf("first merge applied beside an open PR: %+v", res)
 	}
-	if got := stateOf(t, s, x.ID); got.Refs.PR != "" {
-		t.Fatalf("held merge set refs.pr=%q; the test needs the task to name no PR", got.Refs.PR)
+	// A held merge leaves refs.pr on the open PR the task already names (hk 7588).
+	if got := stateOf(t, s, x.ID); got.Refs.PR != second {
+		t.Fatalf("held merge moved refs.pr to %q, want the open PR %s", got.Refs.PR, second)
 	}
 
 	row, ok := driftEntry(driftAt(t, s, time.Now().UTC(), DriftDefaultMergedDays).MergedPRNotMerged, x.ID)
