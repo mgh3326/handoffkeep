@@ -488,9 +488,11 @@ func sourceEventRecordedTx(ctx context.Context, q rowQuerier, taskID int64, sour
 // canLinkPREventTx keeps an older PR event from replacing a newer task link,
 // and never relinks a task to a PR that already has a recorded merge event.
 // The link's set time is refs.pr_linked_at, which setTaskPR stamps on every
-// link write (hk 7634). Refs stored before it carry no stamp: a link a
-// mergewake.pr row names is dated by that row's at as before, and a link no
-// mergewake.pr row names cannot be dated, so the event applies.
+// link write (hk 7634). Refs stored before it — or rewritten during
+// blue-green by a previous release whose TaskRefs drops the key — carry no
+// stamp: a link a mergewake.pr row names is dated by that row's at as
+// before, and a link no mergewake.pr row names is dated by its applied event
+// rows' snapshots, as hk 7618 and hk 7631 derived it.
 func canLinkPREventTx(ctx context.Context, q rowQuerier, taskID int64, currentPR string, currentPRAt *time.Time, eventPR string, eventAt time.Time) (bool, error) {
 	var merged bool
 	if err := q.QueryRow(ctx, sqlFor(q, `SELECT EXISTS(SELECT 1 FROM task_events WHERE task_id=$1 AND source=$2 AND source_ref=$3)`, `SELECT EXISTS(SELECT 1 FROM task_events WHERE task_id=? AND source=? AND source_ref=?)`), taskID, SourceMergewakeMerge, eventPR).Scan(&merged); err != nil {
@@ -508,7 +510,34 @@ func canLinkPREventTx(ctx context.Context, q rowQuerier, taskID int64, currentPR
 	var currentAt time.Time
 	err := q.QueryRow(ctx, sqlFor(q, `SELECT at FROM task_events WHERE task_id=$1 AND source=$2 AND source_ref=$3 ORDER BY at DESC,id DESC LIMIT 1`, `SELECT at FROM task_events WHERE task_id=? AND source=? AND source_ref=? ORDER BY at DESC,id DESC LIMIT 1`), taskID, SourceMergewakePR, currentPR).Scan(&currentAt)
 	if errors.Is(err, ErrNoRows) {
-		return true, nil
+		// No mergewake.pr row set the current link: it was written by hand, by
+		// a transition or at creation. Its set time is the at of the first
+		// applied event row naming it in refs.pr that follows the latest
+		// applied row recording a different refs.pr or none (hk 7618,
+		// hk 7631), so an unrelated later event that only snapshots the link
+		// does not move it forward. Relation rows and dots source events
+		// store no refs snapshot, so they cannot bound it; a not-applied row
+		// is a backdated audit record and never set the link, and neither
+		// does a mergewake.pr row — a mergewake.pr row naming the current
+		// link would have sent this check down the branch above, so one here
+		// only ever records a refused link's unchanged refs. With no
+		// differing row that is the earliest row naming the link; with no
+		// naming row at all, the task's created_at.
+		var setAt, boundaryAt time.Time
+		var boundaryID int64
+		err = q.QueryRow(ctx, sqlFor(q, `SELECT at,id FROM task_events WHERE task_id=$1 AND applied AND COALESCE(refs->>'pr','')<>$2 AND kind<>'relation' AND source NOT LIKE 'dots%' ORDER BY at DESC,id DESC LIMIT 1`, `SELECT at,id FROM task_events WHERE task_id=? AND applied AND COALESCE(`+srcEvRefsPRMySQL+`,'')<>? AND kind<>'relation' AND source NOT LIKE 'dots%' ORDER BY at DESC,id DESC LIMIT 1`), taskID, currentPR).Scan(&boundaryAt, &boundaryID)
+		if err == nil {
+			err = q.QueryRow(ctx, sqlFor(q, `SELECT at FROM task_events WHERE task_id=$1 AND applied AND source<>'mergewake.pr' AND refs->>'pr'=$2 AND (at>$3 OR (at=$4 AND id>$5)) ORDER BY at,id LIMIT 1`, `SELECT at FROM task_events WHERE task_id=? AND applied AND source<>'mergewake.pr' AND `+srcEvRefsPRMySQL+`=? AND (at>? OR (at=? AND id>?)) ORDER BY at,id LIMIT 1`), taskID, currentPR, boundaryAt, boundaryAt, boundaryID).Scan(&setAt)
+		} else if errors.Is(err, ErrNoRows) {
+			err = q.QueryRow(ctx, sqlFor(q, `SELECT at FROM task_events WHERE task_id=$1 AND applied AND source<>'mergewake.pr' AND refs->>'pr'=$2 ORDER BY at,id LIMIT 1`, `SELECT at FROM task_events WHERE task_id=? AND applied AND source<>'mergewake.pr' AND `+srcEvRefsPRMySQL+`=? ORDER BY at,id LIMIT 1`), taskID, currentPR).Scan(&setAt)
+		}
+		if errors.Is(err, ErrNoRows) {
+			err = q.QueryRow(ctx, sqlFor(q, `SELECT created_at FROM tasks WHERE id=$1`, `SELECT created_at FROM tasks WHERE id=?`), taskID).Scan(&setAt)
+		}
+		if err != nil {
+			return false, err
+		}
+		return !eventAt.Before(setAt), nil
 	}
 	if err != nil {
 		return false, err
