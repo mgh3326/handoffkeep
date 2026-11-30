@@ -155,3 +155,68 @@ func TestPREventRedeliveryChangesNothing(t *testing.T) {
 		t.Fatalf("redelivery changed the task: %+v -> %+v", before, after)
 	}
 }
+
+// hk 7618: a refs.pr with no mergewake.pr row was set by hand, by a
+// transition or at creation; its set time is the at of the latest event row
+// whose refs.pr names it, else the task's created_at. A delayed PR event
+// older than that does not replace the link.
+
+// (a) refs.pr set by a manual transition: a PR event dated before the
+// transition's event row keeps the manual link.
+func TestOlderPREventKeepsManualPRLink(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	p1, p2 := testPR(7618), testPR(7619)
+	if _, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateReviewing, By: "tester", Refs: &TaskRefs{PR: p2}}); err != nil {
+		t.Fatal(err)
+	}
+	got := stateOf(t, s, x.ID)
+	if len(got.Events) != 1 || got.Events[0].Refs == nil || got.Events[0].Refs.PR != p2 {
+		t.Fatalf("transition events %+v, want one recording refs.pr %s", got.Events, p2)
+	}
+	setAt := got.Events[0].At
+
+	res := send(t, s, prEventAt(x.ID, p1, setAt.Add(-time.Minute)))
+	got = stateOf(t, s, x.ID)
+	rows := sourceRows(t, s, x.ID, SourceMergewakePR)
+	if res.Applied || got.Refs.PR != p2 {
+		t.Fatalf("applied=%t refs.pr=%q, want not applied and %s", res.Applied, got.Refs.PR, p2)
+	}
+	if len(rows) != 1 || rows[0].SourceRef != p1 || rows[0].Applied {
+		t.Fatalf("pr event rows %+v, want the delayed event recorded but not applied", rows)
+	}
+}
+
+// (b) the same manual link yields to a PR event dated after its set time.
+func TestNewerPREventReplacesManualPRLink(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	p1, p2 := testPR(7620), testPR(7621)
+	if _, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateReviewing, By: "tester", Refs: &TaskRefs{PR: p2}}); err != nil {
+		t.Fatal(err)
+	}
+	setAt := stateOf(t, s, x.ID).Events[0].At
+	// A future At is taken as the receipt time, still after the link's set time.
+	res := send(t, s, prEventAt(x.ID, p1, setAt.Add(time.Minute)))
+	got := stateOf(t, s, x.ID)
+	if res.Applied || got.Refs.PR != p1 {
+		t.Fatalf("applied=%t refs.pr=%q, want not applied and %s", res.Applied, got.Refs.PR, p1)
+	}
+}
+
+// (c) refs.pr set at creation has no event row: the link's set time is the
+// task's created_at, so a PR event older than that keeps it. The event's
+// state move still applies.
+func TestOlderPREventKeepsCreatedPRLink(t *testing.T) {
+	s := schemaStore(t, "pr_created_link")
+	p1, p2 := testPR(7622), testPR(7623)
+	x, err := s.CreateTask(t.Context(), Task{Lane: relaneLane(t, "flow"), Title: "created with pr", Kind: "implement", Priority: 5, CreatedBy: "tester", Project: projectPtr(testProjectName), Refs: TaskRefs{PR: p2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := send(t, s, prEventAt(x.ID, p1, x.CreatedAt.Add(-time.Minute)))
+	got := stateOf(t, s, x.ID)
+	if !res.Applied || got.State != StateReviewing || got.Refs.PR != p2 {
+		t.Fatalf("applied=%t state=%s refs.pr=%q, want applied to reviewing keeping %s", res.Applied, got.State, got.Refs.PR, p2)
+	}
+}
