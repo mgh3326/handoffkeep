@@ -14,10 +14,12 @@ const linePrefix = `(?:[ \t]*(?:[>#*]|//)[ \t]*)*`
 var patterns = []struct {
 	name string
 	re   *regexp.Regexp
-	// confirm, when set, decides per match whether the match is a real
-	// secret: the pattern refuses only when confirm reports true for at
-	// least one match. It receives the last capture group of the match, or
-	// the whole match when the regex has no groups.
+	// confirm, when set, turns re into a keyword-prefix regex: every
+	// non-overlapping prefix position is found and confirm receives the
+	// text after it. The pattern refuses only when confirm reports true
+	// for at least one position. Prefixes are scanned rather than full
+	// matches so a keyword inside a refused match's value is still seen
+	// (regexp finds no overlapping matches).
 	confirm func(string) bool
 }{
 	// OpenAI API-key prefixes are lowercase. Keeping the match case-sensitive
@@ -41,18 +43,33 @@ var patterns = []struct {
 	{name: "private_key", re: regexp.MustCompile(`-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----(?:\s|\\[rn])+(?:` + linePrefix + `[A-Za-z-]+:[^\r\n\\]*(?:\r?\n|(?:\\r)?\\n))*(?:` + linePrefix + `(?:\s|\\[rn]))*` + linePrefix + `(?:[A-Za-z0-9+/](?:=|(?:\r?\n|\r|\\[rn])` + linePrefix + `)*){40,}`)},
 	// A bearer token must carry a digit or an uppercase letter; a value of
 	// only lowercase letters and . _ - is a placeholder like
-	// "test-access-token-value", not a token (hk 7615).
-	{name: "bearer_token", re: regexp.MustCompile(`(?i)\bBearer ([A-Za-z0-9._-]{20,})`), confirm: bearerValueLooksReal},
+	// "test-access-token-value", not a token (hk 7615). The prefix alone is
+	// matched so a "bearer " inside an earlier placeholder's value still
+	// gets its own check.
+	{name: "bearer_token", re: regexp.MustCompile(`(?i)\bbearer `), confirm: bearerValueLooksReal},
 	{name: "token_assignment", re: regexp.MustCompile(`(?m)\b[A-Z_]*(?:TOKEN|SECRET|KEY)=[^\s]{12,}`)},
 	{name: "github_fine_grained_token", re: regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{82}\b`)},
 }
 
-// bearerValueLooksReal reports whether a value captured after "Bearer " can
-// be a real token: at least one ASCII digit or uppercase letter. A run of
-// only lowercase letters and . _ - is a placeholder.
-func bearerValueLooksReal(value string) bool {
-	for i := 0; i < len(value); i++ {
-		c := value[i]
+// bearerValueLooksReal reports whether the text after a "bearer " prefix
+// holds a real token: a run of [A-Za-z0-9._-] at least 20 long carrying an
+// ASCII digit or uppercase letter. A run of only lowercase letters and
+// . _ -, or a shorter run, is a placeholder.
+func bearerValueLooksReal(rest string) bool {
+	run := 0
+	for run < len(rest) {
+		c := rest[run]
+		if ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9') || c == '.' || c == '_' || c == '-' {
+			run++
+			continue
+		}
+		break
+	}
+	if run < 20 {
+		return false
+	}
+	for i := 0; i < run; i++ {
+		c := rest[i]
 		if ('0' <= c && c <= '9') || ('A' <= c && c <= 'Z') {
 			return true
 		}
@@ -69,12 +86,8 @@ func Match(value string) string {
 			}
 			continue
 		}
-		for _, m := range p.re.FindAllStringSubmatch(value, -1) {
-			v := m[0]
-			if len(m) > 1 {
-				v = m[len(m)-1]
-			}
-			if p.confirm(v) {
+		for _, loc := range p.re.FindAllStringIndex(value, -1) {
+			if p.confirm(value[loc[1]:]) {
 				return p.name
 			}
 		}

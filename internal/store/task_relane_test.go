@@ -168,15 +168,15 @@ func TestRelaneTaskNotFoundAndValidation(t *testing.T) {
 	for _, tc := range []struct {
 		to, by, note string
 	}{
-		{"", "tester", "r"},                                         // empty target
-		{"bad lane", "tester", "r"},                                 // space in lane
-		{to, "", "r"},                                               // empty actor
-		{to, "tester", ""},                                          // empty reason
-		{to, "tester", "   "},                                       // whitespace reason
-		{to, "tester", strings.Repeat("a", MaxBytes+1)},             // oversized note
-		{strings.Repeat("l", 129), "tester", "r"},                   // oversized lane
-		{to, strings.Repeat("b", 129), "r"},                         // oversized actor
-		{to, "tester", "token: Bearer abcdefghijklmnopqrstuvwxyz0"}, // secret-like note
+		{"", "tester", "r"},                             // empty target
+		{"bad lane", "tester", "r"},                     // space in lane
+		{to, "", "r"},                                   // empty actor
+		{to, "tester", ""},                              // empty reason
+		{to, "tester", "   "},                           // whitespace reason
+		{to, "tester", strings.Repeat("a", MaxBytes+1)}, // oversized note
+		{strings.Repeat("l", 129), "tester", "r"},       // oversized lane
+		{to, strings.Repeat("b", 129), "r"},             // oversized actor
+		{to, "tester", "token: Bearer " + "abcdefghij" + "klmnopqrstuvwxyz0"}, // secret-like note
 	} {
 		if _, _, err := s.RelaneTask(ctx, x.ID, tc.to, tc.by, tc.note, true); err == nil {
 			t.Fatalf("RelaneTask(to=%q by=%q note=%q) succeeded, want refusal", tc.to, tc.by, tc.note)

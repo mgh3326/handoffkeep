@@ -251,11 +251,17 @@ func TestBearerTokenAllowsPlaceholders(t *testing.T) {
 	}
 }
 
-// TestBearerPlaceholderDoesNotMaskRealToken checks every regex match: a
-// placeholder earlier in the input must not hide a real token after it.
+// TestBearerPlaceholderDoesNotMaskRealToken checks every "bearer " prefix:
+// a placeholder earlier in the input must not hide a real token after it,
+// even when the real token's keyword sits inside the placeholder's own
+// value (regexp matches never overlap).
 func TestBearerPlaceholderDoesNotMaskRealToken(t *testing.T) {
-	input := "Bearer test-access-token-value then Bearer " + "Ab3" + strings.Repeat("cD4", 8)
-	if got := Match(input); got != "bearer_token" {
-		t.Fatalf("matched %q, want bearer_token", got)
+	for name, input := range map[string]string{
+		"space separated":    "Bearer " + "test-access-" + "token-value then " + "bearer " + "Ab3" + strings.Repeat("cD4", 8),
+		"hyphenated keyword": "Bearer " + "test-access-token-" + "bearer " + "Ab3" + strings.Repeat("cD4", 8),
+	} {
+		if got := Match(input); got != "bearer_token" {
+			t.Fatalf("%s matched %q, want bearer_token", name, got)
+		}
 	}
 }
