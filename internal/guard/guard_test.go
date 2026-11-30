@@ -13,7 +13,7 @@ func TestRejectsSecretsWithoutValue(t *testing.T) {
 		"ghp_" + strings.Repeat("a", 36):                        "github_token",
 		"xoxb-1234567890-1234567890-" + strings.Repeat("a", 20): "slack_token",
 		"AKIA" + strings.Repeat("A", 16):                        "aws_access_key",
-		"Bearer abcdefghijklmnopqrstuvwxyz":                     "bearer_token",
+		"Bearer " + strings.Repeat("a", 25) + "1":               "bearer_token",
 		"MY_TOKEN=abcdefghijklm":                                "token_assignment",
 		"github_pat_" + strings.Repeat("a", 82):                 "github_fine_grained_token",
 	} {
@@ -211,8 +211,57 @@ func TestAllowsJobIdentifiersThatResembleTokenPrefixes(t *testing.T) {
 }
 
 func TestRejectReturnsOnlyPatternName(t *testing.T) {
-	err := Reject("Bearer abcdefghijklmnopqrstuvwxyz")
+	err := Reject("Bearer " + strings.Repeat("a", 25) + "1")
 	if err == nil || err.Error() != "secret_like_content:bearer_token" {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+// TestBearerTokenRejectsRealTokens covers values with a digit or an
+// uppercase letter: those can be real tokens and stay refused (hk 7615).
+func TestBearerTokenRejectsRealTokens(t *testing.T) {
+	jwt := strings.Repeat("aB1", 8) + "." + strings.Repeat("Cd2", 8) + "." + strings.Repeat("eF3", 8)
+	for name, input := range map[string]string{
+		"jwt shaped":         "Bearer " + jwt,
+		"lowercase hex":      "Bearer " + strings.Repeat("ab12", 10),
+		"mixed case alnum":   "Bearer " + strings.Repeat("aB", 16),
+		"lowercase keyword":  "bearer " + strings.Repeat("Cd", 15),
+		"short then digits":  "Bearer " + strings.Repeat("x", 19) + "7",
+		"trailing uppercase": "Bearer " + strings.Repeat("a", 25) + "Z",
+	} {
+		if got := Match(input); got != "bearer_token" {
+			t.Fatalf("%s matched %q, want bearer_token", name, got)
+		}
+	}
+}
+
+// TestBearerTokenAllowsPlaceholders covers values of only lowercase letters
+// and . _ - after "Bearer ": placeholders, not tokens (hk 7615).
+func TestBearerTokenAllowsPlaceholders(t *testing.T) {
+	for _, input := range []string{
+		"Bearer " + "abcdefghijklmnopqrstuvwxyz",
+		"Bearer " + "test-access-token-value",
+		"Bearer " + "placeholder_token_for_tests",
+		"Authorization: Bearer " + "example.lowercase.only.value",
+		"Bearer " + strings.Repeat("a._-", 10),
+	} {
+		if got := Match(input); got != "" {
+			t.Fatalf("placeholder %q matched %q", input, got)
+		}
+	}
+}
+
+// TestBearerPlaceholderDoesNotMaskRealToken checks every "bearer " prefix:
+// a placeholder earlier in the input must not hide a real token after it,
+// even when the real token's keyword sits inside the placeholder's own
+// value (regexp matches never overlap).
+func TestBearerPlaceholderDoesNotMaskRealToken(t *testing.T) {
+	for name, input := range map[string]string{
+		"space separated":    "Bearer " + "test-access-" + "token-value then " + "bearer " + "Ab3" + strings.Repeat("cD4", 8),
+		"hyphenated keyword": "Bearer " + "test-access-token-" + "bearer " + "Ab3" + strings.Repeat("cD4", 8),
+	} {
+		if got := Match(input); got != "bearer_token" {
+			t.Fatalf("%s matched %q, want bearer_token", name, got)
+		}
 	}
 }
