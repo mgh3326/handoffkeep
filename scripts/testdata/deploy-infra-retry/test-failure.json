@@ -1,0 +1,11 @@
+{
+  "run": {"event": "push", "head_branch": "main", "run_attempt": 1, "conclusion": "failure"},
+  "jobs": [
+    {
+      "name": "ci / deploy: linux",
+      "conclusion": "failure",
+      "steps": [{"name": "Go tests", "started_at": "2026-11-30T10:00:00Z", "conclusion": "failure"}],
+      "annotations": [{"message": "go test failed"}]
+    }
+  ]
+}

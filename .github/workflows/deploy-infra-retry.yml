@@ -1,0 +1,45 @@
+name: deploy-infra-retry
+
+# Retry only runner-starved first attempts of a main push deploy. The rerun is
+# the same deploy run, so it retains deploy.yml's never-cancel concurrency.
+on:
+  workflow_run:
+    workflows: [deploy]
+    types: [completed]
+    branches: [main]
+permissions:
+  actions: write
+  contents: read
+jobs:
+  retry:
+    if: ${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Retry runner-starved failed jobs once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          run_json=$(gh api "repos/$REPOSITORY/actions/runs/$RUN_ID")
+          jobs_json=$(gh api "repos/$REPOSITORY/actions/runs/$RUN_ID/jobs?filter=latest&per_page=100")
+          payload=$(jq -cn --argjson run "$run_json" --argjson response "$jobs_json" \
+            '{run:{event:$run.event,head_branch:$run.head_branch,run_attempt:$run.run_attempt,conclusion:$run.conclusion},jobs:[$response.jobs[] | . as $job | {name,conclusion,steps,check_run_id:($job.check_run_url | split("/") | last | tonumber),annotations:[]}]}')
+          while IFS= read -r check_id; do
+            [[ -n "$check_id" ]] || continue
+            annotations=$(gh api "repos/$REPOSITORY/check-runs/$check_id/annotations" 2>/dev/null || echo '[]')
+            payload=$(jq -cn --argjson payload "$payload" --argjson id "$check_id" --argjson annotations "$annotations" \
+              '$payload | .jobs |= map(if .check_run_id == $id then .annotations=$annotations else . end)')
+          done < <(jq -r '.jobs[] | select(.conclusion != "success") | .check_run_id // empty' <<<"$payload")
+
+          decision=$(bash scripts/deploy-infra-retry.sh retry-decision <<<"$payload")
+          if [[ "$decision" == rerun-failed ]]; then
+            echo "runner-starved deploy run $RUN_ID: rerunning failed jobs"
+            gh run rerun "$RUN_ID" --failed
+          else
+            echo "deploy run $RUN_ID does not meet runner-starvation retry criteria"
+          fi

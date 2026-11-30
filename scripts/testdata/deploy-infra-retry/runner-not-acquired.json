@@ -1,0 +1,12 @@
+{
+  "run": {"event": "push", "head_branch": "main", "run_attempt": 1, "conclusion": "failure"},
+  "jobs": [
+    {
+      "name": "ci / deploy: macos",
+      "conclusion": "cancelled",
+      "steps": [{"name": "Initialize job", "started_at": "2026-11-30T10:00:00Z", "conclusion": "failure"}],
+      "annotations": [{"message": "The job was not acquired by Runner of type hosted even after multiple attempts"}]
+    },
+    {"name": "promote", "conclusion": "skipped", "steps": [], "annotations": []}
+  ]
+}

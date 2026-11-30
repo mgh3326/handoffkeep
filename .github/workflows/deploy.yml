@@ -289,13 +289,23 @@ jobs:
           TARGET_SHA: ${{ needs.target.outputs.sha }}
         run: |
           for _ in $(seq 1 60); do
-            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$TARGET_SHA&event=push&branch=main&per_page=1" -q '.workflow_runs | first // {} | .status // "none"') || state=unknown
+            main_run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$TARGET_SHA&event=push&branch=main&per_page=1" -q '.workflow_runs | first // {} | {id, status, conclusion}') || main_run='{"id":0,"status":"unknown","conclusion":"unknown"}'
+            state=$(jq -r '.status // "none"' <<<"$main_run")
             case "$state" in
               completed | none) break ;;
             esac
             sleep 30
           done
           echo "main tier on $TARGET_SHA: $state"
+          if [[ "$state" == completed ]]; then
+            main_tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" -q '.sha') || main_tip=unknown
+            decision=$(jq -cn --arg target_sha "$TARGET_SHA" --arg main_tip "$main_tip" --argjson ci "$main_run" \
+              '{target_sha:$target_sha,main_tip:$main_tip,ci:$ci}' | bash scripts/deploy-infra-retry.sh promote-decision)
+            if [[ "$decision" == skip-superseded ]]; then
+              echo "promote skipped: target $TARGET_SHA was superseded by main tip $main_tip; its main ci run was cancelled"
+              exit 0
+            fi
+          fi
       - uses: ./.github/actions/setup-go-cached
       - name: Build the hk CLI for the approval read
         run: go build -trimpath -o "$RUNNER_TEMP/handoffkeep" ./cmd/handoffkeep
