@@ -709,21 +709,21 @@ jobs:
     # deploy.yml concurrency group is one per repository and does not cancel.
     # Both runners are hosted: a dispatch can name any sha, and only reviewed,
     # merged code may reach our machines.
-    # Sharded three ways (hk 6156): each leg runs its share of the non-store
+    # Sharded four ways (hk 7661): each leg runs its share of the non-store
     # packages (scripts/package-test-shard.sh) and of the internal/store tests
     # (scripts/store-test-shard.sh), so the legs together are ./... exactly
-    # once. A single leg took 17 to 21 minutes. SHARDS must equal the matrix size.
+    # once. SHARDS must equal the matrix size.
     if: ${{ github.event_name != 'pull_request' && inputs.suite == 'deploy' }}
-    name: 'deploy: race + postgres (shard ${{ matrix.shard }} of 3)'
+    name: 'deploy: race + postgres (shard ${{ matrix.shard }} of 4)'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     env:
       HANDOFFKEEP_TEST_DB_URL: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep?sslmode=disable
-      SHARDS: "3"
+      SHARDS: "4"
     services:
       postgres:
         image: postgres:17
