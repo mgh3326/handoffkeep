@@ -502,11 +502,21 @@ func canLinkPREventTx(ctx context.Context, q rowQuerier, taskID int64, currentPR
 	err := q.QueryRow(ctx, sqlFor(q, `SELECT at FROM task_events WHERE task_id=$1 AND source=$2 AND source_ref=$3 ORDER BY at DESC,id DESC LIMIT 1`, `SELECT at FROM task_events WHERE task_id=? AND source=? AND source_ref=? ORDER BY at DESC,id DESC LIMIT 1`), taskID, SourceMergewakePR, currentPR).Scan(&currentAt)
 	if errors.Is(err, ErrNoRows) {
 		// No mergewake.pr row set the current link: it was written by hand, by
-		// a transition or at creation. Its set time is the at of the latest
-		// event row whose refs.pr names it, else the task's created_at, so a
-		// delayed event older than the link does not replace it (hk 7618).
-		var setAt time.Time
-		err = q.QueryRow(ctx, sqlFor(q, `SELECT at FROM task_events WHERE task_id=$1 AND refs->>'pr'=$2 ORDER BY at DESC,id DESC LIMIT 1`, `SELECT at FROM task_events WHERE task_id=? AND `+srcEvRefsPRMySQL+`=? ORDER BY at DESC,id DESC LIMIT 1`), taskID, currentPR).Scan(&setAt)
+		// a transition or at creation. Its set time is the at of the first row
+		// of the trailing run of this task's event rows that name it in
+		// refs.pr — the rows after the latest row naming another PR or none —
+		// so an unrelated later event that only snapshots the link does not
+		// move it forward (hk 7618, hk 7631). With no differing row that is the
+		// earliest row naming the link; with no naming row at all, the task's
+		// created_at.
+		var setAt, boundaryAt time.Time
+		var boundaryID int64
+		err = q.QueryRow(ctx, sqlFor(q, `SELECT at,id FROM task_events WHERE task_id=$1 AND COALESCE(refs->>'pr','')<>$2 ORDER BY at DESC,id DESC LIMIT 1`, `SELECT at,id FROM task_events WHERE task_id=? AND COALESCE(`+srcEvRefsPRMySQL+`,'')<>? ORDER BY at DESC,id DESC LIMIT 1`), taskID, currentPR).Scan(&boundaryAt, &boundaryID)
+		if err == nil {
+			err = q.QueryRow(ctx, sqlFor(q, `SELECT at FROM task_events WHERE task_id=$1 AND refs->>'pr'=$2 AND (at>$3 OR (at=$3 AND id>$4)) ORDER BY at,id LIMIT 1`, `SELECT at FROM task_events WHERE task_id=? AND `+srcEvRefsPRMySQL+`=? AND (at>? OR (at=? AND id>?)) ORDER BY at,id LIMIT 1`), taskID, currentPR, boundaryAt, boundaryID).Scan(&setAt)
+		} else if errors.Is(err, ErrNoRows) {
+			err = q.QueryRow(ctx, sqlFor(q, `SELECT at FROM task_events WHERE task_id=$1 AND refs->>'pr'=$2 ORDER BY at,id LIMIT 1`, `SELECT at FROM task_events WHERE task_id=? AND `+srcEvRefsPRMySQL+`=? ORDER BY at,id LIMIT 1`), taskID, currentPR).Scan(&setAt)
+		}
 		if errors.Is(err, ErrNoRows) {
 			err = q.QueryRow(ctx, sqlFor(q, `SELECT created_at FROM tasks WHERE id=$1`, `SELECT created_at FROM tasks WHERE id=?`), taskID).Scan(&setAt)
 		}

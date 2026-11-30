@@ -220,3 +220,104 @@ func TestOlderPREventKeepsCreatedPRLink(t *testing.T) {
 		t.Fatalf("applied=%t state=%s refs.pr=%q, want applied to reviewing keeping %s", res.Applied, got.State, got.Refs.PR, p2)
 	}
 }
+
+// hk 7631: the set time of a hand-set link is the at of the first row of the
+// trailing run of event rows whose refs.pr names it — the rows after the
+// latest row naming another PR or none — not the latest such row. An
+// unrelated later event that only snapshots refs.pr no longer moves it
+// forward, so a genuinely newer delayed mergewake.pr event is not refused.
+
+// prRunRow records an event row at a chosen time whose refs snapshot names
+// pr ("" for a snapshot without one), the way an unrelated event stores the
+// task's refs.
+func prRunRow(t *testing.T, s *Store, id int64, pr string, at time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	refs := TaskRefs{}
+	if pr != "" {
+		refs.PR = pr
+	}
+	if _, _, err = insertEvent(ctx, pgTransaction{tx}, taskEventInput{
+		TaskID: id, Kind: "metadata", From: StateReviewing, To: StateReviewing,
+		By: "tester", Refs: refs, At: at,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// (a) P2 linked by hand at t5 and snapshotted again by an unrelated event at
+// t8: a delayed mergewake.pr for P1 at t6 (t5<t6<t8) is newer than the run's
+// first row and replaces the link.
+func TestDelayedPREventInsideLinkRunReplacesHandSetPR(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	p1, p2 := testPR(7631), testPR(7632)
+	setRefsPR(t, s, x.ID, p2)
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	prRunRow(t, s, x.ID, p1, base.Add(time.Minute))
+	prRunRow(t, s, x.ID, p2, base.Add(5*time.Minute))
+	prRunRow(t, s, x.ID, p2, base.Add(8*time.Minute))
+
+	res := send(t, s, prEventAt(x.ID, p1, base.Add(6*time.Minute)))
+	got := stateOf(t, s, x.ID)
+	rows := sourceRows(t, s, x.ID, SourceMergewakePR)
+	if res.Applied || got.Refs.PR != p1 {
+		t.Fatalf("applied=%t refs.pr=%q, want not applied and %s", res.Applied, got.Refs.PR, p1)
+	}
+	if len(rows) != 1 || rows[0].SourceRef != p1 || rows[0].Applied {
+		t.Fatalf("pr event rows %+v, want the delayed event recorded but not applied", rows)
+	}
+}
+
+// (b) The same hand-set link keeps a delayed event older than the run's
+// first row.
+func TestDelayedPREventBeforeLinkRunKeepsHandSetPR(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	p1, p2 := testPR(7633), testPR(7634)
+	setRefsPR(t, s, x.ID, p2)
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	prRunRow(t, s, x.ID, p1, base.Add(time.Minute))
+	prRunRow(t, s, x.ID, p2, base.Add(5*time.Minute))
+	prRunRow(t, s, x.ID, p2, base.Add(8*time.Minute))
+
+	res := send(t, s, prEventAt(x.ID, p1, base.Add(4*time.Minute)))
+	got := stateOf(t, s, x.ID)
+	if res.Applied || got.Refs.PR != p2 {
+		t.Fatalf("applied=%t refs.pr=%q, want not applied and %s", res.Applied, got.Refs.PR, p2)
+	}
+}
+
+// (c) refs.pr changed P1->P2->P1 by hand: the trailing run starts at the
+// second P1 row, so a delayed event between the two P1 links is refused and
+// one after the second replaces it.
+func TestHandSetPRLinkRunStartsAtLatestLink(t *testing.T) {
+	s, pool := searchTestStore(t)
+	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	p1, p2, p3, p4 := testPR(7635), testPR(7636), testPR(7637), testPR(7638)
+	setRefsPR(t, s, x.ID, p1)
+	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
+	prRunRow(t, s, x.ID, p1, base.Add(time.Minute))
+	prRunRow(t, s, x.ID, p2, base.Add(3*time.Minute))
+	prRunRow(t, s, x.ID, p1, base.Add(5*time.Minute))
+	prRunRow(t, s, x.ID, p1, base.Add(7*time.Minute))
+
+	res := send(t, s, prEventAt(x.ID, p3, base.Add(4*time.Minute)))
+	got := stateOf(t, s, x.ID)
+	if res.Applied || got.Refs.PR != p1 {
+		t.Fatalf("applied=%t refs.pr=%q, want not applied and %s", res.Applied, got.Refs.PR, p1)
+	}
+	res = send(t, s, prEventAt(x.ID, p4, base.Add(6*time.Minute)))
+	got = stateOf(t, s, x.ID)
+	if res.Applied || got.Refs.PR != p4 {
+		t.Fatalf("applied=%t refs.pr=%q, want not applied and %s", res.Applied, got.Refs.PR, p4)
+	}
+}
