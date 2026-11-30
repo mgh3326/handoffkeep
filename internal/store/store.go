@@ -141,8 +141,8 @@ type TaskClosure struct {
 }
 
 type TaskRefs struct {
-	Closure         *TaskClosure     `json:"closure,omitempty"`
-	PR              string           `json:"pr,omitempty"`
+	Closure *TaskClosure `json:"closure,omitempty"`
+	PR      string       `json:"pr,omitempty"`
 	// PRLinkedAt is when the current refs.pr was linked (hk 7634): the
 	// event's at for a mergewake.pr or mergewake.merge link, the write's now
 	// for a hand-set, transition, creation or parent-close link. setTaskPR is
