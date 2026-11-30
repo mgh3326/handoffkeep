@@ -501,7 +501,19 @@ func canLinkPREventTx(ctx context.Context, q rowQuerier, taskID int64, currentPR
 	var currentAt time.Time
 	err := q.QueryRow(ctx, sqlFor(q, `SELECT at FROM task_events WHERE task_id=$1 AND source=$2 AND source_ref=$3 ORDER BY at DESC,id DESC LIMIT 1`, `SELECT at FROM task_events WHERE task_id=? AND source=? AND source_ref=? ORDER BY at DESC,id DESC LIMIT 1`), taskID, SourceMergewakePR, currentPR).Scan(&currentAt)
 	if errors.Is(err, ErrNoRows) {
-		return true, nil
+		// No mergewake.pr row set the current link: it was written by hand, by
+		// a transition or at creation. Its set time is the at of the latest
+		// event row whose refs.pr names it, else the task's created_at, so a
+		// delayed event older than the link does not replace it (hk 7618).
+		var setAt time.Time
+		err = q.QueryRow(ctx, sqlFor(q, `SELECT at FROM task_events WHERE task_id=$1 AND refs->>'pr'=$2 ORDER BY at DESC,id DESC LIMIT 1`, `SELECT at FROM task_events WHERE task_id=? AND `+srcEvRefsPRMySQL+`=? ORDER BY at DESC,id DESC LIMIT 1`), taskID, currentPR).Scan(&setAt)
+		if errors.Is(err, ErrNoRows) {
+			err = q.QueryRow(ctx, sqlFor(q, `SELECT created_at FROM tasks WHERE id=$1`, `SELECT created_at FROM tasks WHERE id=?`), taskID).Scan(&setAt)
+		}
+		if err != nil {
+			return false, err
+		}
+		return !eventAt.Before(setAt), nil
 	}
 	if err != nil {
 		return false, err
