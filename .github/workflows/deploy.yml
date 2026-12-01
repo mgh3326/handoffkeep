@@ -24,14 +24,14 @@ name: deploy
 #                 input picks the previous release for schema-compat; empty
 #                 means the newest v* tag before the target.
 #
-# Concurrency is one group per repository for the runs that deploy (a run
-# target skips gets its own group, hk 6169) and never cancels: a race failure on
-# a head must not disappear because a newer head arrived, and a cancelled head
-# would read unknown. Only the newest pending run is kept, so a burst of main
-# pushes deploys the newest head and drops the rest from the queue (a dropped
-# head is cancelled while pending and reads unknown, never green). A push
-# starts a deploy even when its main tier later fails; that head then has a
-# deploy-ok success and no ci-ok success, and the gate refuses it.
+# First-attempt deploys share a group and never cancel; reruns use a separate
+# never-cancel group so an older retry cannot replace a newer push in the
+# single pending slot. Target-skipped runs each get their own group (hk 6169).
+# Only the newest pending push is kept, so a burst of main pushes deploys the
+# newest head and drops the rest from the queue (a dropped head is cancelled
+# while pending and reads unknown, never green). A push starts a deploy even
+# when its main tier later fails; that head then has a deploy-ok success and no
+# ci-ok success, and the gate refuses it.
 on:
   push:
     # branches: [main] drops every pull request and any other branch at the
@@ -60,13 +60,11 @@ on:
         default: ''
         type: string
 concurrency:
-  # Only a run that deploys joins the deploy group; any other run (a first
-  # attempt's or a failed or cancelled ci completion, which target skips) gets
-  # a group of its own. GitHub keeps one pending run per group, so a skipped
-  # workflow_run event in the deploy group replaced the pending push deploy of
-  # the same head and that head never got deploy-ok (a3a31d5e, hk 6169). The
-  # condition is target's if, character for character (internal/ciworkflow).
-  group: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.run_attempt > 1)) && 'deploy' || format('deploy-noop-{0}', github.run_id) }}
+  # First attempts use the deploy group; workflow reruns use deploy-retry, so
+  # an older retry cannot replace a pending newer push. Both groups keep
+  # cancel-in-progress false. Runs the target job skips each get a unique group
+  # so they cannot displace pending deploys (a3a31d5e, hk 6169).
+  group: ${{ github.run_attempt > 1 && 'deploy-retry' || (((github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.run_attempt > 1)) && 'deploy') || format('deploy-noop-{0}', github.run_id)) }}
   cancel-in-progress: false
 permissions:
   contents: read
@@ -280,6 +278,7 @@ jobs:
           ref: '${{ github.workflow_sha }}'
           persist-credentials: false
       - name: Wait for the main tier on the target
+        id: main-tier
         # ci.yml's push run on the same sha reports ci-ok, which the gate needs
         # as a final verdict. Poll for it to complete, bounded at 30 minutes; a
         # missing run or a timeout leaves the decision to the gate, which holds
@@ -289,24 +288,46 @@ jobs:
           TARGET_SHA: ${{ needs.target.outputs.sha }}
         run: |
           for _ in $(seq 1 60); do
-            state=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$TARGET_SHA&event=push&branch=main&per_page=1" -q '.workflow_runs | first // {} | .status // "none"') || state=unknown
+            main_run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$TARGET_SHA&event=push&branch=main&per_page=1" -q '.workflow_runs | first // {} | {id, status, conclusion}') || main_run='{"id":0,"status":"unknown","conclusion":"unknown"}'
+            state=$(jq -r '.status // "none"' <<<"$main_run")
             case "$state" in
               completed | none) break ;;
             esac
             sleep 30
           done
           echo "main tier on $TARGET_SHA: $state"
+          if [[ "$state" == completed ]]; then
+            main_tip=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" -q '.sha') || main_tip=unknown
+            ci_ok_success=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TARGET_SHA/status" \
+              -q '[.statuses[] | select(.context == "ci-ok" and .state == "success")] | length > 0') || ci_ok_success=unknown
+            case "$ci_ok_success" in
+              true|false) ;;
+              *) ci_ok_success=null ;;
+            esac
+            decision=$(jq -cn --arg target_sha "$TARGET_SHA" --arg main_tip "$main_tip" --argjson ci "$main_run" \
+              --argjson ci_ok_success "$ci_ok_success" \
+              '{target_sha:$target_sha,main_tip:$main_tip,ci:$ci,ci_ok_success:$ci_ok_success}' | bash scripts/deploy-infra-retry.sh promote-decision)
+            if [[ "$decision" == skip-superseded ]]; then
+              echo "promote skipped: target $TARGET_SHA was superseded by main tip $main_tip; its main ci run was cancelled"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
       - uses: ./.github/actions/setup-go-cached
+        if: ${{ steps.main-tier.outputs.skip != 'true' }}
       - name: Build the hk CLI for the approval read
+        if: ${{ steps.main-tier.outputs.skip != 'true' }}
         run: go build -trimpath -o "$RUNNER_TEMP/handoffkeep" ./cmd/handoffkeep
       - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        if: ${{ steps.main-tier.outputs.skip != 'true' }}
       - name: Log in to GHCR
+        if: ${{ steps.main-tier.outputs.skip != 'true' }}
         uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Promote the target to the deploy tag
+        if: ${{ steps.main-tier.outputs.skip != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           HK_FOLLOW_REPO: ${{ github.repository }}
