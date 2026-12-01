@@ -153,6 +153,7 @@ check() { # <name> <cmd...>: pass when the command succeeds
 has() { grep -qF -- "$2" "$1"; }      # has <file> <text>
 lacks() { ! grep -qF -- "$2" "$1"; }  # lacks <file> <text>
 rc_is() { [[ "$RC" == "$1" ]]; }
+first_release_view() { awk '/^gh release view / {print $4; exit}' "$1"; }
 
 # --- cases ------------------------------------------------------------------
 
@@ -168,6 +169,34 @@ run
 check "second run exit 0" rc_is 0
 check "sync still ran once" test "$(grep -c '^hk-cli-sync ' "$FIX/calls")" -eq 1
 check "no second synced line" test "$(grep -c 'hk_cli_follow.synced' "$FIX/err")" -eq 1
+
+echo "== numeric release order: major before minor"
+setup
+cat >"$FIX/gh_tags.json" <<EOF
+[{"name":"v0.9.0","commit":{"sha":"$SERVED"}},{"name":"v1.0.0","commit":{"sha":"$SERVED"}}]
+EOF
+release_view v0.9.0
+release_view v1.0.0
+version_local v0.8.0
+run
+check "exit 0" rc_is 0
+check "v1.0.0 tried first" test "$(first_release_view "$FIX/calls")" = v1.0.0
+check "v1.0.0 synced" has "$FIX/calls" "hk-cli-sync v1.0.0"
+check "v0.9.0 not synced" lacks "$FIX/calls" "hk-cli-sync v0.9.0"
+
+echo "== numeric release order guard: minor 10 before minor 9"
+setup
+cat >"$FIX/gh_tags.json" <<EOF
+[{"name":"v1.9.0","commit":{"sha":"$SERVED"}},{"name":"v1.10.0","commit":{"sha":"$SERVED"}}]
+EOF
+release_view v1.9.0
+release_view v1.10.0
+version_local v1.8.0
+run
+check "exit 0" rc_is 0
+check "v1.10.0 tried first" test "$(first_release_view "$FIX/calls")" = v1.10.0
+check "v1.10.0 synced" has "$FIX/calls" "hk-cli-sync v1.10.0"
+check "v1.9.0 not synced" lacks "$FIX/calls" "hk-cli-sync v1.9.0"
 
 echo "== invariant: an unsafe release is never retried (rc 3/4/5/7)"
 for rc in 3 4 5 7; do
