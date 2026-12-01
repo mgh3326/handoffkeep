@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# hk-cli-follow — keep the fleet CLI on the release the server serves (hk 7662).
+#
+#   bash deploy/hk-cli-follow
+#
+# Runs on the operator's mac under a launchd agent every 10 minutes (template:
+# deploy/hk-cli-follow.plist; install steps in deploy/hk-follow/README.md).
+# Push deploy rolls only the serving host, oci. This closes the gap
+# deploy/hk-cli-sync leaves open: every tick it reads the revision oci's
+# healthz serves — the same source hk-cli-sync check 6 uses — finds the v*
+# release tag whose commit that is, and when the local CLI reports an older
+# release it runs deploy/hk-cli-sync <tag> once.
+#
+#   served sha ──▶ v* tag on that sha ──▶ published release, all assets
+#        │                                    │
+#        │ no tag / no ready release          ▼
+#        ▼                              local release= equal? ──▶ exit 0
+#   log + exit 0                                    │ no
+#                                            markers allow? ──▶ hk-cli-sync <tag>
+#
+# Per-tag markers under $HK_CLI_FOLLOW_STATE_DIR:
+#   attempts/<tag>   retryable-failure count, one per hk-cli-sync run
+#   terminal/<tag>   this tag is done: state=done (rc 0), refused (rc 3, 4, 5
+#                    or 7 — an unsafe release is never retried into hosts), or
+#                    exhausted (MAX_SYNC_ATTEMPTS runs, all retryable rc)
+# rc 6 (the server moved) and rc 8 (a host failed) retry on a later tick, at
+# most MAX_SYNC_ATTEMPTS hk-cli-sync runs per tag; any other nonzero rc counts
+# the same way.
+#
+# HK_CLI_FOLLOW=off in the env file — or the plist unloaded — stops it before
+# any gh or ssh call. One run at a time: a second tick logs
+# hk_cli_follow.locked and exits 0.
+#
+# Environment (all optional):
+#   HK_CLI_FOLLOW_ENV        env file sourced with `set -a` before anything
+#                            else (default
+#                            ${XDG_CONFIG_HOME:-~/.config}/hk-cli-follow/env);
+#                            it may hold HK_CLI_FOLLOW=off and any HK_CLI_*
+#                            override hk-cli-sync reads
+#   HK_CLI_FOLLOW_STATE_DIR  lock and per-tag markers (default
+#                            ${XDG_STATE_HOME:-~/.local/state}/hk-cli-follow)
+#   HK_CLI_FOLLOW            "off" disables
+#   HK_CLI_SYNC              hk-cli-sync to run (default: the file next to
+#                            this one in deploy/)
+#   HK_CLI_REPO              owner/name (default mgh3326/handoffkeep)
+#   HK_CLI_HOSTS, HK_CLI_SERVER, HK_CLI_SERVER_HEALTH, HK_CLI_NCP,
+#   HK_CLI_NCP_HEALTH        passed through to hk-cli-sync unchanged; the
+#                            serving host and healthz URL resolve here
+#                            exactly as hk-cli-sync's check 6 resolves them
+#
+# Log: one `hk_cli_follow.<event> key=value` line per decision on stderr.
+# Every handled outcome exits 0; exit 1 means the script itself cannot run
+# (missing tool, unwritable state dir). Dependencies: bash, gh, jq, ssh.
+set -euo pipefail
+
+log() { echo "$*" >&2; }
+
+die() {
+	echo "hk-cli-follow: $*" >&2
+	exit 1
+}
+
+# --- env file: the operator's switch and HK_CLI_* overrides ---------------
+
+ENV_FILE="${HK_CLI_FOLLOW_ENV:-${XDG_CONFIG_HOME:-$HOME/.config}/hk-cli-follow/env}"
+if [[ -f $ENV_FILE ]]; then
+	set -a
+	# shellcheck disable=SC1090
+	. "$ENV_FILE"
+	set +a
+fi
+
+# Off means off: before tools, the lock, gh or ssh.
+[[ ${HK_CLI_FOLLOW:-on} == "off" ]] && exit 0
+
+: "${HK_CLI_FOLLOW_STATE_DIR:=${XDG_STATE_HOME:-$HOME/.local/state}/hk-cli-follow}"
+: "${HK_CLI_REPO:=mgh3326/handoffkeep}"
+readonly MAX_SYNC_ATTEMPTS=3
+readonly SSH_OPTS=(-o ConnectTimeout=8 -o BatchMode=yes)
+# The assets release.yml publishes for every v* tag; follow waits for the
+# upload to finish instead of letting hk-cli-sync refuse rc 5 mid-upload.
+readonly RELEASE_ASSETS=(SHA256SUMS handoffkeep_darwin_amd64 handoffkeep_darwin_arm64 handoffkeep_linux_amd64 handoffkeep_linux_arm64)
+
+SELF_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+: "${HK_CLI_SYNC:=$SELF_DIR/hk-cli-sync}"
+
+for tool in gh jq ssh; do
+	command -v "$tool" >/dev/null 2>&1 || die "missing $tool"
+done
+[[ -f $HK_CLI_SYNC ]] || die "missing $HK_CLI_SYNC"
+
+STATE_DIR=$HK_CLI_FOLLOW_STATE_DIR
+LOCK_DIR="$STATE_DIR/lock.d"
+mkdir -p "$STATE_DIR/attempts" "$STATE_DIR/terminal" || die "cannot write $STATE_DIR"
+
+# --- one run at a time ------------------------------------------------------
+#
+# mkdir is the atomic claim; the pid file tells a live owner from a crashed
+# one. A lock whose pid is dead or absent is broken only when it is at least a
+# minute old, so a run caught between mkdir and writing its pid is never
+# robbed.
+
+lock_held() {
+	local pid
+	pid=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+	if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
+		return 0
+	fi
+	[[ -z $(find "$LOCK_DIR" -mmin +1 -print -quit 2>/dev/null) ]]
+}
+
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+	if lock_held; then
+		log "hk_cli_follow.locked"
+		exit 0
+	fi
+	rm -rf "$LOCK_DIR"
+	if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+		log "hk_cli_follow.locked"
+		exit 0
+	fi
+fi
+trap 'rm -rf "$LOCK_DIR"' EXIT
+echo $$ >"$LOCK_DIR/pid"
+
+# --- the serving revision --------------------------------------------------
+#
+# Resolved exactly as hk-cli-sync resolves it for check 6, so follow and sync
+# never disagree about which healthz counts. HK_CLI_NCP is the deprecated
+# alias hk-cli-sync still honours; the stale ncp value drops HK_CLI_NCP_HEALTH
+# there, and does here too.
+
+ncp_health=${HK_CLI_NCP_HEALTH:-}
+if [[ -n ${HK_CLI_SERVER:-} ]]; then
+	server=$HK_CLI_SERVER
+else
+	case ${HK_CLI_NCP:-} in
+	ncp) server=oci; ncp_health= ;;
+	"") server=oci ;;
+	*) server=$HK_CLI_NCP ;;
+	esac
+fi
+health=${HK_CLI_SERVER_HEALTH:-${ncp_health:-http://127.0.0.1:8800/healthz}}
+
+# shellcheck disable=SC2029 # $health expands here; the URL is for the host's curl.
+served=$(ssh "${SSH_OPTS[@]}" "$server" "curl -fsS $health" 2>/dev/null |
+	jq -r '.vcs_revision // empty' 2>/dev/null) || served=""
+[[ $served =~ ^[0-9a-f]{40}$ ]] || {
+	log "hk_cli_follow.healthz_failed server=$server"
+	exit 0
+}
+
+# --- the release tag for that revision --------------------------------------
+
+if ! tags_json=$(gh api --paginate "repos/$HK_CLI_REPO/tags" 2>/dev/null); then
+	log "hk_cli_follow.tag_lookup_failed repo=$HK_CLI_REPO"
+	exit 0
+fi
+# Concatenated tag pages stream through jq as one input; only v* names count
+# (the deploy git tag and other refs are not release tags).
+candidates=$(jq -r --arg sha "$served" \
+	'.[] | select(.commit.sha == $sha) | .name | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' \
+	<<<"$tags_json" | sort -t. -k2,2nr -k3,3nr || true)
+
+if [[ -z $candidates ]]; then
+	log "hk_cli_follow.no_tag sha=${served:0:12}"
+	exit 0
+fi
+
+# release_json_ready <json>: rc 0 when a `gh release view --json isDraft,assets`
+# payload is a published release carrying every asset release.yml ships.
+release_json_ready() {
+	local json=$1 draft names a
+	draft=$(jq -r '.isDraft' <<<"$json" 2>/dev/null) || return 1
+	[[ $draft == false ]] || return 1
+	names=$(jq -r '.assets[].name' <<<"$json" 2>/dev/null) || return 1
+	for a in "${RELEASE_ASSETS[@]}"; do
+		grep -qxF "$a" <<<"$names" || return 1
+	done
+}
+
+TAG=""
+pending_tag=""
+first_tag=""
+while IFS= read -r cand; do
+	[[ -n $cand ]] || continue
+	first_tag=${first_tag:-$cand}
+	rel_json=$(gh release view "$cand" --repo "$HK_CLI_REPO" --json isDraft,assets 2>/dev/null) || continue
+	pending_tag=${pending_tag:-$cand}
+	if release_json_ready "$rel_json"; then
+		TAG=$cand
+		break
+	fi
+done <<<"$candidates"
+
+if [[ -z $TAG ]]; then
+	if [[ -n $pending_tag ]]; then
+		log "hk_cli_follow.release_pending tag=$pending_tag"
+	else
+		log "hk_cli_follow.no_release tag=$first_tag"
+	fi
+	exit 0
+fi
+
+# --- per-tag markers ---------------------------------------------------------
+
+attempts_file="$STATE_DIR/attempts/$TAG"
+terminal_file="$STATE_DIR/terminal/$TAG"
+[[ -f $terminal_file ]] && exit 0
+
+local_cli="$HOME/.local/bin/handoffkeep"
+local_rel=""
+if [[ -f $local_cli ]]; then
+	local_rel=$("$local_cli" version 2>/dev/null |
+		sed -n 's/.* release=\([^[:space:]]*\).*/\1/p' | head -n 1) || local_rel=""
+fi
+[[ $local_rel == "$TAG" ]] && exit 0
+
+attempts=0
+if [[ -f $attempts_file ]]; then
+	attempts=$(cat "$attempts_file")
+	[[ $attempts =~ ^[0-9]+$ ]] || attempts=0
+fi
+((attempts < MAX_SYNC_ATTEMPTS)) || exit 0
+
+# --- the sync -----------------------------------------------------------------
+
+mark_terminal() { # <state> <rc> <attempts>
+	printf 'state=%s tag=%s rc=%s attempts=%s at=%s\n' \
+		"$1" "$TAG" "$2" "$3" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$terminal_file"
+}
+
+rc=0
+bash "$HK_CLI_SYNC" "$TAG" || rc=$?
+
+case $rc in
+0)
+	mark_terminal "done" 0 0
+	rm -f "$attempts_file"
+	log "hk_cli_follow.synced tag=$TAG rc=0"
+	;;
+3 | 4 | 5 | 7)
+	mark_terminal refused "$rc" 0
+	rm -f "$attempts_file"
+	log "hk_cli_follow.sync_failed tag=$TAG rc=$rc"
+	;;
+*)
+	attempts=$((attempts + 1))
+	log "hk_cli_follow.sync_failed tag=$TAG rc=$rc"
+	if ((attempts >= MAX_SYNC_ATTEMPTS)); then
+		mark_terminal exhausted "$rc" "$attempts"
+		rm -f "$attempts_file"
+		log "hk_cli_follow.gave_up tag=$TAG attempts=$attempts rc=$rc"
+	else
+		printf '%s\n' "$attempts" >"$attempts_file"
+	fi
+	;;
+esac
+exit 0
