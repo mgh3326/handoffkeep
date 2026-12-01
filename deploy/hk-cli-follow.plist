@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  hk-cli-follow launchd agent template (hk 7662).
+
+  Copy to ~/Library/LaunchAgents/hk.cli-follow.plist, replace every
+  __PLACEHOLDER__ with an absolute path (launchd does not expand ~), then
+  install per deploy/hk-follow/README.md §hk-cli-follow:
+
+      launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/hk.cli-follow.plist
+
+  The agent runs the checkout's deploy/hk-cli-follow, so the checkout named
+  by __HK_CLI_FOLLOW_REPO__ should track main: a pull is the update. The env
+  file it reads may hold HK_CLI_FOLLOW=off to stop the follower without
+  unloading the agent.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>hk.cli-follow</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/bash</string>
+	<string>__HK_CLI_FOLLOW_REPO__/deploy/hk-cli-follow</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<!-- The env file deploy/hk-cli-follow sources each tick. It may hold
+		     HK_CLI_FOLLOW=off and any HK_CLI_* override hk-cli-sync reads. -->
+		<key>HK_CLI_FOLLOW_ENV</key>
+		<string>__HK_CLI_FOLLOW_ENV__</string>
+		<!-- launchd's default PATH lacks Homebrew; gh, jq and ssh live there. -->
+		<key>PATH</key>
+		<string>__HK_CLI_FOLLOW_PATH__</string>
+	</dict>
+	<!-- Every 10 minutes, and once when the agent loads. -->
+	<key>StartInterval</key>
+	<integer>600</integer>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>StandardOutPath</key>
+	<string>__HK_CLI_FOLLOW_LOG__</string>
+	<key>StandardErrorPath</key>
+	<string>__HK_CLI_FOLLOW_LOG__</string>
+</dict>
+</plist>

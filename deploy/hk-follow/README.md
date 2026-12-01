@@ -150,7 +150,84 @@ Nothing here is installed by the PR. These are the steps the design session runs
 - **Roll back.** Run `shiftgate rollback <svc>`. shiftgate holds the digest it rolled back from, and hk-follow's state already marks that digest handled, so nothing redeploys it. The next promote (a new sha) deploys normally. A source revert and a DB rollback are separate steps (r2 §2).
 - **Retry a failed digest.** Fix the cause, then run `hk-follow reset`. The next tick evaluates the digest again. If shiftgate holds it (an image failure), clear the hold first with an explicit `shiftgate deploy <svc> --digest <d>`.
 - **Retry a rejected outbox entry.** A report the server or GitHub refused permanently — a 4xx validation or secret refusal on a record, a `400` or `422` status, an entry of a kind the script does not know — is not retried. It leaves the queue for `/var/lib/hk-follow/outbox/rejected/`, holding nothing back: the journal gets one `hk_follow.outbox_rejected key=<key> reason=<code>` line, the design lane gets one event, and a later record with the same key is still delivered. Nothing is deleted. To retry one, fix the cause, read the entry with `jq . /var/lib/hk-follow/outbox/rejected/<name>`, and check the current state of its document key with `handoffkeep doc get <key>`. A put is an upsert by key, so a requeued report that a later one superseded would overwrite the newer state: if a later report for that key was already delivered, do not requeue it (leave it in `rejected/` as the archive, or delete it to drop that report for good). Otherwise move it back with `mv /var/lib/hk-follow/outbox/rejected/<name> /var/lib/hk-follow/outbox/`; the next tick delivers it. If the move itself fails, the entry stays queued and holds its key (`hk_follow.outbox_reject_failed`), so nothing behind it is lost.
-- **After a deploy.** Push deploy rolls only the oci server. Run `deploy/hk-cli-sync <tag>` on the operator's mac after the `[hk-follow] ... deployed on oci` event, so the release CLI reaches every fleet host too. It refuses unless the tag is on main, its `deploy-ok` is success, the release has `SHA256SUMS`, and oci serves the tag's commit. `--dry-run` prints the plan and writes nothing.
+- **After a deploy.** Push deploy rolls only the oci server. The release CLI reaches every fleet host through `deploy/hk-cli-sync <tag>`, which `deploy/hk-cli-follow` runs by itself once its launchd agent is installed (see below). Run it by hand after the `[hk-follow] ... deployed on oci` event when the agent is not. It refuses unless the tag is on main, its `deploy-ok` is success, the release has `SHA256SUMS`, and oci serves the tag's commit. `--dry-run` prints the plan and writes nothing.
+
+## hk-cli-follow: the fleet CLI follows the served release
+
+`deploy/hk-cli-follow` (hk 7662) runs on the operator's mac under a launchd
+agent every 10 minutes (`deploy/hk-cli-follow.plist` is the template). Each
+tick it reads the revision oci's healthz serves — the same source
+`hk-cli-sync` check 6 uses — finds the `v*` release tag whose commit that is,
+and when the local CLI's `handoffkeep version` `release=` differs it runs
+`deploy/hk-cli-sync <tag>` once. It logs and exits 0 while no tag, or no
+published release carrying every asset, exists for the served sha — the
+window between the deploy and release.yml's publish job, and a release still
+uploading assets.
+
+Safety properties:
+
+- One run at a time: a mkdir lock under the state dir; a second tick logs
+  `hk_cli_follow.locked` and exits 0.
+- Per-tag markers under `~/.local/state/hk-cli-follow/`: `attempts/<tag>`
+  counts retryable outcomes — rc 6 (the server moved), rc 8 (a host
+  failed), any other nonzero rc, and rc 0 whose summary still names
+  `unreachable=` hosts — and `terminal/<tag>` ends a tag for good:
+  `refused` on rc 3/4/5/7 (an unsafe release is never retried into hosts)
+  or `exhausted` after 3 `hk-cli-sync` runs. Retryable outcomes retry on
+  the next tick even when the local CLI already reports the tag, since a
+  partial sync may have installed it before a later host failed. A
+  complete sync writes `done/<tag>`; every `done/` marker is cleared when
+  the served revision changes, so a rollback to an older tag re-syncs. A
+  new tag always starts fresh.
+- `HK_CLI_FOLLOW=off` in the env file stops it before any gh or ssh call;
+  unloading the plist stops it too.
+
+Log lines are `hk_cli_follow.<event> key=value` on stderr; the plist sends
+stdout and stderr to one log file. `deploy/test-hk-cli-follow.sh` covers the
+script against fake gh, ssh and hk-cli-sync; CI runs it in `auto-tag-test`.
+
+### Install (operator's mac)
+
+Nothing here is installed by the PR. These are the steps the operator runs.
+
+1. **Checkout.** Pick a checkout that tracks main, e.g. `~/work/handoffkeep`.
+   The agent runs `deploy/hk-cli-follow` from it, so `git pull` on main is
+   the update, and `hk-cli-sync` resolves as its sibling in `deploy/`.
+2. **Env file** `~/.config/hk-cli-follow/env` (mode 0600). It may hold
+   `HK_CLI_FOLLOW=off` and any `HK_CLI_*` override `hk-cli-sync` reads
+   (`HK_CLI_HOSTS`, `HK_CLI_SERVER`, `HK_CLI_SERVER_HEALTH`, the deprecated
+   `HK_CLI_NCP` pair). gh and ssh must work non-interactively from launchd:
+   gh's own auth, and ssh keys that need no passphrase (`BatchMode=yes`).
+3. **Plist.** Copy `deploy/hk-cli-follow.plist` to
+   `~/Library/LaunchAgents/hk.cli-follow.plist` and replace every
+   `__PLACEHOLDER__` with an absolute path (launchd does not expand `~`):
+
+   ```bash
+   plist=$HOME/Library/LaunchAgents/hk.cli-follow.plist
+   sed -e "s|__HK_CLI_FOLLOW_REPO__|$HOME/work/handoffkeep|" \
+       -e "s|__HK_CLI_FOLLOW_ENV__|$HOME/.config/hk-cli-follow/env|" \
+       -e "s|__HK_CLI_FOLLOW_PATH__|/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin|" \
+       -e "s|__HK_CLI_FOLLOW_LOG__|$HOME/.local/state/hk-cli-follow/hk-cli-follow.log|" \
+       deploy/hk-cli-follow.plist >"$plist"
+   mkdir -p "$HOME/.local/state/hk-cli-follow"
+   launchctl bootstrap "gui/$(id -u)" "$plist"
+   ```
+
+   Adjust `__HK_CLI_FOLLOW_PATH__` to where gh, jq and ssh live on this mac.
+4. **Verify.** `RunAtLoad` runs one tick at once; the steady state is
+   silence. After the next deploy, expect one
+   `hk_cli_follow.synced tag=vX.Y.Z rc=0` line in the log, and
+   `handoffkeep version` reporting `release=vX.Y.Z` on two fleet hosts.
+5. **Pause or uninstall.** Set `HK_CLI_FOLLOW=off` in the env file — the
+   next tick exits before any gh or ssh call — or stop the agent for good:
+
+   ```bash
+   launchctl bootout "gui/$(id -u)/hk.cli-follow"
+   rm "$HOME/Library/LaunchAgents/hk.cli-follow.plist"
+   ```
+
+   State under `~/.local/state/hk-cli-follow/` can be deleted once the agent
+   is gone.
 
 ## Where this differs from r3
 
