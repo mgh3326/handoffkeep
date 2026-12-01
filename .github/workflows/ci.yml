@@ -195,7 +195,13 @@ jobs:
       # hk-cli-sync's refusals and install steps against fake gh, ssh and scp (hk 4721).
       - run: bash deploy/test-hk-cli-sync.sh
       # hk-cli-follow's tick decisions against fake gh, ssh and hk-cli-sync (hk 7662).
-      - run: bash deploy/test-hk-cli-follow.sh
+      # Skipped on refs that predate the script: ci-any-ref checks out inputs.ref.
+      - run: |
+          if [ -f deploy/test-hk-cli-follow.sh ]; then
+            bash deploy/test-hk-cli-follow.sh
+          else
+            echo "deploy/test-hk-cli-follow.sh absent at this ref; skipping"
+          fi
       # The previous-release choice behind schema-compat (hk 4697): a throwaway
       # git history and a stubbed registry read, so it needs no database.
       - run: bash scripts/test-previous-release-base.sh

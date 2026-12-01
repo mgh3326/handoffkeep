@@ -14,18 +14,21 @@
 #   served sha ──▶ v* tag on that sha ──▶ published release, all assets
 #        │                                    │
 #        │ no tag / no ready release          ▼
-#        ▼                              local release= equal? ──▶ exit 0
+#        ▼                            local current, no retry? ──▶ exit 0
 #   log + exit 0                                    │ no
 #                                            markers allow? ──▶ hk-cli-sync <tag>
 #
 # Per-tag markers under $HK_CLI_FOLLOW_STATE_DIR:
-#   attempts/<tag>   retryable-failure count, one per hk-cli-sync run
-#   terminal/<tag>   this tag is done: state=done (rc 0), refused (rc 3, 4, 5
-#                    or 7 — an unsafe release is never retried into hosts), or
-#                    exhausted (MAX_SYNC_ATTEMPTS runs, all retryable rc)
-# rc 6 (the server moved) and rc 8 (a host failed) retry on a later tick, at
-# most MAX_SYNC_ATTEMPTS hk-cli-sync runs per tag; any other nonzero rc counts
-# the same way.
+#   attempts/<tag>   retryable-outcome count, one per hk-cli-sync run
+#   terminal/<tag>   this tag is done for good: refused (rc 3, 4, 5 or 7 —
+#                    an unsafe release is never retried into hosts) or
+#                    exhausted (MAX_SYNC_ATTEMPTS runs)
+#   done/<tag>       synced with no unreachable host; cleared whenever the
+#                    served revision changes, so a rollback to an older tag
+#                    re-syncs
+# rc 6 (the server moved), rc 8 (a host failed), any other nonzero rc, and
+# rc 0 whose summary still names unreachable= hosts retry on a later tick,
+# at most MAX_SYNC_ATTEMPTS hk-cli-sync runs per tag.
 #
 # HK_CLI_FOLLOW=off in the env file — or the plist unloaded — stops it before
 # any gh or ssh call. One run at a time: a second tick logs
@@ -91,35 +94,47 @@ done
 
 STATE_DIR=$HK_CLI_FOLLOW_STATE_DIR
 LOCK_DIR="$STATE_DIR/lock.d"
-mkdir -p "$STATE_DIR/attempts" "$STATE_DIR/terminal" || die "cannot write $STATE_DIR"
+mkdir -p "$STATE_DIR/attempts" "$STATE_DIR/terminal" "$STATE_DIR/done" || die "cannot write $STATE_DIR"
 
 # --- one run at a time ------------------------------------------------------
 #
 # mkdir is the atomic claim; the pid file tells a live owner from a crashed
-# one. A lock whose pid is dead or absent is broken only when it is at least a
-# minute old, so a run caught between mkdir and writing its pid is never
-# robbed.
+# one. A lock whose pid is dead or absent is broken only when it is at least
+# a minute old — a run caught between mkdir and writing its pid is never
+# robbed — and the break is claimed by an atomic rename: only one breaker
+# can move a given directory, and a moved directory that proves to be a live
+# or fresh claim is put back, so two breakers can never both remove the same
+# stale lock or remove a fresh one.
 
-lock_held() {
-	local pid
-	pid=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+lock_dir_held() { # <dir>: rc 0 when <dir> is a live or fresh lock claim
+	local dir=$1 pid
+	pid=$(cat "$dir/pid" 2>/dev/null || true)
 	if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
 		return 0
 	fi
-	[[ -z $(find "$LOCK_DIR" -mmin +1 -print -quit 2>/dev/null) ]]
+	[[ -z $(find "$dir" -mmin +1 -print -quit 2>/dev/null) ]]
 }
 
-if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-	if lock_held; then
-		log "hk_cli_follow.locked"
-		exit 0
+acquired=0
+for _ in 1 2 3; do
+	if mkdir "$LOCK_DIR" 2>/dev/null; then
+		acquired=1
+		break
 	fi
-	rm -rf "$LOCK_DIR"
-	if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-		log "hk_cli_follow.locked"
-		exit 0
+	lock_dir_held "$LOCK_DIR" && break
+	break_dir="$LOCK_DIR.break.$$"
+	if mv "$LOCK_DIR" "$break_dir" 2>/dev/null; then
+		if lock_dir_held "$break_dir" && [[ ! -e $LOCK_DIR ]]; then
+			mv "$break_dir" "$LOCK_DIR" 2>/dev/null || rm -rf "$break_dir"
+		else
+			rm -rf "$break_dir"
+		fi
 	fi
-fi
+done
+((acquired == 1)) || {
+	log "hk_cli_follow.locked"
+	exit 0
+}
 trap 'rm -rf "$LOCK_DIR"' EXIT
 echo $$ >"$LOCK_DIR/pid"
 
@@ -143,12 +158,22 @@ fi
 health=${HK_CLI_SERVER_HEALTH:-${ncp_health:-http://127.0.0.1:8800/healthz}}
 
 # shellcheck disable=SC2029 # $health expands here; the URL is for the host's curl.
-served=$(ssh "${SSH_OPTS[@]}" "$server" "curl -fsS $health" 2>/dev/null |
+# --max-time bounds the remote command too: ConnectTimeout only covers the
+# SSH handshake, and a hung healthz would otherwise hold the lock forever.
+served=$(ssh "${SSH_OPTS[@]}" "$server" "curl -fsS --max-time 15 $health" 2>/dev/null |
 	jq -r '.vcs_revision // empty' 2>/dev/null) || served=""
 [[ $served =~ ^[0-9a-f]{40}$ ]] || {
 	log "hk_cli_follow.healthz_failed server=$server"
 	exit 0
 }
+
+# A new served revision opens a new serve period: done markers from an
+# earlier period must not keep a rollback's tag from re-syncing.
+last_served=$(cat "$STATE_DIR/served_sha" 2>/dev/null || true)
+if [[ -n $last_served && $last_served != "$served" ]]; then
+	rm -f "$STATE_DIR/done"/*
+fi
+printf '%s\n' "$served" >"$STATE_DIR/served_sha"
 
 # --- the release tag for that revision --------------------------------------
 
@@ -206,7 +231,15 @@ fi
 
 attempts_file="$STATE_DIR/attempts/$TAG"
 terminal_file="$STATE_DIR/terminal/$TAG"
+done_file="$STATE_DIR/done/$TAG"
 [[ -f $terminal_file ]] && exit 0
+[[ -f $done_file ]] && exit 0
+
+attempts=0
+if [[ -f $attempts_file ]]; then
+	attempts=$(cat "$attempts_file")
+	[[ $attempts =~ ^[0-9]+$ ]] || attempts=0
+fi
 
 local_cli="$HOME/.local/bin/handoffkeep"
 local_rel=""
@@ -214,13 +247,10 @@ if [[ -f $local_cli ]]; then
 	local_rel=$("$local_cli" version 2>/dev/null |
 		sed -n 's/.* release=\([^[:space:]]*\).*/\1/p' | head -n 1) || local_rel=""
 fi
-[[ $local_rel == "$TAG" ]] && exit 0
+# A pending retry outranks the local version: a partial sync may already
+# have stamped the local CLI while other hosts still need this tag.
+[[ $local_rel == "$TAG" && $attempts -eq 0 ]] && exit 0
 
-attempts=0
-if [[ -f $attempts_file ]]; then
-	attempts=$(cat "$attempts_file")
-	[[ $attempts =~ ^[0-9]+$ ]] || attempts=0
-fi
 ((attempts < MAX_SYNC_ATTEMPTS)) || exit 0
 
 # --- the sync -----------------------------------------------------------------
@@ -230,14 +260,42 @@ mark_terminal() { # <state> <rc> <attempts>
 		"$1" "$TAG" "$2" "$3" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$terminal_file"
 }
 
+mark_done() {
+	printf 'state=done tag=%s rc=0 at=%s\n' "$TAG" \
+		"$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$done_file"
+}
+
+# A retryable outcome counts one attempt; at the cap the tag is exhausted.
+count_attempt() { # <rc>
+	attempts=$((attempts + 1))
+	if ((attempts >= MAX_SYNC_ATTEMPTS)); then
+		mark_terminal exhausted "$1" "$attempts"
+		rm -f "$attempts_file"
+		log "hk_cli_follow.gave_up tag=$TAG attempts=$attempts"
+	else
+		printf '%s\n' "$attempts" >"$attempts_file"
+	fi
+}
+
 rc=0
-bash "$HK_CLI_SYNC" "$TAG" || rc=$?
+sync_out=$(bash "$HK_CLI_SYNC" "$TAG") || rc=$?
+[[ -z $sync_out ]] || printf '%s\n' "$sync_out"
 
 case $rc in
 0)
-	mark_terminal "done" 0 0
-	rm -f "$attempts_file"
-	log "hk_cli_follow.synced tag=$TAG rc=0"
+	# rc 0 still allows unreachable= hosts — hk-cli-sync warns, not fails.
+	# The run is complete only when the summary names none, so a host that
+	# was offline keeps its retry eligibility.
+	unreachable=$(printf '%s\n' "$sync_out" | grep '^summary ' | tail -n 1 |
+		sed -n 's/.* unreachable=\([^ ]*\).*/\1/p')
+	if [[ -n $unreachable && $unreachable != none ]]; then
+		log "hk_cli_follow.sync_partial tag=$TAG unreachable=$unreachable"
+		count_attempt 0
+	else
+		mark_done
+		rm -f "$attempts_file"
+		log "hk_cli_follow.synced tag=$TAG rc=0"
+	fi
 	;;
 3 | 4 | 5 | 7)
 	mark_terminal refused "$rc" 0
@@ -245,15 +303,8 @@ case $rc in
 	log "hk_cli_follow.sync_failed tag=$TAG rc=$rc"
 	;;
 *)
-	attempts=$((attempts + 1))
 	log "hk_cli_follow.sync_failed tag=$TAG rc=$rc"
-	if ((attempts >= MAX_SYNC_ATTEMPTS)); then
-		mark_terminal exhausted "$rc" "$attempts"
-		rm -f "$attempts_file"
-		log "hk_cli_follow.gave_up tag=$TAG attempts=$attempts rc=$rc"
-	else
-		printf '%s\n' "$attempts" >"$attempts_file"
-	fi
+	count_attempt "$rc"
 	;;
 esac
 exit 0

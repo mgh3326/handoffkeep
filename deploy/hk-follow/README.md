@@ -169,11 +169,16 @@ Safety properties:
 - One run at a time: a mkdir lock under the state dir; a second tick logs
   `hk_cli_follow.locked` and exits 0.
 - Per-tag markers under `~/.local/state/hk-cli-follow/`: `attempts/<tag>`
-  counts retryable failures and `terminal/<tag>` ends a tag for good —
-  `done` on rc 0, `refused` on rc 3/4/5/7 (an unsafe release is never retried
-  into hosts), `exhausted` after 3 `hk-cli-sync` runs whose rc was 6, 8 or
-  anything else. rc 6 (the server moved) and rc 8 (a host failed) retry on
-  the next tick until then; a new tag always starts fresh.
+  counts retryable outcomes — rc 6 (the server moved), rc 8 (a host
+  failed), any other nonzero rc, and rc 0 whose summary still names
+  `unreachable=` hosts — and `terminal/<tag>` ends a tag for good:
+  `refused` on rc 3/4/5/7 (an unsafe release is never retried into hosts)
+  or `exhausted` after 3 `hk-cli-sync` runs. Retryable outcomes retry on
+  the next tick even when the local CLI already reports the tag, since a
+  partial sync may have installed it before a later host failed. A
+  complete sync writes `done/<tag>`; every `done/` marker is cleared when
+  the served revision changes, so a rollback to an older tag re-syncs. A
+  new tag always starts fresh.
 - `HK_CLI_FOLLOW=off` in the env file stops it before any gh or ssh call;
   unloading the plist stops it too.
 
