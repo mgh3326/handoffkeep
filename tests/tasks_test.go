@@ -185,7 +185,7 @@ func TestTaskTransitionGraphAndRefsSnapshots(t *testing.T) {
 		t.Fatalf("refs=%+v want=%+v", got.Refs, want)
 	}
 	shown, found, err := s.GetTask(t.Context(), task.ID)
-	if err != nil || !found || len(shown.Events) != 2 || shown.Events[1].Refs == nil || !shown.Events[1].Refs.PRLinkedAt.Equal(*want.PRLinkedAt) {
+	if err != nil || !found || len(shown.Events) != 2 || shown.Events[1].Refs == nil || shown.Events[1].Refs.PRLinkedAt == nil || !shown.Events[1].Refs.PRLinkedAt.Equal(*want.PRLinkedAt) {
 		t.Fatalf("show=%+v found=%v err=%v", shown, found, err)
 	}
 	evRefs := *shown.Events[1].Refs
