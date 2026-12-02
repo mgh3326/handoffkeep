@@ -299,12 +299,12 @@ func fleetCases(t *testing.T) []fleetCase {
 		},
 		{
 			name: "ListQuotaObservations", method: "GET", uri: "/v1/quota/accounts/codex:0123456789abcdef/observations?limit=5&since=2026-11-08T08%3A00%3A00Z&until=2026-11-08T09%3A00%3A00Z", status: http.StatusOK,
-			reply: `[{"id":7,"kind":"auto","measured_at":"2026-11-08T08:30:00Z","buckets":[{"window":"5h","used_pct":42,"scope":"account"}]}]`,
+			reply: `[{"id":7,"kind":"auto","measured_at":"2026-11-08T08:30:00Z","buckets":[{"window":"5h","used_pct":42,"scope":"account"}],"free_bucket":{"state":"unknown","contributions":[{"host":"host-a","state":"available","observed_at":"2026-11-08T08:29:00Z"},{"host":"host-b","state":"exhausted","resets_at":"2026-11-08T09:30:00Z","observed_at":"2026-11-08T08:29:30Z"}]}}]`,
 			call: func(ctx context.Context, c client.Client) error {
 				since := time.Date(2026, 11, 8, 8, 0, 0, 0, time.UTC)
 				until := since.Add(time.Hour)
 				xs, err := c.ListQuotaObservations(ctx, "codex:0123456789abcdef", since, until, 5)
-				if err == nil && (len(xs) != 1 || xs[0].ID != 7 || xs[0].Buckets[0].UsedPct != 42 || xs[0].MeasuredAt.IsZero()) {
+				if err == nil && (len(xs) != 1 || xs[0].ID != 7 || xs[0].Buckets[0].UsedPct != 42 || xs[0].MeasuredAt.IsZero() || xs[0].FreeBucket == nil || len(xs[0].FreeBucket.Contributions) != 2 || xs[0].FreeBucket.Contributions[0].Host != "host-a" || xs[0].FreeBucket.Contributions[0].State != "available" || !xs[0].FreeBucket.Contributions[0].ObservedAt.Equal(time.Date(2026, 11, 8, 8, 29, 0, 0, time.UTC)) || xs[0].FreeBucket.Contributions[1].ResetsAt == nil || !xs[0].FreeBucket.Contributions[1].ResetsAt.Equal(time.Date(2026, 11, 8, 9, 30, 0, 0, time.UTC))) {
 					t.Fatalf("quota history decoded wrong: %+v", xs)
 				}
 				return err

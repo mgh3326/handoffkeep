@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +18,7 @@ import (
 )
 
 // Every case fails before the store, so these need no database. The accepted
-// contract bodies are exercised end to end by TestQuotaFreeBucketPostgres.
+// accepted contribution bodies are exercised end to end by TestQuotaFreeContributionsAPIPostgres.
 func TestQuotaFreeBucketRejections(t *testing.T) {
 	const devin, codex = "devin:0123456789abcdef", "codex:0123456789abcdef"
 	h := Server{Tokens: Tokens{"client": "test-token"}, QuotaAccounts: QuotaAccounts{"client": {devin: true, codex: true}}}.Handler()
@@ -51,6 +53,136 @@ func TestQuotaFreeBucketRejections(t *testing.T) {
 		})
 	}
 }
+
+func TestQuotaFreeContributionRejections(t *testing.T) {
+	const devin, codex = "devin:0123456789abcdef", "codex:0123456789abcdef"
+	now := time.Now().UTC()
+	reset := now.Add(time.Hour)
+	valid := []store.QuotaFreeContribution{{Host: "host-a", State: "available", ObservedAt: now}}
+	tooMany := make([]store.QuotaFreeContribution, 33)
+	for i := range tooMany {
+		tooMany[i] = store.QuotaFreeContribution{Host: fmt.Sprintf("host-%d", i), State: "unknown", ObservedAt: now}
+	}
+	badHost := []store.QuotaFreeContribution{{Host: "bad host", State: "available", ObservedAt: now}}
+	duplicate := []store.QuotaFreeContribution{{Host: "host-a", State: "available", ObservedAt: now}, {Host: "host-a", State: "unknown", ObservedAt: now}}
+	exhaustedNoReset := []store.QuotaFreeContribution{{Host: "host-a", State: "exhausted", ObservedAt: now}}
+	availableWithReset := []store.QuotaFreeContribution{{Host: "host-a", State: "available", ResetsAt: &reset, ObservedAt: now}}
+	zeroObservedAt := []store.QuotaFreeContribution{{Host: "host-a", State: "available"}}
+	futureObservedAt := []store.QuotaFreeContribution{{Host: "host-a", State: "available", ObservedAt: now.Add(2 * time.Minute)}}
+	cases := []struct {
+		name          string
+		key           string
+		kind          string
+		contributions []store.QuotaFreeContribution
+	}{
+		{"33 entries", devin, "auto", tooMany},
+		{"bad host", devin, "auto", badHost},
+		{"duplicate host", devin, "auto", duplicate},
+		{"exhausted without resets_at", devin, "auto", exhaustedNoReset},
+		{"available with resets_at", devin, "auto", availableWithReset},
+		{"zero observed_at", devin, "auto", zeroObservedAt},
+		{"observed_at two minutes ahead", devin, "auto", futureObservedAt},
+		{"non-devin account", codex, "auto", valid},
+		{"manual observation", devin, "manual", valid},
+	}
+	h := Server{Tokens: Tokens{"writer": "test-token"}, QuotaAccounts: QuotaAccounts{"writer": {devin: true, codex: true}}}.Handler()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			observation := store.QuotaObservation{Kind: tc.kind, MeasuredAt: now, Buckets: []store.QuotaBucket{}, FreeBucket: &store.QuotaFreeBucket{State: "available", Contributions: tc.contributions}}
+			if tc.kind == "manual" {
+				observation.Window = "7d"
+				observation.ExpiresAt = &reset
+			}
+			body, err := json.Marshal(map[string]any{"holder": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "observation": observation})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodPut, "/v1/quota/accounts/"+tc.key+"/observation", strings.NewReader(string(body)))
+			r.Header.Set("Authorization", "Bearer test-token")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			var result map[string]string
+			if w.Code != http.StatusBadRequest || json.Unmarshal(w.Body.Bytes(), &result) != nil || result["error"] != "invalid_quota_observation" {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestQuotaFreeContributionsAPIPostgres(t *testing.T) {
+	_, st := relaneAPIServer(t)
+	ctx := context.Background()
+	const key, holder = "devin:abababababababab", "abababababababababababababababab"
+	if _, err := st.LeaseQuota(ctx, key, "writer", holder, 120); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(Server{Service: Service{Store: st}, Tokens: Tokens{"writer": "token-w", "reader": "token-r"}, QuotaAccounts: QuotaAccounts{"writer": {key: true}}}.Handler())
+	t.Cleanup(srv.Close)
+	call := func(method, path, token string, body any) (int, []byte) {
+		t.Helper()
+		requestBody := strings.NewReader("")
+		if body != nil {
+			encoded, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requestBody = strings.NewReader(string(encoded))
+		}
+		req, err := http.NewRequest(method, srv.URL+path, requestBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		responseBody, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, responseBody
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	expected := []store.QuotaFreeContribution{
+		{Host: "host-a", State: "available", ObservedAt: now.Add(-time.Minute)},
+		{Host: "host-user-0123456789abcdef0123456789abcdef", State: "exhausted", ResetsAt: ptrTime(now.Add(time.Hour)), ObservedAt: now.Add(-30 * time.Second)},
+	}
+	observation := store.QuotaObservation{Kind: "auto", MeasuredAt: now, Buckets: []store.QuotaBucket{}, FreeBucket: &store.QuotaFreeBucket{State: "unknown", Contributions: expected}}
+	status, body := call(http.MethodPut, "/v1/quota/accounts/"+key+"/observation", "token-w", map[string]any{"holder": holder, "observation": observation})
+	var created store.QuotaObservation
+	if status != http.StatusCreated || json.Unmarshal(body, &created) != nil || created.FreeBucket == nil || created.FreeBucket.State != "unknown" || created.FreeBucket.ResetsAt != nil || !reflect.DeepEqual(created.FreeBucket.Contributions, expected) {
+		t.Fatalf("put status=%d body=%s decoded=%+v", status, body, created)
+	}
+	status, body = call(http.MethodGet, "/v1/quota/accounts/"+key+"/latest", "token-r", nil)
+	var latest store.QuotaLatest
+	if status != http.StatusOK || json.Unmarshal(body, &latest) != nil || latest.Observation == nil || latest.Observation.FreeBucket == nil || latest.Observation.FreeBucket.State != "unknown" || latest.Observation.FreeBucket.ResetsAt != nil || !reflect.DeepEqual(latest.Observation.FreeBucket.Contributions, expected) {
+		t.Fatalf("latest status=%d body=%s decoded=%+v", status, body, latest)
+	}
+	since := now.Add(-time.Minute).Format(time.RFC3339)
+	status, body = call(http.MethodGet, "/v1/quota/accounts/"+key+"/observations?since="+since, "token-r", nil)
+	var history []store.QuotaObservation
+	if status != http.StatusOK || json.Unmarshal(body, &history) != nil || len(history) != 1 || history[0].FreeBucket == nil || !reflect.DeepEqual(history[0].FreeBucket.Contributions, expected) {
+		t.Fatalf("history status=%d body=%s decoded=%+v", status, body, history)
+	}
+	emptyBody := json.RawMessage(`{"holder":"` + holder + `","observation":{"kind":"auto","measured_at":"` + now.Format(time.RFC3339) + `","buckets":[],"free_bucket":{"state":"unknown","contributions":[]}}}`)
+	status, body = call(http.MethodPut, "/v1/quota/accounts/"+key+"/observation", "token-w", emptyBody)
+	var emptyCreated store.QuotaObservation
+	if status != http.StatusCreated || !strings.Contains(string(body), `"contributions":[]`) || json.Unmarshal(body, &emptyCreated) != nil || emptyCreated.FreeBucket == nil || emptyCreated.FreeBucket.Contributions == nil || len(emptyCreated.FreeBucket.Contributions) != 0 {
+		t.Fatalf("explicit empty put status=%d body=%s decoded=%+v", status, body, emptyCreated)
+	}
+	status, body = call(http.MethodGet, "/v1/quota/accounts/"+key+"/latest", "token-r", nil)
+	if status != http.StatusOK || !strings.Contains(string(body), `"contributions":[]`) || json.Unmarshal(body, &latest) != nil || latest.Observation == nil || latest.Observation.FreeBucket == nil || latest.Observation.FreeBucket.Contributions == nil || len(latest.Observation.FreeBucket.Contributions) != 0 {
+		t.Fatalf("latest explicit empty status=%d body=%s decoded=%+v", status, body, latest)
+	}
+	status, body = call(http.MethodGet, "/v1/quota/accounts/"+key+"/observations?since="+since, "token-r", nil)
+	if status != http.StatusOK || !strings.Contains(string(body), `"contributions":[]`) || json.Unmarshal(body, &history) != nil || len(history) != 2 || history[1].FreeBucket == nil || history[1].FreeBucket.Contributions == nil || len(history[1].FreeBucket.Contributions) != 0 {
+		t.Fatalf("history explicit empty status=%d body=%s decoded=%+v", status, body, history)
+	}
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }
 
 func TestQuotaBalanceRejections(t *testing.T) {
 	const key = "codex:0123456789abcdef"

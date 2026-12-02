@@ -49,8 +49,17 @@ type QuotaBucket struct {
 // unknown (resets_at omitted). The server stores it as given; readers apply
 // expiry and freshness.
 type QuotaFreeBucket struct {
-	State    string     `json:"state"`
-	ResetsAt *time.Time `json:"resets_at,omitempty"`
+	State         string                  `json:"state"`
+	ResetsAt      *time.Time              `json:"resets_at,omitempty"`
+	Contributions []QuotaFreeContribution `json:"contributions,omitzero"`
+}
+
+// QuotaFreeContribution is one host's observation of the free-profile state.
+type QuotaFreeContribution struct {
+	Host       string     `json:"host"`
+	State      string     `json:"state"`
+	ResetsAt   *time.Time `json:"resets_at,omitempty"`
+	ObservedAt time.Time  `json:"observed_at"`
 }
 type QuotaObservation struct {
 	ID         int64     `json:"id"`
@@ -102,17 +111,34 @@ func ValidQuotaObservationFor(key string, x QuotaObservation, now time.Time) boo
 	}
 	return x.FreeBucket == nil || x.Kind == "auto" && strings.HasPrefix(key, "devin:")
 }
-func validQuotaFreeBucket(f QuotaFreeBucket) bool {
-	switch f.State {
+func validQuotaFreeBucketState(state string, resetsAt *time.Time) bool {
+	switch state {
 	case "available", "unknown":
-		return f.ResetsAt == nil
+		return resetsAt == nil
 	case "exhausted":
-		return f.ResetsAt != nil && !f.ResetsAt.IsZero()
+		return resetsAt != nil && !resetsAt.IsZero()
 	}
 	return false
 }
+func validQuotaFreeBucket(f QuotaFreeBucket, now time.Time) bool {
+	if !validQuotaFreeBucketState(f.State, f.ResetsAt) || len(f.Contributions) > 32 {
+		return false
+	}
+	hosts := make(map[string]struct{}, len(f.Contributions))
+	for _, contribution := range f.Contributions {
+		if !ValidQuotaHost(contribution.Host) || !validQuotaFreeBucketState(contribution.State, contribution.ResetsAt) ||
+			contribution.ObservedAt.IsZero() || contribution.ObservedAt.After(now.Add(time.Minute)) {
+			return false
+		}
+		if _, exists := hosts[contribution.Host]; exists {
+			return false
+		}
+		hosts[contribution.Host] = struct{}{}
+	}
+	return true
+}
 func validQuotaObservation(x QuotaObservation, now time.Time) bool {
-	if x.FreeBucket != nil && !validQuotaFreeBucket(*x.FreeBucket) {
+	if x.FreeBucket != nil && !validQuotaFreeBucket(*x.FreeBucket, now) {
 		return false
 	}
 	if x.Balance != nil && (math.IsNaN(*x.Balance) || math.IsInf(*x.Balance, 0) || *x.Balance < 0) {

@@ -48,6 +48,8 @@ var pairs = []struct {
 	{client.Job{}, store.Job{}},
 	{client.JobOwner{}, store.JobOwner{}},
 	{client.JobUpdate{}, store.JobUpdate{}},
+	{client.QuotaFreeBucket{}, store.QuotaFreeBucket{}},
+	{client.QuotaFreeContribution{}, store.QuotaFreeContribution{}},
 }
 
 // jsonFields lists a struct's encoded fields by JSON name, flattening
