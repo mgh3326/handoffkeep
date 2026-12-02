@@ -633,7 +633,7 @@ func TestQuotaFreeBucketValidation(t *testing.T) {
 	const devin = "devin:0123456789abcdef"
 	validContributions := []QuotaFreeContribution{
 		{Host: "host-a", State: "available", ObservedAt: now},
-		{Host: "host-b", State: "exhausted", ResetsAt: &reset, ObservedAt: now},
+		{Host: "host-user-0123456789abcdef0123456789abcdef", State: "exhausted", ResetsAt: &reset, ObservedAt: now},
 	}
 	free := func(f *QuotaFreeBucket) QuotaObservation {
 		return QuotaObservation{Kind: "auto", MeasuredAt: now, Buckets: []QuotaBucket{}, FreeBucket: f}
@@ -690,6 +690,32 @@ func makeContributions(n int, observedAt time.Time) []QuotaFreeContribution {
 	return contributions
 }
 
+func TestQuotaFreeContributionsJSONOmitZero(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		contributions []QuotaFreeContribution
+		wantPresent   bool
+	}{
+		{name: "omitted", wantPresent: false},
+		{name: "explicit empty", contributions: []QuotaFreeContribution{}, wantPresent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(QuotaFreeBucket{State: "available", Contributions: tc.contributions})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded map[string]json.RawMessage
+			if err = json.Unmarshal(data, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			contributions, present := decoded["contributions"]
+			if present != tc.wantPresent || present && string(contributions) != "[]" {
+				t.Fatalf("JSON %s has contributions=%s present=%v", data, contributions, present)
+			}
+		})
+	}
+}
+
 func TestQuotaFreeBucketWithoutContributionsPersistsAndDedupes(t *testing.T) {
 	s := schemaStore(t, "quota_free_contributions")
 	ctx := context.Background()
@@ -711,6 +737,16 @@ func TestQuotaFreeBucketWithoutContributionsPersistsAndDedupes(t *testing.T) {
 	got, deduped, err := s.PutQuota(ctx, key, "writer", holderA, observation)
 	if err != nil || !deduped || got.ID != created.ID {
 		t.Fatalf("identical put id=%d want=%d deduped=%v err=%v", got.ID, created.ID, deduped, err)
+	}
+	observation.MeasuredAt = measuredAt.Add(2 * time.Minute)
+	observation.FreeBucket.Contributions = []QuotaFreeContribution{}
+	got, deduped, err = s.PutQuota(ctx, key, "writer", holderA, observation)
+	if err != nil || deduped || got.ID == created.ID || got.FreeBucket == nil || got.FreeBucket.Contributions == nil {
+		t.Fatalf("explicit empty contribution put id=%d deduped=%v err=%v", got.ID, deduped, err)
+	}
+	var contributionCount int
+	if err = s.db().QueryRow(ctx, `SELECT value->'free_bucket' ? 'contributions', jsonb_array_length(value->'free_bucket'->'contributions') FROM quota_observations WHERE id=$1`, got.ID).Scan(&hasContributions, &contributionCount); err != nil || !hasContributions || contributionCount != 0 {
+		t.Fatalf("stored explicit empty contributions present=%v count=%d err=%v", hasContributions, contributionCount, err)
 	}
 }
 

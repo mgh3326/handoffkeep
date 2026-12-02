@@ -147,7 +147,7 @@ func TestQuotaFreeContributionsAPIPostgres(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	expected := []store.QuotaFreeContribution{
 		{Host: "host-a", State: "available", ObservedAt: now.Add(-time.Minute)},
-		{Host: "host-b", State: "exhausted", ResetsAt: ptrTime(now.Add(time.Hour)), ObservedAt: now.Add(-30 * time.Second)},
+		{Host: "host-user-0123456789abcdef0123456789abcdef", State: "exhausted", ResetsAt: ptrTime(now.Add(time.Hour)), ObservedAt: now.Add(-30 * time.Second)},
 	}
 	observation := store.QuotaObservation{Kind: "auto", MeasuredAt: now, Buckets: []store.QuotaBucket{}, FreeBucket: &store.QuotaFreeBucket{State: "unknown", Contributions: expected}}
 	status, body := call(http.MethodPut, "/v1/quota/accounts/"+key+"/observation", "token-w", map[string]any{"holder": holder, "observation": observation})
@@ -165,6 +165,20 @@ func TestQuotaFreeContributionsAPIPostgres(t *testing.T) {
 	var history []store.QuotaObservation
 	if status != http.StatusOK || json.Unmarshal(body, &history) != nil || len(history) != 1 || history[0].FreeBucket == nil || !reflect.DeepEqual(history[0].FreeBucket.Contributions, expected) {
 		t.Fatalf("history status=%d body=%s decoded=%+v", status, body, history)
+	}
+	emptyBody := json.RawMessage(`{"holder":"` + holder + `","observation":{"kind":"auto","measured_at":"` + now.Format(time.RFC3339) + `","buckets":[],"free_bucket":{"state":"unknown","contributions":[]}}}`)
+	status, body = call(http.MethodPut, "/v1/quota/accounts/"+key+"/observation", "token-w", emptyBody)
+	var emptyCreated store.QuotaObservation
+	if status != http.StatusCreated || !strings.Contains(string(body), `"contributions":[]`) || json.Unmarshal(body, &emptyCreated) != nil || emptyCreated.FreeBucket == nil || emptyCreated.FreeBucket.Contributions == nil || len(emptyCreated.FreeBucket.Contributions) != 0 {
+		t.Fatalf("explicit empty put status=%d body=%s decoded=%+v", status, body, emptyCreated)
+	}
+	status, body = call(http.MethodGet, "/v1/quota/accounts/"+key+"/latest", "token-r", nil)
+	if status != http.StatusOK || !strings.Contains(string(body), `"contributions":[]`) || json.Unmarshal(body, &latest) != nil || latest.Observation == nil || latest.Observation.FreeBucket == nil || latest.Observation.FreeBucket.Contributions == nil || len(latest.Observation.FreeBucket.Contributions) != 0 {
+		t.Fatalf("latest explicit empty status=%d body=%s decoded=%+v", status, body, latest)
+	}
+	status, body = call(http.MethodGet, "/v1/quota/accounts/"+key+"/observations?since="+since, "token-r", nil)
+	if status != http.StatusOK || !strings.Contains(string(body), `"contributions":[]`) || json.Unmarshal(body, &history) != nil || len(history) != 2 || history[1].FreeBucket == nil || history[1].FreeBucket.Contributions == nil || len(history[1].FreeBucket.Contributions) != 0 {
+		t.Fatalf("history explicit empty status=%d body=%s decoded=%+v", status, body, history)
 	}
 }
 

@@ -51,7 +51,7 @@ type QuotaBucket struct {
 type QuotaFreeBucket struct {
 	State         string                  `json:"state"`
 	ResetsAt      *time.Time              `json:"resets_at,omitempty"`
-	Contributions []QuotaFreeContribution `json:"contributions,omitempty"`
+	Contributions []QuotaFreeContribution `json:"contributions,omitzero"`
 }
 
 // QuotaFreeContribution is one host's observation of the free-profile state.
@@ -126,7 +126,7 @@ func validQuotaFreeBucket(f QuotaFreeBucket, now time.Time) bool {
 	}
 	hosts := make(map[string]struct{}, len(f.Contributions))
 	for _, contribution := range f.Contributions {
-		if !ValidHostID(contribution.Host) || !validQuotaFreeBucketState(contribution.State, contribution.ResetsAt) ||
+		if !ValidQuotaHost(contribution.Host) || !validQuotaFreeBucketState(contribution.State, contribution.ResetsAt) ||
 			contribution.ObservedAt.IsZero() || contribution.ObservedAt.After(now.Add(time.Minute)) {
 			return false
 		}
