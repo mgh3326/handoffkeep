@@ -631,6 +631,10 @@ func TestQuotaFreeBucketValidation(t *testing.T) {
 	reset := now.Add(time.Hour)
 	zero := time.Time{}
 	const devin = "devin:0123456789abcdef"
+	validContributions := []QuotaFreeContribution{
+		{Host: "host-a", State: "available", ObservedAt: now},
+		{Host: "host-b", State: "exhausted", ResetsAt: &reset, ObservedAt: now},
+	}
 	free := func(f *QuotaFreeBucket) QuotaObservation {
 		return QuotaObservation{Kind: "auto", MeasuredAt: now, Buckets: []QuotaBucket{}, FreeBucket: f}
 	}
@@ -651,8 +655,16 @@ func TestQuotaFreeBucketValidation(t *testing.T) {
 		{"exhausted zero reset", devin, free(&QuotaFreeBucket{State: "exhausted", ResetsAt: &zero}), false},
 		{"available with reset", devin, free(&QuotaFreeBucket{State: "available", ResetsAt: &reset}), false},
 		{"unknown with reset", devin, free(&QuotaFreeBucket{State: "unknown", ResetsAt: &reset}), false},
-		{"non-devin account", "codex:0123456789abcdef", free(&QuotaFreeBucket{State: "available"}), false},
-		{"manual", devin, QuotaObservation{Kind: "manual", Window: "7d", MeasuredAt: now, ExpiresAt: &reset, FreeBucket: &QuotaFreeBucket{State: "available"}}, false},
+		{"two contributions", devin, free(&QuotaFreeBucket{State: "available", Contributions: validContributions}), true},
+		{"33 contributions", devin, free(&QuotaFreeBucket{State: "available", Contributions: makeContributions(33, now)}), false},
+		{"bad contribution host", devin, free(&QuotaFreeBucket{State: "available", Contributions: []QuotaFreeContribution{{Host: "bad host", State: "available", ObservedAt: now}}}), false},
+		{"duplicate contribution host", devin, free(&QuotaFreeBucket{State: "available", Contributions: []QuotaFreeContribution{{Host: "host-a", State: "available", ObservedAt: now}, {Host: "host-a", State: "unknown", ObservedAt: now}}}), false},
+		{"contribution exhausted without reset", devin, free(&QuotaFreeBucket{State: "available", Contributions: []QuotaFreeContribution{{Host: "host-a", State: "exhausted", ObservedAt: now}}}), false},
+		{"contribution available with reset", devin, free(&QuotaFreeBucket{State: "available", Contributions: []QuotaFreeContribution{{Host: "host-a", State: "available", ResetsAt: &reset, ObservedAt: now}}}), false},
+		{"contribution zero observed_at", devin, free(&QuotaFreeBucket{State: "available", Contributions: []QuotaFreeContribution{{Host: "host-a", State: "available"}}}), false},
+		{"contribution observed_at too far ahead", devin, free(&QuotaFreeBucket{State: "available", Contributions: []QuotaFreeContribution{{Host: "host-a", State: "available", ObservedAt: now.Add(2 * time.Minute)}}}), false},
+		{"contributions on non-devin account", "codex:0123456789abcdef", free(&QuotaFreeBucket{State: "available", Contributions: validContributions}), false},
+		{"contributions on manual observation", devin, QuotaObservation{Kind: "manual", Window: "7d", MeasuredAt: now, ExpiresAt: &reset, FreeBucket: &QuotaFreeBucket{State: "available", Contributions: validContributions}}, false},
 		{"empty buckets without free_bucket", devin, QuotaObservation{Kind: "auto", MeasuredAt: now, Buckets: []QuotaBucket{}}, false},
 		{"devin percentage only", devin, QuotaObservation{Kind: "auto", MeasuredAt: now, Buckets: []QuotaBucket{{Window: "5h", UsedPct: 10, Scope: "account"}}}, true},
 		{"invalid key", "devin:short", free(&QuotaFreeBucket{State: "available"}), false},
@@ -667,6 +679,38 @@ func TestQuotaFreeBucketValidation(t *testing.T) {
 	}
 	if ValidQuotaObservation(QuotaObservation{Kind: "auto", MeasuredAt: now, Buckets: []QuotaBucket{}}, now) {
 		t.Error("empty auto buckets accepted without free_bucket")
+	}
+}
+
+func makeContributions(n int, observedAt time.Time) []QuotaFreeContribution {
+	contributions := make([]QuotaFreeContribution, n)
+	for i := range contributions {
+		contributions[i] = QuotaFreeContribution{Host: fmt.Sprintf("host-%d", i), State: "unknown", ObservedAt: observedAt}
+	}
+	return contributions
+}
+
+func TestQuotaFreeBucketWithoutContributionsPersistsAndDedupes(t *testing.T) {
+	s := schemaStore(t, "quota_free_contributions")
+	ctx := context.Background()
+	const key = "devin:0123456789abcdef"
+	if _, err := s.LeaseQuota(ctx, key, "writer", holderA, 120); err != nil {
+		t.Fatal(err)
+	}
+	measuredAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	observation := QuotaObservation{Kind: "auto", MeasuredAt: measuredAt, Buckets: []QuotaBucket{}, FreeBucket: &QuotaFreeBucket{State: "available"}}
+	created, deduped, err := s.PutQuota(ctx, key, "writer", holderA, observation)
+	if err != nil || deduped {
+		t.Fatalf("initial put deduped=%v err=%v", deduped, err)
+	}
+	var hasContributions bool
+	if err = s.db().QueryRow(ctx, `SELECT value->'free_bucket' ? 'contributions' FROM quota_observations WHERE id=$1`, created.ID).Scan(&hasContributions); err != nil || hasContributions {
+		t.Fatalf("stored free_bucket has contributions key=%v err=%v", hasContributions, err)
+	}
+	observation.MeasuredAt = measuredAt.Add(time.Minute)
+	got, deduped, err := s.PutQuota(ctx, key, "writer", holderA, observation)
+	if err != nil || !deduped || got.ID != created.ID {
+		t.Fatalf("identical put id=%d want=%d deduped=%v err=%v", got.ID, created.ID, deduped, err)
 	}
 }
 

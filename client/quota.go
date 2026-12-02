@@ -32,8 +32,17 @@ type QuotaBucket struct {
 
 // QuotaFreeBucket describes the free-profile state carried by Devin readings.
 type QuotaFreeBucket struct {
-	State    string     `json:"state"`
-	ResetsAt *time.Time `json:"resets_at,omitempty"`
+	State         string                  `json:"state"`
+	ResetsAt      *time.Time              `json:"resets_at,omitempty"`
+	Contributions []QuotaFreeContribution `json:"contributions,omitempty"`
+}
+
+// QuotaFreeContribution is one host's observation of the free-profile state.
+type QuotaFreeContribution struct {
+	Host       string     `json:"host"`
+	State      string     `json:"state"`
+	ResetsAt   *time.Time `json:"resets_at,omitempty"`
+	ObservedAt time.Time  `json:"observed_at"`
 }
 
 // ListQuotaObservations returns one account's observations, oldest first.
