@@ -65,6 +65,7 @@ var exportedAPI = []string{
 	"ListTasksInput",
 	"ProjectOwner",
 	"QuotaBucket",
+	"QuotaFreeContribution",
 	"QuotaFreeBucket",
 	"QuotaObservation",
 	"SimilarTask",
