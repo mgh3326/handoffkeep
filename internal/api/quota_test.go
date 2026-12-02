@@ -152,12 +152,12 @@ func TestQuotaFreeContributionsAPIPostgres(t *testing.T) {
 	observation := store.QuotaObservation{Kind: "auto", MeasuredAt: now, Buckets: []store.QuotaBucket{}, FreeBucket: &store.QuotaFreeBucket{State: "unknown", Contributions: expected}}
 	status, body := call(http.MethodPut, "/v1/quota/accounts/"+key+"/observation", "token-w", map[string]any{"holder": holder, "observation": observation})
 	var created store.QuotaObservation
-	if status != http.StatusCreated || json.Unmarshal(body, &created) != nil || created.FreeBucket == nil || !reflect.DeepEqual(created.FreeBucket.Contributions, expected) {
+	if status != http.StatusCreated || json.Unmarshal(body, &created) != nil || created.FreeBucket == nil || created.FreeBucket.State != "unknown" || created.FreeBucket.ResetsAt != nil || !reflect.DeepEqual(created.FreeBucket.Contributions, expected) {
 		t.Fatalf("put status=%d body=%s decoded=%+v", status, body, created)
 	}
 	status, body = call(http.MethodGet, "/v1/quota/accounts/"+key+"/latest", "token-r", nil)
 	var latest store.QuotaLatest
-	if status != http.StatusOK || json.Unmarshal(body, &latest) != nil || latest.Observation == nil || latest.Observation.FreeBucket == nil || !reflect.DeepEqual(latest.Observation.FreeBucket.Contributions, expected) {
+	if status != http.StatusOK || json.Unmarshal(body, &latest) != nil || latest.Observation == nil || latest.Observation.FreeBucket == nil || latest.Observation.FreeBucket.State != "unknown" || latest.Observation.FreeBucket.ResetsAt != nil || !reflect.DeepEqual(latest.Observation.FreeBucket.Contributions, expected) {
 		t.Fatalf("latest status=%d body=%s decoded=%+v", status, body, latest)
 	}
 	since := now.Add(-time.Minute).Format(time.RFC3339)
