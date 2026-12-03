@@ -13,7 +13,7 @@ import (
 )
 
 func TestProbeNewConnectionSucceedsOnTestDB(t *testing.T) {
-	s := schemaStore(t, "readyz-probe")
+	s := schemaStore(t, "readyz_probe")
 	if err := s.ProbeNewConnection(t.Context()); err != nil {
 		t.Fatalf("ProbeNewConnection on a working store: %v", err)
 	}
