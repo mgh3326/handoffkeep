@@ -197,9 +197,17 @@ func queryBudgetLine(routes, next http.Handler) http.Handler {
 	})
 }
 
+// untracedPaths are the probe routes that get no Sentry transaction and no
+// 5xx event. The heartbeat polls /readyz on a fixed schedule, so during a
+// database outage it would otherwise raise one event per poll.
+var untracedPaths = map[string]bool{
+	"/healthz": true,
+	"/readyz":  true,
+}
+
 func (m *Monitor) trace(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
+		if untracedPaths[r.URL.Path] {
 			next.ServeHTTP(w, r)
 			return
 		}
