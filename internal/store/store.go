@@ -689,8 +689,10 @@ type RelayEvent struct {
 type Store struct {
 	pool      *pgxpool.Pool
 	mysqlPool *sql.DB
-	dialect   storeDialect
-	queries   querier
+	// mysqlDSN is the DSN mysqlPool dials with; ProbeNewConnection reuses it.
+	mysqlDSN string
+	dialect  storeDialect
+	queries  querier
 	// tablesSeen caches the MySQL tables found in the schema (mysqlTableExists).
 	tablesSeen sync.Map
 	// registry replaces migrationRegistry when set; tests use it.
