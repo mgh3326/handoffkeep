@@ -412,6 +412,39 @@ func TestServerErrorsGroupByRouteAndStatus(t *testing.T) {
 	assertNoContent(t, transport.events, "private-key", "private detail")
 }
 
+// A 503 on /readyz is answered without a transaction or an error event, while
+// the same 503 on another route is still captured.
+func TestReadyzIsNotTracedOrCaptured(t *testing.T) {
+	monitor, transport := testMonitor(t)
+	unavailable := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"store_unavailable"}`))
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /readyz", unavailable)
+	mux.HandleFunc("GET /v1/plain", unavailable)
+	handler := monitor.Handler(mux)
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/plain", nil))
+
+	var readyz, guard int
+	for _, event := range transport.events {
+		switch {
+		case event.Transaction == "GET /readyz":
+			readyz++
+		case event.Transaction == "GET /v1/plain" && event.Type != "transaction":
+			guard++
+		}
+	}
+	if readyz != 0 {
+		t.Fatalf("readyz produced %d Sentry events, want none", readyz)
+	}
+	if guard != 1 {
+		t.Fatalf("503 on /v1/plain produced %d error events, want 1", guard)
+	}
+}
+
 // A request whose client went away (context.Canceled) still gets its
 // transaction, but the 5xx its cancelled work produced is not an error event.
 func TestClientGoneIsNotAnError(t *testing.T) {
