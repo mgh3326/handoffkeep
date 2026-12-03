@@ -298,8 +298,6 @@ var mysqlClientErrors = map[uint16]bool{
 	1169: true, // ER_DUP_UNIQUE (a unique constraint refused the write)
 	1216: true, // ER_NO_REFERENCED_ROW (a child row with no parent)
 	1217: true, // ER_ROW_IS_REFERENCED (a parent row that children still reference)
-	1364: true, // ER_NO_DEFAULT_FOR_FIELD (a NOT NULL field with no value)
-	1365: true, // ER_DIVISION_BY_ZERO
 	1367: true, // ER_ILLEGAL_VALUE_FOR_TYPE
 	1586: true, // ER_DUP_ENTRY_WITH_KEY_NAME
 	1062: true, // ER_DUP_ENTRY (unique sentinel)

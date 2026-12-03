@@ -93,8 +93,6 @@ func TestStoreFailureDecisionTable(t *testing.T) {
 				&mysql.MySQLError{Number: 1169},
 				&mysql.MySQLError{Number: 1216},
 				&mysql.MySQLError{Number: 1217},
-				&mysql.MySQLError{Number: 1364},
-				&mysql.MySQLError{Number: 1365},
 				&mysql.MySQLError{Number: 1367},
 				&mysql.MySQLError{Number: 1406},
 				&mysql.MySQLError{Number: 1451},
@@ -222,5 +220,17 @@ func checkStoreAnswer(t *testing.T, w *httptest.ResponseRecorder, logs, want str
 		if !strings.Contains(logs, part) {
 			t.Fatalf("log line %q lacks %q", logs, part)
 		}
+	}
+}
+
+// TestNoDefaultForFieldIsAServerFault guards hk 8190's review finding: MySQL 1364
+// (a NOT NULL column with no default that the statement left out) is a code or
+// schema mismatch on the server, not a fault in the request's values. It answers
+// 500 internal_error for reads and writes alike, and the 500 is logged, so an
+// operator sees a broken deploy instead of a caller's 400.
+func TestNoDefaultForFieldIsAServerFault(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		w, logs := answerProbe(t, method, fmt.Errorf("store: write task: %w", &mysql.MySQLError{Number: 1364}))
+		checkStoreAnswer(t, w, logs, "internal_error", http.StatusInternalServerError)
 	}
 }
