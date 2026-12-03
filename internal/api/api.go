@@ -34,6 +34,8 @@ type Service struct {
 	Attachments *attachments.Manager
 	// Dots backs the /v1/dots/results routes; nil uses Store.
 	Dots DotsResultStore
+	// Probe answers GET /readyz instead of Store when set (tests use it).
+	Probe ConnectionProber
 	// YouTrack answers /v1/search from YouTrack when SearchBackend is
 	// "youtrack". Nil returns ErrSearchUnavailable when SearchBackend is "youtrack".
 	YouTrack *youtrack.Service
@@ -621,6 +623,8 @@ type Server struct {
 func (s Server) Handler() http.Handler {
 	m := http.NewServeMux()
 	m.HandleFunc("GET /healthz", healthz)
+	ready := newReadyzCheck(s.Service)
+	m.HandleFunc("GET /readyz", ready.serve)
 	m.HandleFunc("GET /v1/search", s.search)
 	m.HandleFunc("PUT /v1/translations", s.translationsPut)
 	m.HandleFunc("GET /v1/translations/missing", s.translationsMissing)
