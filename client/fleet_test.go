@@ -662,3 +662,29 @@ func TestFleetStoreUnavailableCode(t *testing.T) {
 		t.Fatalf("ErrorCode=%q err=%v", client.ErrorCode(err), err)
 	}
 }
+
+// The two codes of a database failure during or before a write are the
+// constants a fleet tool branches on: a write whose outcome is unknown
+// (read it back before retrying) and a rolled-back transaction (nothing was
+// stored; retry after Retry-After).
+func TestFleetStoreOutcomeCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code string
+		want string
+	}{
+		{"outcome unknown", client.CodeStoreOutcomeUnknown, "store_outcome_unknown"},
+		{"retryable", client.CodeStoreRetryable, "store_retryable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hk := newFakeHK(t)
+			body := `{"error":"` + tc.want + `","request_id":"req-10"}`
+			hk.on("POST", "/v1/tasks/42/reopen", http.StatusServiceUnavailable, body, map[string]string{"Retry-After": "1"})
+			c := client.Client{URL: hk.URL, Token: fixtureToken}
+			_, err := c.ReopenTask(context.Background(), 42, "test reason")
+			if client.ErrorCode(err) != tc.code || tc.code != tc.want {
+				t.Fatalf("ErrorCode=%q err=%v", client.ErrorCode(err), err)
+			}
+		})
+	}
+}

@@ -36,3 +36,30 @@ func TestReportErrorStoreUnavailableLine(t *testing.T) {
 		t.Fatalf("stderr = %q, want %q", out.String(), want)
 	}
 }
+
+// The two store codes of hk 8190 each print their own line with the request_id:
+// a write whose outcome is unknown tells the operator to check before retrying,
+// and a rolled-back transaction says nothing was stored.
+func TestReportErrorStoreOutcomeLines(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want string
+	}{
+		{"store_outcome_unknown", "handoffkeep: hk database connection lost during the write; check whether it was stored before retrying (request_id=req-8)\n"},
+		{"store_retryable", "handoffkeep: hk database busy, nothing stored; retry (request_id=req-8)\n"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": tc.code, "request_id": "req-8"})
+		}))
+		c := remote.Client{URL: server.URL, Token: "t"}
+		_, err := c.ApplyTaskEvent(context.Background(), store.TaskSourceEvent{Source: "mergewake.review"})
+		server.Close()
+		var out bytes.Buffer
+		reportError(&out, err)
+		if out.String() != tc.want {
+			t.Fatalf("%s: stderr = %q, want %q", tc.code, out.String(), tc.want)
+		}
+	}
+}

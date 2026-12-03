@@ -51,7 +51,11 @@ id as `request_id`, and so does its `api.internal_error` log line (with the
 route template and authenticated client). A `503 store_unavailable` (the
 database cannot be reached or used, e.g. a certificate the CA pin refuses)
 carries the id the same way; the CLI prints it as
-`handoffkeep: hk database unavailable (request_id=<id>)`.
+`handoffkeep: hk database unavailable (request_id=<id>)`. A write whose
+connection was lost mid-statement answers `503 store_outcome_unknown`: it may
+already be stored, so read it back before retrying. A transaction the database
+rolled back (a deadlock or serialization failure) answers `503 store_retryable`
+with `Retry-After: 1`: nothing was stored, so retry it.
 
 Each sampled HTTP request sends one transaction named by its route template,
 including API, MCP, webhook, and console requests. It includes HTTP method,
