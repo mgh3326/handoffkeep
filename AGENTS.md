@@ -115,9 +115,12 @@ on dispatch, never on a pull request.
 - Path ids are parsed with `pathID(r, "id")`; the handler checks the range.
   Cursor query parameters (`after_id`, `after`) go through `queryCursor`,
   limits through `queryLimit`.
-- Unmapped database/network failures become `500 internal_error` and are
-  logged; plain validation errors become `400 invalid_context`. Do not add a
-  catch-all that hides a 500 as a 400.
+- A store that cannot be reached or used (a TLS refusal, including the CA pin's
+  `mysqlurl.PinError`; a dropped or refused connection; a dial failure; the MySQL
+  numbers in `mysqlUnavailableErrors`) becomes `503 store_unavailable`, logged
+  by `writeInternalStatus`. Other unmapped database/network failures become
+  `500 internal_error` and are logged; plain validation errors become
+  `400 invalid_context`. Do not add a catch-all that hides a 500 as a 400.
 - Use `http.StatusX` constants, not numeric literals.
 
 **Console errors** (`internal/ui`). `/ui/api/*` JSON routes answer with

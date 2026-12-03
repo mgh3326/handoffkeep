@@ -63,6 +63,14 @@ func ErrorCode(err error) string { return hktransport.ErrorCode(err) }
 // as secret_like_content.
 func SecretPattern(err error) (string, bool) { return hktransport.SecretPattern(err) }
 
+// CodeStoreUnavailable is the code of the 503 the server answers when its store
+// cannot be reached or used (hktransport.CodeStoreUnavailable).
+const CodeStoreUnavailable = hktransport.CodeStoreUnavailable
+
+// ErrorRequestID returns the request_id the server attached to its error, the
+// id its log line carries, or "" when there is none.
+func ErrorRequestID(err error) string { return hktransport.ErrorRequestID(err) }
+
 // ErrorField reports the field the server named when it refused a request.
 func ErrorField(err error) string { return hktransport.ErrorField(err) }
 
