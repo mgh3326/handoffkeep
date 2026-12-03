@@ -593,6 +593,16 @@ type HTTPError struct {
 // pin). It is the same for every route. Branch on it with ErrorCode.
 const CodeStoreUnavailable = "store_unavailable"
 
+// CodeStoreOutcomeUnknown is the code a 503 answers to a write whose
+// connection was lost after its statement may have reached the database. The
+// write may or may not have been stored: read it back before retrying.
+const CodeStoreOutcomeUnknown = "store_outcome_unknown"
+
+// CodeStoreRetryable is the code a 503 answers when the database rolled the
+// transaction back (a serialization failure or a deadlock). Nothing was
+// stored; the answer carries Retry-After: 1. Retry it.
+const CodeStoreRetryable = "store_retryable"
+
 // SimilarTask is an open task whose title is similar to a new one, as a 409
 // similar_tasks refusal lists it.
 type SimilarTask struct {

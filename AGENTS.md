@@ -115,10 +115,14 @@ on dispatch, never on a pull request.
 - Path ids are parsed with `pathID(r, "id")`; the handler checks the range.
   Cursor query parameters (`after_id`, `after`) go through `queryCursor`,
   limits through `queryLimit`.
-- A store that cannot be reached or used (a TLS refusal, including the CA pin's
-  `mysqlurl.PinError`; a dropped or refused connection; a dial failure; the MySQL
-  numbers in `mysqlUnavailableErrors`) becomes `503 store_unavailable`, logged
-  by `writeInternalStatus`. Other unmapped database/network failures become
+- A store failure is sorted by `classifyStoreFailure` (hk 8190's decision
+  table) and answered 503 through `writeStoreFailure`, logged by
+  `writeInternalStatus`: a store that cannot be reached or used (a TLS refusal,
+  including the CA pin's `mysqlurl.PinError`; a dial failure; the MySQL numbers
+  in `mysqlUnreachableErrors`) becomes `503 store_unavailable`; a connection
+  lost after the statement may have been sent becomes `503 store_unavailable`
+  on a read and `503 store_outcome_unknown` on a write; a rolled-back lock wait
+  or deadlock becomes `503 store_retryable` with `Retry-After: 1`. Other unmapped database/network failures become
   `500 internal_error` and are logged; plain validation errors become
   `400 invalid_context`. Do not add a catch-all that hides a 500 as a 400.
 - Use `http.StatusX` constants, not numeric literals.

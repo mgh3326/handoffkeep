@@ -61,3 +61,14 @@ func ErrorField(err error) string { return hktransport.ErrorField(err) }
 // CodeStoreUnavailable is the ErrorCode of the 503 the server answers when its
 // store cannot be reached or used. The request was valid; retry it later.
 const CodeStoreUnavailable = hktransport.CodeStoreUnavailable
+
+// CodeStoreOutcomeUnknown is the ErrorCode of the 503 the server answers to a
+// write whose connection was lost after the statement may have reached the
+// database: the write may or may not have been stored; read it back before
+// retrying.
+const CodeStoreOutcomeUnknown = hktransport.CodeStoreOutcomeUnknown
+
+// CodeStoreRetryable is the ErrorCode of the 503 the server answers when the
+// database rolled the transaction back: nothing was stored; retry it after the
+// Retry-After the answer carries.
+const CodeStoreRetryable = hktransport.CodeStoreRetryable

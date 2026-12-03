@@ -236,8 +236,8 @@ func appErr(w http.ResponseWriter, r *http.Request, e error) {
 		jsonOut(w, http.StatusBadRequest, map[string]string{"error": "secret_like_content", "pattern": p})
 		return
 	}
-	if isStoreUnavailable(e) {
-		writeInternalStatus(w, r, http.StatusServiceUnavailable, "store_unavailable", e)
+	if outcome := classifyStoreFailure(e); outcome != storeNone {
+		writeStoreFailure(w, r, outcome, e)
 		return
 	}
 	if isInternal(e) {
@@ -281,9 +281,10 @@ func writeInternalStatus(w http.ResponseWriter, r *http.Request, status int, cod
 // and constraint faults in the request's values (the equivalents of PostgreSQL
 // classes 22 and 23), and the numbers answered through their sentinels with no
 // errorRules row, which fall through to 400 as they always have: 1062, 1451,
-// 1452, 3819, 4025 (mapDriverError's unique, foreign-key and check sentinels)
-// and 1205, 1213 (its serialization and deadlock sentinels). Every other
-// MySQLError not in mysqlUnavailableErrors is a 500 internal_error.
+// 1452, 3819, 4025 (mapDriverError's unique, foreign-key and check sentinels).
+// 1205 and 1213 are not here: a rolled-back lock wait or deadlock is answered
+// 503 store_retryable (see classifyStoreFailure). Every other MySQLError that
+// is neither here nor a store failure is a 500 internal_error.
 var mysqlClientErrors = map[uint16]bool{
 	1048: true, // ER_BAD_NULL_ERROR
 	1264: true, // ER_WARN_DATA_OUT_OF_RANGE
@@ -293,20 +294,24 @@ var mysqlClientErrors = map[uint16]bool{
 	1406: true, // ER_DATA_TOO_LONG
 	1690: true, // ER_DATA_OUT_OF_RANGE
 	3140: true, // ER_INVALID_JSON_TEXT
+	1022: true, // ER_DUP_KEY (a duplicate key on a table)
+	1169: true, // ER_DUP_UNIQUE (a unique constraint refused the write)
+	1216: true, // ER_NO_REFERENCED_ROW (a child row with no parent)
+	1217: true, // ER_ROW_IS_REFERENCED (a parent row that children still reference)
+	1367: true, // ER_ILLEGAL_VALUE_FOR_TYPE
+	1586: true, // ER_DUP_ENTRY_WITH_KEY_NAME
 	1062: true, // ER_DUP_ENTRY (unique sentinel)
 	1451: true, // ER_ROW_IS_REFERENCED_2 (foreign-key sentinel)
 	1452: true, // ER_NO_REFERENCED_ROW_2 (foreign-key sentinel)
 	3819: true, // ER_CHECK_CONSTRAINT_VIOLATED (check sentinel)
 	4025: true, // ER_CONSTRAINT_FAILED (check sentinel)
-	1205: true, // ER_LOCK_WAIT_TIMEOUT (serialization sentinel)
-	1213: true, // ER_LOCK_DEADLOCK (deadlock sentinel)
 }
 
-// mysqlUnavailableErrors are the MySQL errors that mean the server cannot be
-// used at all: too many connections, a refused or unknown login, a shutdown,
-// a database or host the server will not serve, a resource or connection
-// limit, a lost or refused connection, and the client-side connection errors.
-var mysqlUnavailableErrors = map[uint16]bool{
+// mysqlUnreachableErrors are the MySQL errors raised before any statement
+// reaches the server: a refused or unknown login, a shutdown, a database or
+// host the server will not serve, a connection or resource limit, and the
+// client-side connection errors that fail a dial.
+var mysqlUnreachableErrors = map[uint16]bool{
 	1040: true, // ER_CON_COUNT_ERROR
 	1044: true, // ER_DBACCESS_DENIED_ERROR
 	1045: true, // ER_ACCESS_DENIED_ERROR
@@ -316,66 +321,141 @@ var mysqlUnavailableErrors = map[uint16]bool{
 	1130: true, // ER_HOST_NOT_PRIVILEGED
 	1203: true, // ER_TOO_MANY_USER_CONNECTIONS
 	1226: true, // ER_USER_LIMIT_REACHED
-	1927: true, // ER_CONNECTION_KILLED
 	3159: true, // ER_SECURE_TRANSPORT_REQUIRED
-	4031: true, // ER_CLIENT_INTERACTION_TIMEOUT
 	2002: true, // CR_CONNECTION_ERROR
 	2003: true, // CR_CONN_HOST_ERROR
+}
+
+// mysqlSentUnknownErrors are the MySQL errors for a connection lost after the
+// statement may have reached the server: the server killed or went away under
+// the statement, or the client timed out waiting on it.
+var mysqlSentUnknownErrors = map[uint16]bool{
+	1927: true, // ER_CONNECTION_KILLED
+	4031: true, // ER_CLIENT_INTERACTION_TIMEOUT
 	2006: true, // CR_SERVER_GONE_ERROR
 	2013: true, // CR_SERVER_LOST
 }
 
-// isStoreUnavailable reports whether e says the store cannot be reached or
-// used, so the request is fine and the answer is 503 store_unavailable. It
-// covers a TLS refusal (the system CA or the pinned CA, by the typed errors
-// and mysqlurl.PinError), a dropped or refused connection, a dial failure,
-// PostgreSQL connection-class errors, and the MySQL numbers in
-// mysqlUnavailableErrors. It matches types and numbers only, never text.
-func isStoreUnavailable(e error) bool {
-	if errors.Is(e, driver.ErrBadConn) || errors.Is(e, mysql.ErrInvalidConn) || errors.Is(e, sql.ErrConnDone) {
-		return true
+// storeFailure is what a store failure means for the answer, by the decision
+// table of hk 8190. storeNone is any failure that is not a store failure.
+type storeFailure int
+
+const (
+	storeNone storeFailure = iota
+	// storeUnreachable: nothing reached the server. 503 store_unavailable for
+	// every method.
+	storeUnreachable
+	// storeSentUnknown: the connection was lost after the statement may have
+	// been sent. A read answers 503 store_unavailable; a write answers 503
+	// store_outcome_unknown, because it may already have been stored.
+	storeSentUnknown
+	// storeRetryable: the transaction was rolled back (a serialization failure
+	// or a deadlock), so nothing was stored. 503 store_retryable with
+	// Retry-After for every method.
+	storeRetryable
+)
+
+// classifyStoreFailure sorts a store failure by the typed errors it wraps:
+// driver error types, PostgreSQL SQLSTATEs and MySQL error numbers. It never
+// reads the error's text. A failure that names none of them is storeNone.
+func classifyStoreFailure(e error) storeFailure {
+	// go-sql-driver returns driver.ErrBadConn only when it sent nothing.
+	if errors.Is(e, driver.ErrBadConn) {
+		return storeUnreachable
 	}
 	var connect *pgconn.ConnectError
 	if errors.As(e, &connect) {
-		return true
-	}
-	var pg *pgconn.PgError
-	if errors.As(e, &pg) && pgUnavailable(pg.Code) {
-		return true
+		return storeUnreachable
 	}
 	var pin *mysqlurl.PinError
 	if errors.As(e, &pin) {
-		return true
+		return storeUnreachable
 	}
+	// A TLS refusal, by the system CA or the pinned one, is a store that cannot
+	// be used. It is matched before the network errors because a handshake
+	// failure is also a net.Error.
 	var unknownAuthority x509.UnknownAuthorityError
 	var invalidCert x509.CertificateInvalidError
 	var hostname x509.HostnameError
 	var verifyErr *tls.CertificateVerificationError
 	if errors.As(e, &unknownAuthority) || errors.As(e, &invalidCert) || errors.As(e, &hostname) || errors.As(e, &verifyErr) {
-		return true
-	}
-	var my *mysql.MySQLError
-	if errors.As(e, &my) && mysqlUnavailableErrors[my.Number] {
-		return true
+		return storeUnreachable
 	}
 	var dial *net.OpError
-	return errors.As(e, &dial) && dial.Op == "dial"
+	if errors.As(e, &dial) && dial.Op == "dial" {
+		return storeUnreachable
+	}
+	var pg *pgconn.PgError
+	if errors.As(e, &pg) {
+		switch {
+		case pg.Code == "08001" || pg.Code == "08004":
+			return storeUnreachable
+		case strings.HasPrefix(pg.Code, "08") || pg.Code == "57P01" || pg.Code == "57P02" || pg.Code == "57P03":
+			return storeSentUnknown
+		case pg.Code == "40001" || pg.Code == "40P01":
+			return storeRetryable
+		}
+	}
+	var my *mysql.MySQLError
+	if errors.As(e, &my) {
+		switch {
+		case mysqlUnreachableErrors[my.Number]:
+			return storeUnreachable
+		case mysqlSentUnknownErrors[my.Number]:
+			return storeSentUnknown
+		case my.Number == 1205 || my.Number == 1213:
+			return storeRetryable
+		}
+	}
+	if errors.Is(e, mysql.ErrInvalidConn) || errors.Is(e, sql.ErrConnDone) {
+		return storeSentUnknown
+	}
+	// Any other network failure that is not a dial lost the connection after
+	// the statement may have been sent. A context deadline or cancellation also
+	// implements net.Error, but it is not a lost connection: it stays a 500.
+	var netErr net.Error
+	if errors.As(e, &netErr) && !errors.Is(e, context.DeadlineExceeded) && !errors.Is(e, context.Canceled) {
+		return storeSentUnknown
+	}
+	return storeNone
 }
 
-// pgUnavailable reports whether a PostgreSQL SQLSTATE means the server is
-// down or refusing connections: class 08 (connection exception) and the
-// shutdown and cannot-connect codes of class 57.
-func pgUnavailable(code string) bool {
-	return strings.HasPrefix(code, "08") || code == "57P01" || code == "57P02" || code == "57P03"
+// writeStoreFailure answers a classified store failure. Every 503 is logged
+// with its code by writeInternalStatus. A store_retryable answer carries
+// Retry-After: 1; no other 503 does.
+func writeStoreFailure(w http.ResponseWriter, r *http.Request, outcome storeFailure, e error) {
+	switch outcome {
+	case storeRetryable:
+		w.Header().Set("Retry-After", "1")
+		writeInternalStatus(w, r, http.StatusServiceUnavailable, "store_retryable", e)
+	case storeSentUnknown:
+		if isWriteRequest(r) {
+			writeInternalStatus(w, r, http.StatusServiceUnavailable, "store_outcome_unknown", e)
+			return
+		}
+		writeInternalStatus(w, r, http.StatusServiceUnavailable, "store_unavailable", e)
+	default:
+		writeInternalStatus(w, r, http.StatusServiceUnavailable, "store_unavailable", e)
+	}
+}
+
+// isWriteRequest reports whether the request may change stored data: every
+// method except GET, HEAD and OPTIONS.
+func isWriteRequest(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	return true
 }
 
 // isInternal reports whether e is a failure of the server's dependencies
 // rather than of the request. Postgres data exceptions (class 22) and
 // integrity violations (class 23) are caused by the request's values, so
 // they stay client errors; the MySQL equivalents are in mysqlClientErrors.
-// A store-unavailable failure is internal too (see isStoreUnavailable).
+// A store failure is internal too (see classifyStoreFailure).
 func isInternal(e error) bool {
-	if isStoreUnavailable(e) {
+	if classifyStoreFailure(e) != storeNone {
 		return true
 	}
 	var pg *pgconn.PgError
@@ -386,10 +466,6 @@ func isInternal(e error) bool {
 	var my *mysql.MySQLError
 	if errors.As(e, &my) {
 		return !mysqlClientErrors[my.Number]
-	}
-	var netErr net.Error
-	if errors.As(e, &netErr) {
-		return true
 	}
 	return pgconn.Timeout(e) ||
 		errors.Is(e, context.DeadlineExceeded) ||

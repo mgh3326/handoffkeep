@@ -1931,12 +1931,18 @@ func runMCP() error {
 }
 
 // reportError writes the one stderr line for a failed command. A store the
-// server cannot reach gets the short line that names the request_id to look
-// up in the server log; every other error prints as it always has.
+// server cannot reach, a write whose outcome is unknown, and a rolled-back
+// transaction each get a short line that names the request_id to look up in
+// the server log; every other error prints as it always has.
 func reportError(w io.Writer, err error) {
-	if remote.ErrorCode(err) == remote.CodeStoreUnavailable {
+	switch remote.ErrorCode(err) {
+	case remote.CodeStoreUnavailable:
 		fmt.Fprintf(w, "handoffkeep: hk database unavailable (request_id=%s)\n", remote.ErrorRequestID(err))
-		return
+	case remote.CodeStoreOutcomeUnknown:
+		fmt.Fprintf(w, "handoffkeep: hk database connection lost during the write; check whether it was stored before retrying (request_id=%s)\n", remote.ErrorRequestID(err))
+	case remote.CodeStoreRetryable:
+		fmt.Fprintf(w, "handoffkeep: hk database busy, nothing stored; retry (request_id=%s)\n", remote.ErrorRequestID(err))
+	default:
+		fmt.Fprintln(w, "handoffkeep:", err)
 	}
-	fmt.Fprintln(w, "handoffkeep:", err)
 }

@@ -67,6 +67,15 @@ func SecretPattern(err error) (string, bool) { return hktransport.SecretPattern(
 // cannot be reached or used (hktransport.CodeStoreUnavailable).
 const CodeStoreUnavailable = hktransport.CodeStoreUnavailable
 
+// CodeStoreOutcomeUnknown is the code of the 503 a write answers when its
+// connection was lost after the statement may have reached the database
+// (hktransport.CodeStoreOutcomeUnknown).
+const CodeStoreOutcomeUnknown = hktransport.CodeStoreOutcomeUnknown
+
+// CodeStoreRetryable is the code of the 503 the server answers when the database
+// rolled the transaction back and nothing was stored (hktransport.CodeStoreRetryable).
+const CodeStoreRetryable = hktransport.CodeStoreRetryable
+
 // ErrorRequestID returns the request_id the server attached to its error, the
 // id its log line carries, or "" when there is none.
 func ErrorRequestID(err error) string { return hktransport.ErrorRequestID(err) }

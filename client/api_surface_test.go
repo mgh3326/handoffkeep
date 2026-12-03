@@ -80,6 +80,8 @@ var exportedAPI = []string{
 	"TaskStateEntry",
 	"TaskStatesSnapshot",
 	// Error helpers and the User-Agent.
+	"CodeStoreOutcomeUnknown",
+	"CodeStoreRetryable",
 	"CodeStoreUnavailable",
 	"ErrTooManyRedirects",
 	"ErrorCode",
