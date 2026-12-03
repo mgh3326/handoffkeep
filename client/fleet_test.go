@@ -650,3 +650,15 @@ func TestFleetAttachmentURLNeverFollowed(t *testing.T) {
 		t.Fatalf("Access-login presign err=%v", err)
 	}
 }
+
+// A 503 store_unavailable answer is the CodeStoreUnavailable code, so a fleet
+// tool can branch on it without matching text.
+func TestFleetStoreUnavailableCode(t *testing.T) {
+	hk := newFakeHK(t)
+	hk.on("POST", "/v1/tasks/42/reopen", http.StatusServiceUnavailable, `{"error":"store_unavailable","request_id":"req-9"}`, nil)
+	c := client.Client{URL: hk.URL, Token: fixtureToken}
+	_, err := c.ReopenTask(context.Background(), 42, "test reason")
+	if client.ErrorCode(err) != client.CodeStoreUnavailable || client.CodeStoreUnavailable != "store_unavailable" {
+		t.Fatalf("ErrorCode=%q err=%v", client.ErrorCode(err), err)
+	}
+}

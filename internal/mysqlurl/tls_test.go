@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"os"
@@ -153,6 +154,27 @@ func TestPinnedTLSRejectsOtherCA(t *testing.T) {
 	cfg := pinnedEnv(t, pinned.pemText, testServerName)
 	if err := handshake(t, newLeaf(t, other, testServerName), cfg); err == nil {
 		t.Fatal("handshake accepted a certificate not signed by the pinned CA")
+	}
+}
+
+// A refusal by the pin is a *PinError, so the API can answer it as
+// store_unavailable without matching text; the x509 cause stays reachable.
+func TestPinnedTLSRefusalIsPinError(t *testing.T) {
+	pinned := newTestCA(t, "hk-test-ca")
+	other := newTestCA(t, "hk-other-ca")
+	cfg := pinnedEnv(t, pinned.pemText, testServerName)
+	err := handshake(t, newLeaf(t, other, testServerName), cfg)
+	var pin *PinError
+	if !errors.As(err, &pin) {
+		t.Fatalf("refusal %v is not a *PinError", err)
+	}
+	var unknown x509.UnknownAuthorityError
+	if !errors.As(err, &unknown) {
+		t.Fatalf("refusal %v does not wrap x509.UnknownAuthorityError", err)
+	}
+	wrongName := handshake(t, newLeaf(t, pinned, "someone-else"), cfg)
+	if !errors.As(wrongName, &pin) {
+		t.Fatalf("name refusal %v is not a *PinError", wrongName)
 	}
 }
 

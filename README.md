@@ -48,7 +48,10 @@ Every request except `/healthz` gets a server-generated request id, returned
 in `X-Request-ID` whether or not Sentry is enabled; a client-sent
 `X-Request-ID` is ignored. A `/v1` `500 internal_error` body carries the same
 id as `request_id`, and so does its `api.internal_error` log line (with the
-route template and authenticated client).
+route template and authenticated client). A `503 store_unavailable` (the
+database cannot be reached or used, e.g. a certificate the CA pin refuses)
+carries the id the same way; the CLI prints it as
+`handoffkeep: hk database unavailable (request_id=<id>)`.
 
 Each sampled HTTP request sends one transaction named by its route template,
 including API, MCP, webhook, and console requests. It includes HTTP method,

@@ -34,7 +34,7 @@ import (
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintln(os.Stderr, "handoffkeep:", err)
+		reportError(os.Stderr, err)
 		var exit exitCodeError
 		if errors.As(err, &exit) {
 			os.Exit(exit.code)
@@ -1928,4 +1928,15 @@ func runMCP() error {
 		return err
 	}
 	return hkmcp.NewStdio(c, "stdio").Run(context.Background(), &mcp.StdioTransport{})
+}
+
+// reportError writes the one stderr line for a failed command. A store the
+// server cannot reach gets the short line that names the request_id to look
+// up in the server log; every other error prints as it always has.
+func reportError(w io.Writer, err error) {
+	if remote.ErrorCode(err) == remote.CodeStoreUnavailable {
+		fmt.Fprintf(w, "handoffkeep: hk database unavailable (request_id=%s)\n", remote.ErrorRequestID(err))
+		return
+	}
+	fmt.Fprintln(w, "handoffkeep:", err)
 }

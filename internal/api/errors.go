@@ -2,6 +2,10 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"log"
@@ -9,10 +13,12 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/mgh3326/handoffkeep/internal/attachments"
 	"github.com/mgh3326/handoffkeep/internal/guard"
+	"github.com/mgh3326/handoffkeep/internal/mysqlurl"
 	"github.com/mgh3326/handoffkeep/internal/store"
 	"github.com/mgh3326/handoffkeep/internal/telemetry"
 	"github.com/mgh3326/handoffkeep/internal/ytwrite"
@@ -230,6 +236,10 @@ func appErr(w http.ResponseWriter, r *http.Request, e error) {
 		jsonOut(w, http.StatusBadRequest, map[string]string{"error": "secret_like_content", "pattern": p})
 		return
 	}
+	if isStoreUnavailable(e) {
+		writeInternalStatus(w, r, http.StatusServiceUnavailable, "store_unavailable", e)
+		return
+	}
 	if isInternal(e) {
 		writeInternal(w, r, "internal_error", e)
 		return
@@ -247,6 +257,12 @@ func appErr(w http.ResponseWriter, r *http.Request, e error) {
 // line and to Sentry. trace_id, present only for a sampled OTLP trace, joins
 // the line and the error to that trace.
 func writeInternal(w http.ResponseWriter, r *http.Request, code string, e error) {
+	writeInternalStatus(w, r, http.StatusInternalServerError, code, e)
+}
+
+// writeInternalStatus is writeInternal with the status the failure calls for:
+// 500 for an internal failure, 503 when the store is unavailable.
+func writeInternalStatus(w http.ResponseWriter, r *http.Request, status int, code string, e error) {
 	requestID := telemetry.RequestID(r.Context())
 	traceID := telemetry.TraceID(r.Context())
 	client := clientOf(r.Context())
@@ -258,22 +274,118 @@ func writeInternal(w http.ResponseWriter, r *http.Request, code string, e error)
 	if traceID != "" {
 		body["trace_id"] = traceID
 	}
-	jsonOut(w, http.StatusInternalServerError, body)
+	jsonOut(w, status, body)
+}
+
+// mysqlClientErrors are the MySQL errors answered 400 invalid_context: data
+// and constraint faults in the request's values (the equivalents of PostgreSQL
+// classes 22 and 23), and the numbers answered through their sentinels with no
+// errorRules row, which fall through to 400 as they always have: 1062, 1451,
+// 1452, 3819, 4025 (mapDriverError's unique, foreign-key and check sentinels)
+// and 1205, 1213 (its serialization and deadlock sentinels). Every other
+// MySQLError not in mysqlUnavailableErrors is a 500 internal_error.
+var mysqlClientErrors = map[uint16]bool{
+	1048: true, // ER_BAD_NULL_ERROR
+	1264: true, // ER_WARN_DATA_OUT_OF_RANGE
+	1265: true, // ER_WARN_DATA_TRUNCATED
+	1292: true, // ER_TRUNCATED_WRONG_VALUE
+	1366: true, // ER_TRUNCATED_WRONG_VALUE_FOR_FIELD
+	1406: true, // ER_DATA_TOO_LONG
+	1690: true, // ER_DATA_OUT_OF_RANGE
+	3140: true, // ER_INVALID_JSON_TEXT
+	1062: true, // ER_DUP_ENTRY (unique sentinel)
+	1451: true, // ER_ROW_IS_REFERENCED_2 (foreign-key sentinel)
+	1452: true, // ER_NO_REFERENCED_ROW_2 (foreign-key sentinel)
+	3819: true, // ER_CHECK_CONSTRAINT_VIOLATED (check sentinel)
+	4025: true, // ER_CONSTRAINT_FAILED (check sentinel)
+	1205: true, // ER_LOCK_WAIT_TIMEOUT (serialization sentinel)
+	1213: true, // ER_LOCK_DEADLOCK (deadlock sentinel)
+}
+
+// mysqlUnavailableErrors are the MySQL errors that mean the server cannot be
+// used at all: too many connections, a refused or unknown login, a shutdown,
+// a database or host the server will not serve, a resource or connection
+// limit, a lost or refused connection, and the client-side connection errors.
+var mysqlUnavailableErrors = map[uint16]bool{
+	1040: true, // ER_CON_COUNT_ERROR
+	1044: true, // ER_DBACCESS_DENIED_ERROR
+	1045: true, // ER_ACCESS_DENIED_ERROR
+	1049: true, // ER_BAD_DB_ERROR
+	1053: true, // ER_SERVER_SHUTDOWN
+	1129: true, // ER_HOST_IS_BLOCKED
+	1130: true, // ER_HOST_NOT_PRIVILEGED
+	1203: true, // ER_TOO_MANY_USER_CONNECTIONS
+	1226: true, // ER_USER_LIMIT_REACHED
+	1927: true, // ER_CONNECTION_KILLED
+	3159: true, // ER_SECURE_TRANSPORT_REQUIRED
+	4031: true, // ER_CLIENT_INTERACTION_TIMEOUT
+	2002: true, // CR_CONNECTION_ERROR
+	2003: true, // CR_CONN_HOST_ERROR
+	2006: true, // CR_SERVER_GONE_ERROR
+	2013: true, // CR_SERVER_LOST
+}
+
+// isStoreUnavailable reports whether e says the store cannot be reached or
+// used, so the request is fine and the answer is 503 store_unavailable. It
+// covers a TLS refusal (the system CA or the pinned CA, by the typed errors
+// and mysqlurl.PinError), a dropped or refused connection, a dial failure,
+// PostgreSQL connection-class errors, and the MySQL numbers in
+// mysqlUnavailableErrors. It matches types and numbers only, never text.
+func isStoreUnavailable(e error) bool {
+	if errors.Is(e, driver.ErrBadConn) || errors.Is(e, mysql.ErrInvalidConn) || errors.Is(e, sql.ErrConnDone) {
+		return true
+	}
+	var connect *pgconn.ConnectError
+	if errors.As(e, &connect) {
+		return true
+	}
+	var pg *pgconn.PgError
+	if errors.As(e, &pg) && pgUnavailable(pg.Code) {
+		return true
+	}
+	var pin *mysqlurl.PinError
+	if errors.As(e, &pin) {
+		return true
+	}
+	var unknownAuthority x509.UnknownAuthorityError
+	var invalidCert x509.CertificateInvalidError
+	var hostname x509.HostnameError
+	var verifyErr *tls.CertificateVerificationError
+	if errors.As(e, &unknownAuthority) || errors.As(e, &invalidCert) || errors.As(e, &hostname) || errors.As(e, &verifyErr) {
+		return true
+	}
+	var my *mysql.MySQLError
+	if errors.As(e, &my) && mysqlUnavailableErrors[my.Number] {
+		return true
+	}
+	var dial *net.OpError
+	return errors.As(e, &dial) && dial.Op == "dial"
+}
+
+// pgUnavailable reports whether a PostgreSQL SQLSTATE means the server is
+// down or refusing connections: class 08 (connection exception) and the
+// shutdown and cannot-connect codes of class 57.
+func pgUnavailable(code string) bool {
+	return strings.HasPrefix(code, "08") || code == "57P01" || code == "57P02" || code == "57P03"
 }
 
 // isInternal reports whether e is a failure of the server's dependencies
 // rather than of the request. Postgres data exceptions (class 22) and
 // integrity violations (class 23) are caused by the request's values, so
-// they stay client errors.
+// they stay client errors; the MySQL equivalents are in mysqlClientErrors.
+// A store-unavailable failure is internal too (see isStoreUnavailable).
 func isInternal(e error) bool {
+	if isStoreUnavailable(e) {
+		return true
+	}
 	var pg *pgconn.PgError
 	if errors.As(e, &pg) {
 		class := pg.Code[:min(2, len(pg.Code))]
 		return class != "22" && class != "23"
 	}
-	var connect *pgconn.ConnectError
-	if errors.As(e, &connect) {
-		return true
+	var my *mysql.MySQLError
+	if errors.As(e, &my) {
+		return !mysqlClientErrors[my.Number]
 	}
 	var netErr net.Error
 	if errors.As(e, &netErr) {

@@ -544,10 +544,11 @@ func (c Client) Call(ctx context.Context, method, path string, input, output any
 			Allowed                              any
 			SimilarTasks                         []SimilarTask `json:"similar_tasks"`
 			Reset                                bool
-			MinSyncID                            int64 `json:"min_sync_id"`
+			MinSyncID                            int64  `json:"min_sync_id"`
+			RequestID                            string `json:"request_id"`
 		}
 		_ = json.NewDecoder(resp.Body).Decode(&x)
-		return &HTTPError{Status: resp.StatusCode, Code: x.Error, Pattern: x.Pattern, Reason: x.Reason, Field: x.Field, Param: x.Param, Allowed: x.Allowed, SimilarTasks: x.SimilarTasks, Reset: x.Reset, MinSyncID: x.MinSyncID}
+		return &HTTPError{Status: resp.StatusCode, Code: x.Error, Pattern: x.Pattern, Reason: x.Reason, Field: x.Field, Param: x.Param, Allowed: x.Allowed, SimilarTasks: x.SimilarTasks, Reset: x.Reset, MinSyncID: x.MinSyncID, RequestID: x.RequestID}
 	}
 	if e := HTMLBodyError(resp); e != nil {
 		return e
@@ -582,7 +583,15 @@ type HTTPError struct {
 	// (the ledger): 410 {"reset":true,"min_sync_id":N}.
 	Reset     bool
 	MinSyncID int64
+	// RequestID is the server's request_id for a 5xx answer: the same id the
+	// server logs, so an operator can find the failure. Empty when absent.
+	RequestID string
 }
+
+// CodeStoreUnavailable is the code a 503 answers when the store cannot be
+// reached or used (the database is down, refuses logins, or fails its TLS
+// pin). It is the same for every route. Branch on it with ErrorCode.
+const CodeStoreUnavailable = "store_unavailable"
 
 // SimilarTask is an open task whose title is similar to a new one, as a 409
 // similar_tasks refusal lists it.
@@ -646,6 +655,16 @@ func ErrorCode(err error) string {
 	var h *HTTPError
 	if errors.As(err, &h) {
 		return h.Code
+	}
+	return ""
+}
+
+// ErrorRequestID returns the request_id the server attached to its error, the
+// id its log line carries, or "" when err is not an *HTTPError carrying one.
+func ErrorRequestID(err error) string {
+	var h *HTTPError
+	if errors.As(err, &h) {
+		return h.RequestID
 	}
 	return ""
 }

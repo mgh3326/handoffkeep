@@ -74,6 +74,18 @@ func checkPinnedParams(params map[string]string) error {
 	return fmt.Errorf("mysql URL parameter allowFallbackToPlaintext is not allowed while %s is set", caPEMEnv)
 }
 
+// PinError is a refusal of the MySQL server by the CA pin: its certificate did
+// not chain to HANDOFFKEEP_MYSQL_CA_PEM, did not name HANDOFFKEEP_MYSQL_SERVER_NAME,
+// or could not be parsed. Its text is the refusal; Unwrap is the underlying
+// error. The API matches it with errors.As and answers store_unavailable.
+type PinError struct {
+	Err error
+}
+
+func (e *PinError) Error() string { return e.Err.Error() }
+
+func (e *PinError) Unwrap() error { return e.Err }
+
 // verifyPinned accepts the server only when its leaf chains to roots and the
 // leaf names serverName, by CN or by a DNS SAN, compared case-insensitively.
 // VerifyOptions carries no DNSName, so the chain check skips the host name and
@@ -81,17 +93,17 @@ func checkPinnedParams(params map[string]string) error {
 func verifyPinned(roots *x509.CertPool, serverName string) func([][]byte, [][]*x509.Certificate) error {
 	return func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 		if len(rawCerts) == 0 {
-			return errors.New("mysql server sent no certificate")
+			return &PinError{Err: errors.New("mysql server sent no certificate")}
 		}
 		leaf, err := x509.ParseCertificate(rawCerts[0])
 		if err != nil {
-			return fmt.Errorf("parse mysql server certificate: %w", err)
+			return &PinError{Err: fmt.Errorf("parse mysql server certificate: %w", err)}
 		}
 		intermediates := x509.NewCertPool()
 		for _, raw := range rawCerts[1:] {
 			c, err := x509.ParseCertificate(raw)
 			if err != nil {
-				return fmt.Errorf("parse mysql server intermediate certificate: %w", err)
+				return &PinError{Err: fmt.Errorf("parse mysql server intermediate certificate: %w", err)}
 			}
 			intermediates.AddCert(c)
 		}
@@ -100,10 +112,10 @@ func verifyPinned(roots *x509.CertPool, serverName string) func([][]byte, [][]*x
 			Intermediates: intermediates,
 			KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 		}); err != nil {
-			return fmt.Errorf("mysql server certificate is not signed by %s: %w", caPEMEnv, err)
+			return &PinError{Err: fmt.Errorf("mysql server certificate is not signed by %s: %w", caPEMEnv, err)}
 		}
 		if !leafNameIs(leaf, serverName) {
-			return fmt.Errorf("mysql server certificate is not for %s", serverNameEnv)
+			return &PinError{Err: fmt.Errorf("mysql server certificate is not for %s", serverNameEnv)}
 		}
 		return nil
 	}
