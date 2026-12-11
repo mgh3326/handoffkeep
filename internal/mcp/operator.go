@@ -887,13 +887,15 @@ func (o operatorTools) decisionAnswer(ctx context.Context, _ *gmcp.CallToolReque
 		return nil, nil, fmt.Errorf("%s: attempt %d waits for a verified operator answer", decisionOperatorOnlyCode, out.AttemptID)
 	}
 	return jsonResult(map[string]any{
-		"result":      out.Result,
-		"request":     out.Request,
-		"actor":       o.principal.Actor,
-		"channel":     o.principal.Channel,
-		"author":      writeAuthor(o.principal),
-		"console_url": taskURL(out.Task.ID),
-		"task":        map[string]any{"id": out.Task.ID, "state": out.Task.State, "console_url": taskURL(out.Task.ID)},
+		"result":        out.Result,
+		"request":       out.Request,
+		"actor":         o.principal.Actor,
+		"channel":       o.principal.Channel,
+		"author":        writeAuthor(o.principal),
+		"client":        o.principal.Client,
+		"client_source": clientSourceText,
+		"console_url":   taskURL(out.Task.ID),
+		"task":          map[string]any{"id": out.Task.ID, "state": out.Task.State, "console_url": taskURL(out.Task.ID)},
 	})
 }
 
@@ -924,7 +926,8 @@ func (o operatorTools) taskComment(ctx context.Context, _ *gmcp.CallToolRequest,
 	}
 	return jsonResult(map[string]any{
 		"comment": comment.TaskComment, "replayed": replayed, "actor": o.principal.Actor, "channel": o.principal.Channel,
-		"author": writeAuthor(o.principal), "console_url": taskURL(in.ID),
+		"author": writeAuthor(o.principal), "client": o.principal.Client, "client_source": clientSourceText,
+		"console_url":         taskURL(in.ID),
 		"youtrack_projection": comment.YouTrackProjection,
 	})
 }
@@ -960,7 +963,7 @@ func (o operatorTools) taskIntake(ctx context.Context, _ *gmcp.CallToolRequest, 
 	intake := store.IntakeInput{
 		Source: "chatgpt", SourceRef: sourceRef,
 		Title: title, Body: in.Body, Project: &project, Lane: strings.TrimSpace(in.Lane),
-		CreatedBy: intakeActor(principal{Actor: write.Author}),
+		CreatedBy: intakeActor(principal{Actor: write.Author}), Client: o.principal.Client,
 	}
 	// Refuse the intake before the duplicate search reads its title, so text the
 	// store cannot hold (a NUL byte, a second line) never reaches PostgreSQL.
@@ -995,11 +998,16 @@ func (o operatorTools) taskIntake(ctx context.Context, _ *gmcp.CallToolRequest, 
 		"actor":                o.principal.Actor,
 		"channel":              o.principal.Channel,
 		"author":               write.Author,
+		"client":               o.principal.Client,
+		"client_source":        clientSourceText,
 	}
 	// The intake is idempotent by its source ref, so a crash before this row
-	// is written converges on the next call with the same key.
-	if err := o.service.Store.RecordMCPWrite(ctx, write, task.ID, out); err != nil {
-		return nil, nil, err
+	// is written converges on the next call with the same key. A repeat that
+	// created nothing and carries no key adds no row.
+	if created || write.Key != "" {
+		if err := o.service.Store.RecordMCPWrite(ctx, write, task.ID, out); err != nil {
+			return nil, nil, err
+		}
 	}
 	return jsonResult(out)
 }

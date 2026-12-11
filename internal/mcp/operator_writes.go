@@ -36,6 +36,10 @@ func writeAuthor(p principal) string {
 	return p.Actor
 }
 
+// clientSourceText marks the client label as what it is: the request's own
+// User-Agent, not an authenticated identity. Nothing branches on the label.
+const clientSourceText = "self-reported user-agent, not authenticated"
+
 // write names one write of this principal for the audit row. key may be empty
 // for a write that takes no idempotency key. A key the audit row cannot hold is
 // refused here, before the tool writes anything.
@@ -43,7 +47,7 @@ func (o operatorTools) write(tool, key string) (store.MCPWrite, error) {
 	if err := store.CheckIdempotencyKey(key); err != nil {
 		return store.MCPWrite{}, err
 	}
-	return store.MCPWrite{Tool: tool, Actor: o.principal.Actor, Channel: o.principal.Channel, Author: writeAuthor(o.principal), Key: key}, nil
+	return store.MCPWrite{Tool: tool, Actor: o.principal.Actor, Channel: o.principal.Channel, Author: writeAuthor(o.principal), Key: key, Client: o.principal.Client}, nil
 }
 
 // intakeSourceRef keys an intake by the caller's idempotency key. It is scoped
@@ -99,14 +103,16 @@ func (o operatorTools) taskUpdate(ctx context.Context, _ *gmcp.CallToolRequest, 
 	}
 	mirror, mirrored := mirrors[in.ID]
 	out := map[string]any{
-		"task":        taskSummaryOf(result.Task, mirror, mirrored),
-		"changed":     result.Changed,
-		"revision":    result.Revision,
-		"replayed":    result.Replayed,
-		"console_url": taskURL(in.ID),
-		"actor":       o.principal.Actor,
-		"channel":     o.principal.Channel,
-		"author":      writeAuthor(o.principal),
+		"task":          taskSummaryOf(result.Task, mirror, mirrored),
+		"changed":       result.Changed,
+		"revision":      result.Revision,
+		"replayed":      result.Replayed,
+		"console_url":   taskURL(in.ID),
+		"actor":         o.principal.Actor,
+		"channel":       o.principal.Channel,
+		"author":        writeAuthor(o.principal),
+		"client":        o.principal.Client,
+		"client_source": clientSourceText,
 		// The hk write is committed. sync_pending means the YouTrack copy is
 		// queued, not confirmed.
 		"youtrack_sync": youTrackSyncStatus(mirrored, len(result.Changed)),
@@ -225,14 +231,16 @@ func (o operatorTools) decisionAsk(ctx context.Context, _ *gmcp.CallToolRequest,
 		return nil, nil, err
 	}
 	return jsonResult(map[string]any{
-		"request_id":  recorded.Request.ID,
-		"request":     recorded.Request,
-		"duplicate":   recorded.Duplicate,
-		"replayed":    replayed,
-		"task":        map[string]any{"id": recorded.Task.ID, "state": recorded.Task.State, "console_url": taskURL(recorded.Task.ID)},
-		"console_url": taskURL(recorded.Task.ID),
-		"actor":       o.principal.Actor,
-		"channel":     o.principal.Channel,
-		"author":      write.Author,
+		"request_id":    recorded.Request.ID,
+		"request":       recorded.Request,
+		"duplicate":     recorded.Duplicate,
+		"replayed":      replayed,
+		"task":          map[string]any{"id": recorded.Task.ID, "state": recorded.Task.State, "console_url": taskURL(recorded.Task.ID)},
+		"console_url":   taskURL(recorded.Task.ID),
+		"actor":         o.principal.Actor,
+		"channel":       o.principal.Channel,
+		"author":        write.Author,
+		"client":        o.principal.Client,
+		"client_source": clientSourceText,
 	})
 }

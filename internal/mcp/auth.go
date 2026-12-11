@@ -20,11 +20,51 @@ const (
 
 // principal is the authenticated identity of one MCP request. Actor is the
 // value every write records; Access identities use the console's operator
-// form so the same person reads the same in both surfaces.
+// form so the same person reads the same in both surfaces. Client is the
+// label the request reports about itself in its User-Agent: a hint, never a
+// credential, and nothing branches on it (hk 8705).
 type principal struct {
 	Actor   string
 	Channel string
 	Access  bool
+	Client  string
+}
+
+// clientLabelMax is the longest client label a write records.
+const clientLabelMax = 64
+
+// validClientLabel reports whether s is a label the audit row can hold: at
+// most 64 bytes of [A-Za-z0-9._-]. Anything else is refused, so a header
+// cannot put arbitrary text in the record.
+func validClientLabel(s string) bool {
+	if len(s) == 0 || len(s) > clientLabelMax {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// clientLabel derives the self-reported client label from a request's
+// User-Agent: its first product token, the text before the first '/' or
+// space. The server is stateless, so the label is recomputed per request and
+// never cached. A token that is empty, longer than 64 bytes or outside the
+// label alphabet yields the empty label.
+func clientLabel(r *http.Request) string {
+	ua := strings.TrimSpace(r.Header.Get("User-Agent"))
+	if i := strings.IndexAny(ua, "/ "); i >= 0 {
+		ua = ua[:i]
+	}
+	ua = strings.TrimSpace(ua)
+	if !validClientLabel(ua) {
+		return ""
+	}
+	return ua
 }
 
 // decisionChannel is the route an MCP answer came through, recorded as the
@@ -52,8 +92,9 @@ func principalFrom(ctx context.Context) (principal, bool) {
 // Access verifier is configured. Service-token identities are not a
 // credential for this path: they have no email and are refused.
 func authenticate(r *http.Request, tokens api.Tokens, access *cfaccess.Verifier) (principal, bool) {
-	if client, ok := tokens.Client(r); ok {
-		return principal{Actor: client, Channel: ChannelBearer}, true
+	client := clientLabel(r)
+	if actor, ok := tokens.Client(r); ok {
+		return principal{Actor: actor, Channel: ChannelBearer, Client: client}, true
 	}
 	if access == nil {
 		return principal{}, false
@@ -66,5 +107,5 @@ func authenticate(r *http.Request, tokens api.Tokens, access *cfaccess.Verifier)
 	if email == "" {
 		return principal{}, false
 	}
-	return principal{Actor: "operator:" + email, Channel: ChannelChatGPT, Access: true}, true
+	return principal{Actor: "operator:" + email, Channel: ChannelChatGPT, Access: true, Client: client}, true
 }

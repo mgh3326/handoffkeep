@@ -73,7 +73,7 @@ func (s *Store) mysqlCreateCommentOnce(ctx context.Context, taskID int64, author
 		if e != nil {
 			return CreatedTaskComment{}, false, e
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO mcp_write_audit(tool,actor,channel,author,task_id,idempotency_key,result,at) VALUES(?,?,?,?,?,?,?,?)`, w.Tool, w.Actor, w.Channel, w.Author, taskID, w.Key, string(raw), c.CreatedAt)
+		_, err = tx.Exec(ctx, `INSERT INTO mcp_write_audit(tool,actor,channel,author,client,task_id,idempotency_key,result,at) VALUES(?,?,?,?,?,?,?,?,?)`, w.Tool, w.Actor, w.Channel, w.Author, w.Client, taskID, w.Key, string(raw), c.CreatedAt)
 		if errors.Is(err, errUniqueViolation) {
 			return CreatedTaskComment{}, false, ErrIdempotencyKeyReused
 		}

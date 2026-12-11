@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -288,6 +289,37 @@ func newServer(service Backend, client string, allowPathUpload bool) *gmcp.Serve
 	return s
 }
 
+// logClientInitialize logs one line when an MCP initialize arrives on the
+// Access (chatgpt) channel, naming the clientInfo the client reports and the
+// User-Agent label. The server is stateless, so clientInfo is visible only on
+// the initialize request itself; this line is how anyone maps a UA label to a
+// client. A bearer request logs nothing, and no header, token or email is
+// logged.
+func logClientInitialize(next gmcp.MethodHandler) gmcp.MethodHandler {
+	return func(ctx context.Context, method string, req gmcp.Request) (gmcp.Result, error) {
+		if method == "initialize" {
+			if p, ok := principalFrom(ctx); ok && p.Channel == ChannelChatGPT {
+				name, version := "", ""
+				if params, ok := req.GetParams().(*gmcp.InitializeParams); ok && params.ClientInfo != nil {
+					name = boundClientText(params.ClientInfo.Name)
+					version = boundClientText(params.ClientInfo.Version)
+				}
+				log.Printf("mcp.client_initialize client_name=%q client_version=%q ua_label=%q", name, version, p.Client)
+			}
+		}
+		return next(ctx, method, req)
+	}
+}
+
+// boundClientText keeps a clientInfo value only when it fits the label
+// alphabet and the 64-byte bound; anything else is logged as empty.
+func boundClientText(s string) string {
+	if !validClientLabel(s) {
+		return ""
+	}
+	return s
+}
+
 // HTTPHandler authenticates before handing a request to the official streamable transport.
 // An hk bearer token keeps its previous behavior; when access is configured, a
 // Cloudflare Access email assertion for the MCP application is the second
@@ -296,6 +328,7 @@ func HTTPHandler(service api.Service, tokens api.Tokens, access *cfaccess.Verifi
 	h := gmcp.NewStreamableHTTPHandler(func(r *http.Request) *gmcp.Server {
 		p, _ := principalFrom(r.Context())
 		s := newServer(service, p.Actor, false)
+		s.AddReceivingMiddleware(logClientInitialize)
 		registerOperatorTools(s, service, p)
 		registerDotsTools(s, service, p)
 		return s

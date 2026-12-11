@@ -96,6 +96,9 @@ type IntakeInput struct {
 	Kind      string  `json:"kind,omitempty"`
 	Priority  int     `json:"priority,omitempty"`
 	CreatedBy string  `json:"-"`
+	// Client is the label the MCP caller reported about itself in its
+	// User-Agent. It is not authenticated; it only annotates the dots note.
+	Client string `json:"-"`
 }
 
 // triageItem is what one triage task is created from: an intake item or one
@@ -298,7 +301,7 @@ func (s *Store) intakeTask(ctx context.Context, in IntakeInput, dotsNote bool) (
 			return err
 		}
 		if dotsNote {
-			if err := queueDotsIntakeNoteTx(ctx, tx, x, now); err != nil {
+			if err := queueDotsIntakeNoteTx(ctx, tx, x, in.Client, now); err != nil {
 				return err
 			}
 		}
