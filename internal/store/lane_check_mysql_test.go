@@ -112,10 +112,10 @@ func TestMySQLLaneCheckTriageStale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db().Exec(ctx, `UPDATE tasks SET created_at=? WHERE id=?`, time.Now().UTC().Add(-48*time.Hour), x.ID); err != nil {
-		t.Fatal(err)
-	}
-	checks, err := s.LaneChecks(ctx, time.Now().UTC())
+	// Checked 48h later, the fresh intake is past the 24h stale age. No
+	// backdating write: a raw UPDATE of tasks leaves a sync_log row without
+	// its sync_id, which the test database's cleanup refuses.
+	checks, err := s.LaneChecks(ctx, time.Now().UTC().Add(48*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
