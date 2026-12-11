@@ -7,6 +7,7 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
+	"github.com/mgh3326/handoffkeep/internal/guard"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
@@ -34,8 +35,9 @@ type principal struct {
 const clientLabelMax = 64
 
 // validClientLabel reports whether s is a label the audit row can hold: at
-// most 64 bytes of [A-Za-z0-9._-]. Anything else is refused, so a header
-// cannot put arbitrary text in the record.
+// most 64 bytes of [A-Za-z0-9._-] and not credential-shaped. A token that a
+// client accidentally put in its User-Agent or clientInfo is blanked, so it
+// is never logged, stored, returned or forwarded in a note.
 func validClientLabel(s string) bool {
 	if len(s) == 0 || len(s) > clientLabelMax {
 		return false
@@ -47,7 +49,7 @@ func validClientLabel(s string) bool {
 			return false
 		}
 	}
-	return true
+	return guard.Reject(s) == nil
 }
 
 // clientLabel derives the self-reported client label from a request's

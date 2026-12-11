@@ -214,25 +214,6 @@ func insertMCPWriteAudit(ctx context.Context, tx transaction, w MCPWrite, taskID
 	return err
 }
 
-// RecordMCPWrite writes the audit row for a write that committed in its own
-// transaction (an intake or a decision request). A repeat of a keyed write
-// keeps the first row. The write is idempotent by its own key, so a retry
-// after a crash here writes the row on the next call.
-func (s *Store) RecordMCPWrite(ctx context.Context, w MCPWrite, taskID int64, result any) error {
-	if err := w.validate(); err != nil {
-		return err
-	}
-	raw, err := json.Marshal(result)
-	if err != nil {
-		return err
-	}
-	query := s.q(
-		`INSERT INTO mcp_write_audit(tool,actor,channel,author,client,task_id,idempotency_key,result,at) VALUES($1,$2,$3,$4,$5,NULLIF($6::bigint,0),$7,$8::jsonb,$9) ON CONFLICT (tool, actor, idempotency_key) WHERE idempotency_key <> '' DO NOTHING`,
-		`INSERT INTO mcp_write_audit(tool,actor,channel,author,client,task_id,idempotency_key,result,at) VALUES(?,?,?,?,?,NULLIF(?,0),?,?,?) ON DUPLICATE KEY UPDATE id=id`)
-	_, err = s.db().Exec(ctx, query, w.Tool, w.Actor, w.Channel, w.Author, w.Client, taskID, w.Key, string(raw), time.Now().UTC())
-	return err
-}
-
 // TaskUpdateInput is one task_update call. ExpectedUpdatedAt is the revision
 // the caller read; a task that moved since is a conflict. At least one change
 // is set: State, Lane, Priority or CloseRule. Note becomes the event note of

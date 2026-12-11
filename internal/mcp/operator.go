@@ -963,7 +963,7 @@ func (o operatorTools) taskIntake(ctx context.Context, _ *gmcp.CallToolRequest, 
 	intake := store.IntakeInput{
 		Source: "chatgpt", SourceRef: sourceRef,
 		Title: title, Body: in.Body, Project: &project, Lane: strings.TrimSpace(in.Lane),
-		CreatedBy: intakeActor(principal{Actor: write.Author}), Client: o.principal.Client,
+		CreatedBy: intakeActor(principal{Actor: write.Author}), Client: o.principal.Client, Audit: &write,
 	}
 	// Refuse the intake before the duplicate search reads its title, so text the
 	// store cannot hold (a NUL byte, a second line) never reaches PostgreSQL.
@@ -1001,14 +1001,8 @@ func (o operatorTools) taskIntake(ctx context.Context, _ *gmcp.CallToolRequest, 
 		"client":               o.principal.Client,
 		"client_source":        clientSourceText,
 	}
-	// The intake is idempotent by its source ref, so a crash before this row
-	// is written converges on the next call with the same key. A repeat that
-	// created nothing and carries no key adds no row.
-	if created || write.Key != "" {
-		if err := o.service.Store.RecordMCPWrite(ctx, write, task.ID, out); err != nil {
-			return nil, nil, err
-		}
-	}
+	// The audit row commits with the task (store.IntakeInput.Audit), so a task
+	// never lands without it and a repeat writes nothing.
 	return jsonResult(out)
 }
 

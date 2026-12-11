@@ -35,6 +35,7 @@ func TestClientLabel(t *testing.T) {
 		{"semicolon", "foo;bar", ""},
 		{"version after a slash", "curl/8.0;x", "curl"},
 		{"non-ASCII product", "café/1.0", ""},
+		{"github token", "ghp_" + strings.Repeat("a", 36), ""},
 		{"underscore and dot", "my_client.v2/3", "my_client.v2"},
 		{"only a space", " ", ""},
 	} {
@@ -192,6 +193,39 @@ func TestTaskIntakeRecordsClientAndNote(t *testing.T) {
 	}
 	if !strings.HasSuffix(text, " (client Claude-User, self-reported)") {
 		t.Fatalf("note text=%q", text)
+	}
+}
+
+// The intake's audit row commits with the task: a key the audit table already
+// holds for another task refuses the intake, and no task or note is left
+// behind. On the previous head the task committed and the later audit insert
+// was a no-op, so an unaudited task could land.
+func TestTaskIntakeAuditCommitsWithTheTask(t *testing.T) {
+	st, pool := operatorStoreAndPool(t)
+	ctx := context.Background()
+	if _, err := st.AddTaskProject(ctx, "mcp-project", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	const actor = "operator:operator@example.com"
+	if _, err := pool.Exec(ctx, `INSERT INTO mcp_write_audit(tool,actor,channel,author,client,task_id,idempotency_key,result,at) VALUES('task_intake',$1,'chatgpt','dots','Claude-User',999,'conflict-intake','{}'::jsonb,now())`, actor); err != nil {
+		t.Fatal(err)
+	}
+	session := writesSessionWithUserAgent(t, st, "openai-mcp")
+	text, isError := toolText(t, session, "task_intake", map[string]any{
+		"title": "audit conflict intake", "body": "must not file", "project": "mcp-project", "idempotency_key": "conflict-intake",
+	})
+	if !isError || !strings.Contains(text, "idempotency_key_reused") {
+		t.Fatalf("conflicting intake: isError=%v text=%q", isError, text)
+	}
+	var tasks, notes int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE source_ref=$1`, intakeSourceRef(actor, "conflict-intake")).Scan(&tasks); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id LIKE 'dots-intake-%' AND text LIKE '%audit conflict intake%'`).Scan(&notes); err != nil {
+		t.Fatal(err)
+	}
+	if tasks != 0 || notes != 0 {
+		t.Fatalf("refused intake left tasks=%d notes=%d", tasks, notes)
 	}
 }
 
