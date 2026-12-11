@@ -29,6 +29,12 @@ import (
 //	                with no open wait and no open decision request
 //	kept_backlog    a priority 1 or 2 backlog task older than 24h, with no
 //	                open wait, no open decision request and no claim
+//	triage_stale    a triage task created over 24h ago, with no open wait and
+//	                no open decision request (a ticket-set child whose parent
+//	                is in triage is left out). The owner is the task's project
+//	                design lane, or operator-desk when there is none; the
+//	                task's own lane is ignored. operator-desk gets this
+//	                finding only.
 //	room_to_run     the lane has no started task with a live job while
 //	                kept_backlog or blocker_landed is non-empty (both lists
 //	                already exclude tasks with an open wait or decision)
@@ -44,6 +50,7 @@ const (
 	LaneFindingOrderUnacked  = "order_unacked"
 	LaneFindingBlockerLanded = "blocker_landed"
 	LaneFindingKeptBacklog   = "kept_backlog"
+	LaneFindingTriageStale   = "triage_stale"
 	LaneFindingRoomToRun     = "room_to_run"
 	LaneFindingWaitCleared   = "wait_cleared"
 )
@@ -58,6 +65,12 @@ const (
 	// laneCheckKeptBacklogAge is how long a priority 1 or 2 backlog task may
 	// sit untouched before it is a kept_backlog finding.
 	laneCheckKeptBacklogAge = 24 * time.Hour
+	// laneCheckTriageStaleAge is how long an intake may sit in triage before
+	// the check names it to its project's owner (operator decision 576).
+	laneCheckTriageStaleAge = 24 * time.Hour
+	// laneCheckTriageStaleExit is the one fixed hint a triage_stale finding
+	// carries: the three exits that take a task out of triage.
+	laneCheckTriageStaleExit = "[exit: tasks transition <id> --to backlog --priority N --kind K; --to dropped --note TEXT; --to duplicate --duplicate-of ID --note TEXT]"
 	// laneLookStoreActor and laneLookClearedNote are the clearing row the
 	// check writes when a lane's findings go empty: no lane looked, so the
 	// metrics do not count it as a look.
@@ -169,7 +182,8 @@ func laneCheckHash(findings []LaneCheckFinding) string {
 }
 
 // LaneCheckNoticeText is the lane notice body. It lists each finding with up
-// to ten task ids plus a count, and says how the lane records its look.
+// to ten task ids plus a count, a triage_stale finding also carries the fixed
+// exit hint, and the text says how the lane records its look.
 func LaneCheckNoticeText(c LaneCheck) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "lane %s needs a look", c.Lane)
@@ -189,16 +203,20 @@ func LaneCheckNoticeText(c LaneCheck) string {
 			ids[i] = strconv.FormatInt(id, 10)
 		}
 		fmt.Fprintf(&b, " %s (%d)", strings.Join(ids, ", "), n)
+		if f.Name == LaneFindingTriageStale {
+			b.WriteString(" " + laneCheckTriageStaleExit)
+		}
 	}
 	fmt.Fprintf(&b, " | look: handoffkeep lanes look %s --notice %s", c.Lane, c.NoticeEventID)
 	return b.String()
 }
 
-// LaneChecks computes every active design lane's findings at now. A lane is a
-// project's design_lane; operator-desk is never checked. Every lane is
-// returned in lane order, including one with no findings: RunLaneCheck records
-// the empty state as the lane's last known state, so a finding that returns
-// later is not mistaken for one already looked at.
+// LaneChecks computes every active design lane's findings at now, and
+// operator-desk's, which holds only triage_stale. A design lane is a project's
+// design_lane. Every lane is returned in lane order, including one with no
+// findings: RunLaneCheck records the empty state as the lane's last known
+// state, so a finding that returns later is not mistaken for one already
+// looked at.
 func (s *Store) LaneChecks(ctx context.Context, now time.Time) ([]LaneCheck, error) {
 	now = now.UTC()
 	lanes, err := s.laneCheckLanes(ctx)
@@ -217,7 +235,8 @@ func (s *Store) LaneChecks(ctx context.Context, now time.Time) ([]LaneCheck, err
 }
 
 // laneCheckLanes reads the design lanes of active projects, never
-// operator-desk.
+// operator-desk, then adds operator-desk: it owns the triage_stale intakes of
+// projects with no design session (hk 8691). Lanes come back in name order.
 func (s *Store) laneCheckLanes(ctx context.Context) ([]string, error) {
 	rows, err := s.db().Query(ctx, `SELECT DISTINCT design_lane FROM task_projects WHERE design_lane <> '' AND design_lane <> 'operator-desk' ORDER BY design_lane`)
 	if err != nil {
@@ -232,14 +251,36 @@ func (s *Store) laneCheckLanes(ctx context.Context) ([]string, error) {
 		}
 		lanes = append(lanes, lane)
 	}
-	return lanes, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	lanes = append(lanes, OperatorDeskLane)
+	sort.Strings(lanes)
+	return lanes, nil
 }
 
 // laneCheck computes one lane's findings. The store never decides "do this".
+// operator-desk holds no design session, so only its triage_stale finding is
+// computed for it.
 func (s *Store) laneCheck(ctx context.Context, lane string, now time.Time) (LaneCheck, error) {
-	findings := make([]LaneCheckFinding, 0, 5)
+	// The newest look is the wait_cleared baseline and the notice epoch: its
+	// row id is the epoch.
+	lastLook, epoch, looked, err := s.laneCheckLastLook(ctx, lane)
+	if err != nil {
+		return LaneCheck{}, fmt.Errorf("lane check %s: %w", LaneFindingWaitCleared, err)
+	}
+	findings := make([]LaneCheckFinding, 0, 6)
 	add := func(name string, ids []int64) {
 		findings = append(findings, LaneCheckFinding{Name: name, TaskIDs: ids})
+	}
+
+	triageStale, err := s.laneCheckTriageStale(ctx, lane, now)
+	if err != nil {
+		return LaneCheck{}, fmt.Errorf("lane check %s: %w", LaneFindingTriageStale, err)
+	}
+	if lane == OperatorDeskLane {
+		add(LaneFindingTriageStale, triageStale)
+		return laneCheckResult(lane, findings, epoch, now), nil
 	}
 
 	orderUnacked, err := s.laneCheckIDs(ctx, laneCheckOrderUnackedSQL, lane)
@@ -259,6 +300,8 @@ func (s *Store) laneCheck(ctx context.Context, lane string, now time.Time) (Lane
 		return LaneCheck{}, fmt.Errorf("lane check %s: %w", LaneFindingKeptBacklog, err)
 	}
 	add(LaneFindingKeptBacklog, keptBacklog)
+	// triage_stale is not in room_to_run: triage work cannot start.
+	add(LaneFindingTriageStale, triageStale)
 
 	live, err := s.laneCheckLive(ctx, lane)
 	if err != nil {
@@ -273,12 +316,7 @@ func (s *Store) laneCheck(ctx context.Context, lane string, now time.Time) (Lane
 	}
 
 	// wait_cleared needs the lane's last look as its baseline: a first notice
-	// cannot say what was cleared since a look that never happened. The look's
-	// row id is also the notice epoch.
-	lastLook, epoch, looked, err := s.laneCheckLastLook(ctx, lane)
-	if err != nil {
-		return LaneCheck{}, fmt.Errorf("lane check %s: %w", LaneFindingWaitCleared, err)
-	}
+	// cannot say what was cleared since a look that never happened.
 	var waitCleared []int64
 	if looked {
 		waitCleared, err = s.laneCheckIDs(ctx, laneCheckWaitClearedSQL, lane, lastLook)
@@ -287,8 +325,12 @@ func (s *Store) laneCheck(ctx context.Context, lane string, now time.Time) (Lane
 		}
 	}
 	add(LaneFindingWaitCleared, waitCleared)
+	return laneCheckResult(lane, findings, epoch, now), nil
+}
 
-	// Drop the empty findings so the hash and the text name only real state.
+// laneCheckResult drops the empty findings, so the hash and the text name only
+// real state, and stamps the identity the notice and the look carry.
+func laneCheckResult(lane string, findings []LaneCheckFinding, epoch int64, now time.Time) LaneCheck {
 	kept := findings[:0]
 	for _, f := range findings {
 		if len(f.TaskIDs) > 0 {
@@ -303,7 +345,7 @@ func (s *Store) laneCheck(ctx context.Context, lane string, now time.Time) (Lane
 		LookHash:      laneCheckLookHash(kept),
 		LookEpoch:     epoch,
 		NoticeEventID: LaneCheckEventID(lane, hash, epoch, now),
-	}, nil
+	}
 }
 
 // laneCheckLookHash is the hash a look records: the stable findings, with
@@ -378,6 +420,42 @@ WHERE t.lane=$1 AND t.state='backlog' AND t.priority IN (1,2)
   AND t.created_at < $2 AND t.claimed_by=''
   AND ` + laneCheckNoOpenWaitSQL + `
 ORDER BY t.priority, t.created_at, t.id`
+
+// laneCheckTriageStaleSQL: a triage task created before the second argument (an
+// instant), with no open hand wait and no open decision request. A ticket-set
+// child whose parent is in triage is left out: the parent stands for the set,
+// as ListTriage shows it (its clause is the same). It returns the task's
+// project design lane ("" when none), and laneCheckTriageStale resolves the
+// owner from it with effectiveProjectOwner, so the owner rule is written once.
+const laneCheckTriageStaleSQL = `SELECT t.id, COALESCE(p.design_lane,'') FROM tasks t
+LEFT JOIN task_projects p ON p.name=t.project
+WHERE t.state='triage' AND t.created_at < $1
+  AND ` + laneCheckNoOpenWaitSQL + `
+  AND NOT EXISTS (SELECT 1 FROM ticket_sets ps JOIN tasks pt ON pt.id=ps.parent_task_id
+                  WHERE ps.parent_task_id=t.parent_id AND pt.state='triage')
+ORDER BY t.id`
+
+// laneCheckTriageStale returns the ids of the stale intakes whose owner is lane.
+// The task's own lane plays no part: the project decides who looks at it.
+func (s *Store) laneCheckTriageStale(ctx context.Context, lane string, now time.Time) ([]int64, error) {
+	rows, err := s.db().Query(ctx, s.q(laneCheckTriageStaleSQL, mysqlPlaceholders(laneCheckTriageStaleSQL)), now.Add(-laneCheckTriageStaleAge))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		var designLane string
+		if err := rows.Scan(&id, &designLane); err != nil {
+			return nil, err
+		}
+		if effectiveProjectOwner(designLane) == lane {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
+}
 
 const laneCheckWaitClearedSQL = `SELECT w.task_id FROM task_waits w JOIN tasks t ON t.id=w.task_id
 WHERE t.lane=$1 AND w.cleared_at IS NOT NULL AND w.cleared_at > $2
