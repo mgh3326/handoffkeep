@@ -332,7 +332,9 @@ priority, kind and project unless it has its own; declining a ticket set's
 parent drops its children still in triage, with or without `--set`.
 `GET /v1/triage` (`tasks triage`) lists the queue oldest first, a ticket set
 as one row (its parent, `child_count`, `age_seconds` and similar open tasks)
-while its parent is in triage.
+while its parent is in triage. An intake still in triage after 24 h is
+re-noticed by the lane check to the owner of its project (the project's design
+lane, or operator-desk when it has none), until it leaves triage.
 
 `tasks add` and `POST /v1/tasks` refuse a title similar (pg_trgm similarity
 of at least 0.5) to a `backlog`, `unstarted` or started task with 409

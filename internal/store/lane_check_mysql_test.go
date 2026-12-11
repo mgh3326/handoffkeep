@@ -91,3 +91,41 @@ func TestMySQLLaneCheckRunsOnMySQL(t *testing.T) {
 		t.Fatalf("after look RunLaneCheck = %d, %v; want 0", wrote, err)
 	}
 }
+
+// TestMySQLLaneCheckTriageStale runs the triage_stale query on MySQL: a stale
+// intake is named to its project's design lane, not to its own triage lane.
+func TestMySQLLaneCheckTriageStale(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, testdb.MySQLDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.AddTaskProject(ctx, "mytriageproj", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetProjectDesignLane(ctx, "mytriageproj", "mytriage-design", "tester", "mysql triage stale"); err != nil {
+		t.Fatal(err)
+	}
+	project := "mytriageproj"
+	x, _, err := s.IntakeTask(ctx, IntakeInput{Source: "mysql-lane-check", SourceRef: "stale-1", Title: "mysql stale intake", CreatedBy: "tester", Project: &project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Checked 48h later, the fresh intake is past the 24h stale age. No
+	// backdating write: a raw UPDATE of tasks leaves a sync_log row without
+	// its sync_id, which the test database's cleanup refuses.
+	checks, err := s.LaneChecks(ctx, time.Now().UTC().Add(48*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got LaneCheck
+	for _, c := range checks {
+		if c.Lane == "mytriage-design" {
+			got = c
+		}
+	}
+	if ids := laneCheckFinding(got, LaneFindingTriageStale).TaskIDs; len(ids) != 1 || ids[0] != x.ID {
+		t.Fatalf("triage_stale = %v, want [%d]; checks %+v", ids, x.ID, checks)
+	}
+}

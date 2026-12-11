@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -587,5 +588,215 @@ func TestLaneCheckOutboxKindWideningKeepsKinds(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(mysqlLaneCheckSteps, "\n"), "CREATE TABLE IF NOT EXISTS lane_looks") {
 		t.Error("MySQL migration does not create lane_looks")
+	}
+}
+
+// laneCheckTriageIntake files one intake in triage in project (nil for none),
+// then backdates it by age, so the check sees an intake that has waited that
+// long.
+func laneCheckTriageIntake(t *testing.T, s *Store, ref, title string, project *string, age time.Duration) Task {
+	t.Helper()
+	ctx := context.Background()
+	x, _, err := s.IntakeTask(ctx, IntakeInput{Source: "lane-check-test", SourceRef: ref, Title: title, CreatedBy: "tester", Project: project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1`, x.ID, time.Now().UTC().Add(-age)); err != nil {
+		t.Fatal(err)
+	}
+	return x
+}
+
+// TestLaneCheckTriageStaleGoesToProjectOwner: a triage intake older than 24h is
+// named to its project's design lane, though the task sits in another lane; a
+// younger intake is not named.
+func TestLaneCheckTriageStaleGoesToProjectOwner(t *testing.T) {
+	s := schemaStore(t, "lane_triage_owner")
+	laneCheckFixture(t, s, "triage-project", "triage-owner-lane")
+	project := "triage-project"
+	stale := laneCheckTriageIntake(t, s, "stale-1", "stale intake one", &project, 48*time.Hour)
+	young := laneCheckTriageIntake(t, s, "young-1", "young intake one", &project, time.Hour)
+	if stale.Lane == "triage-owner-lane" {
+		t.Fatal("setup: the intake sits in the owner lane, so the test proves nothing")
+	}
+	got := laneCheckFinding(laneCheckFindings(t, s, "triage-owner-lane", time.Now().UTC()), LaneFindingTriageStale)
+	if !slices.Equal(got.TaskIDs, []int64{stale.ID}) {
+		t.Fatalf("triage_stale ids = %v, want [%d] (young intake %d is not stale)", got.TaskIDs, stale.ID, young.ID)
+	}
+}
+
+// TestLaneCheckTriageStaleSkipsOpenDecisionAndWait: an intake with an open
+// decision request or an open wait is not named; one with neither is.
+func TestLaneCheckTriageStaleSkipsOpenDecisionAndWait(t *testing.T) {
+	ctx := context.Background()
+	s := schemaStore(t, "lane_triage_hold")
+	laneCheckFixture(t, s, "hold-project", "hold-lane")
+	project := "hold-project"
+	decided := laneCheckTriageIntake(t, s, "decided-1", "decided intake", &project, 48*time.Hour)
+	waited := laneCheckTriageIntake(t, s, "waited-1", "waited intake", &project, 48*time.Hour)
+	free := laneCheckTriageIntake(t, s, "free-1", "free intake", &project, 48*time.Hour)
+	if _, err := s.RecordDecisionRequest(ctx, decided.ID, "tester", decisionInput()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddTaskWait(ctx, waited.ID, TaskWaitInput{OnKind: WaitOnExternal, OnRef: "ci-build", Reason: "waiting on CI"}, "tester"); err != nil {
+		t.Fatal(err)
+	}
+	got := laneCheckFinding(laneCheckFindings(t, s, "hold-lane", time.Now().UTC()), LaneFindingTriageStale)
+	if !slices.Equal(got.TaskIDs, []int64{free.ID}) {
+		t.Fatalf("triage_stale ids = %v, want only the free intake [%d]", got.TaskIDs, free.ID)
+	}
+}
+
+// TestLaneCheckTriageStaleOwnerIsEffectiveProjectOwner pins the owner rule: a
+// stale intake is listed under effectiveProjectOwner of its project's design
+// lane, and under operator-desk when the project has none, the task has no
+// project, and nowhere else.
+func TestLaneCheckTriageStaleOwnerIsEffectiveProjectOwner(t *testing.T) {
+	ctx := context.Background()
+	s := schemaStore(t, "lane_triage_pin")
+	laneCheckFixture(t, s, "pin-project", "pin-lane")
+	if _, err := s.AddTaskProject(ctx, "pin-unowned", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	owned, unowned := "pin-project", "pin-unowned"
+	withLane := laneCheckTriageIntake(t, s, "pin-owned", "pinned owned intake", &owned, 48*time.Hour)
+	withoutLane := laneCheckTriageIntake(t, s, "pin-unowned", "pinned unowned intake", &unowned, 48*time.Hour)
+	noProject := laneCheckTriageIntake(t, s, "pin-none", "pinned no project intake", nil, 48*time.Hour)
+	now := time.Now().UTC()
+	if got, want := effectiveProjectOwner("pin-lane"), "pin-lane"; got != want {
+		t.Fatalf("effectiveProjectOwner(pin-lane) = %q", got)
+	}
+	if got, want := effectiveProjectOwner(""), OperatorDeskLane; got != want {
+		t.Fatalf("effectiveProjectOwner(empty) = %q", got)
+	}
+	if got := laneCheckFinding(laneCheckFindings(t, s, "pin-lane", now), LaneFindingTriageStale); !slices.Equal(got.TaskIDs, []int64{withLane.ID}) {
+		t.Fatalf("pin-lane triage_stale = %v, want [%d]", got.TaskIDs, withLane.ID)
+	}
+	if got := laneCheckFinding(laneCheckFindings(t, s, OperatorDeskLane, now), LaneFindingTriageStale); !slices.Equal(got.TaskIDs, []int64{withoutLane.ID, noProject.ID}) {
+		t.Fatalf("operator-desk triage_stale = %v, want [%d %d]", got.TaskIDs, withoutLane.ID, noProject.ID)
+	}
+}
+
+// TestLaneCheckOperatorDeskHoldsOnlyTriageStale: operator-desk's check carries
+// triage_stale alone, even while one of its own backlog tasks is kept_backlog.
+func TestLaneCheckOperatorDeskHoldsOnlyTriageStale(t *testing.T) {
+	ctx := context.Background()
+	s := schemaStore(t, "lane_triage_desk")
+	if _, err := s.AddTaskProject(ctx, "desk-owner-project", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	project := "desk-owner-project"
+	intake := laneCheckTriageIntake(t, s, "desk-1", "desk intake", &project, 48*time.Hour)
+	kept := laneCheckTask(t, s, project, OperatorDeskLane, "desk kept work", 2)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1`, kept.ID, time.Now().UTC().Add(-48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	c := laneCheckFindings(t, s, OperatorDeskLane, time.Now().UTC())
+	if len(c.Findings) != 1 || c.Findings[0].Name != LaneFindingTriageStale || !slices.Equal(c.Findings[0].TaskIDs, []int64{intake.ID}) {
+		t.Fatalf("operator-desk findings = %+v, want only triage_stale [%d]", c.Findings, intake.ID)
+	}
+}
+
+// TestLaneCheckTriageStaleSetChildNotListed: a ticket set in triage is named
+// once, by its parent; its children, also in triage, are not named.
+func TestLaneCheckTriageStaleSetChildNotListed(t *testing.T) {
+	ctx := context.Background()
+	s := schemaStore(t, "lane_triage_set")
+	set, _, err := s.EmitTicketSet(ctx, ticketSetFixture("triage-stale"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1 OR parent_id=$1`, set.ParentID, time.Now().UTC().Add(-48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	got := laneCheckFinding(laneCheckFindings(t, s, OperatorDeskLane, time.Now().UTC()), LaneFindingTriageStale)
+	if !slices.Equal(got.TaskIDs, []int64{set.ParentID}) {
+		t.Fatalf("triage_stale ids = %v, want the set parent [%d] only", got.TaskIDs, set.ParentID)
+	}
+}
+
+// TestLaneCheckTriageStaleLeavesWithTriage: the exits out of triage (backlog,
+// dropped) remove the finding.
+func TestLaneCheckTriageStaleLeavesWithTriage(t *testing.T) {
+	ctx := context.Background()
+	s := schemaStore(t, "lane_triage_exit")
+	laneCheckFixture(t, s, "exit-project", "exit-lane")
+	project := "exit-project"
+	sorted := laneCheckTriageIntake(t, s, "exit-1", "exit intake one", &project, 48*time.Hour)
+	dropped := laneCheckTriageIntake(t, s, "exit-2", "exit intake two", &project, 48*time.Hour)
+	if got := laneCheckFinding(laneCheckFindings(t, s, "exit-lane", time.Now().UTC()), LaneFindingTriageStale); len(got.TaskIDs) != 2 {
+		t.Fatalf("triage_stale before the exits = %v, want two", got.TaskIDs)
+	}
+	priority := 2
+	if _, err := s.TransitionTaskWith(ctx, sorted.ID, TransitionInput{To: StateBacklog, By: "tester", Note: "sorted", Priority: &priority, Kind: "ops"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.TransitionTaskWith(ctx, dropped.ID, TransitionInput{To: StateDropped, By: "tester", Note: "not wanted"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := laneCheckFinding(laneCheckFindings(t, s, "exit-lane", time.Now().UTC()), LaneFindingTriageStale); len(got.TaskIDs) != 0 {
+		t.Fatalf("triage_stale after the exits = %v, want none", got.TaskIDs)
+	}
+}
+
+// TestLaneCheckTriageStaleLookSilencesAndNewIntakeRenotices: a look at the
+// notice for a stale intake stops its repeat, and a further stale intake is
+// new state and is noticed.
+func TestLaneCheckTriageStaleLookSilencesAndNewIntakeRenotices(t *testing.T) {
+	ctx := context.Background()
+	s := schemaStore(t, "lane_triage_look")
+	laneCheckFixture(t, s, "look-triage-project", "look-triage-lane")
+	project := "look-triage-project"
+	laneCheckTriageIntake(t, s, "look-1", "first stale intake", &project, 48*time.Hour)
+	now := time.Now().UTC()
+	if wrote, err := s.RunLaneCheck(ctx, now); err != nil || wrote != 1 {
+		t.Fatalf("first RunLaneCheck = %d, %v; want 1", wrote, err)
+	}
+	cur := laneCheckFindings(t, s, "look-triage-lane", now)
+	if _, changed, err := s.RecordLaneLook(ctx, "look-triage-lane", cur.NoticeEventID, "looked", "look-triage-lane", now); err != nil || !changed {
+		t.Fatalf("look changed=%t err=%v", changed, err)
+	}
+	if wrote, err := s.RunLaneCheck(ctx, now.Add(6*time.Hour)); err != nil || wrote != 0 {
+		t.Fatalf("RunLaneCheck after the look = %d, %v; want 0", wrote, err)
+	}
+	laneCheckTriageIntake(t, s, "look-2", "second stale intake", &project, 48*time.Hour)
+	if wrote, err := s.RunLaneCheck(ctx, now.Add(6*time.Hour)); err != nil || wrote != 1 {
+		t.Fatalf("RunLaneCheck after a new stale intake = %d, %v; want 1", wrote, err)
+	}
+}
+
+// TestLaneCheckNoticeTextNamesTriageStale: the triage_stale line follows
+// kept_backlog, names its ids and carries the one fixed exit hint.
+func TestLaneCheckNoticeTextNamesTriageStale(t *testing.T) {
+	c := LaneCheck{Lane: OperatorDeskLane, NoticeEventID: "lanecheck-operator-desk-x", Findings: []LaneCheckFinding{
+		{Name: LaneFindingKeptBacklog, TaskIDs: []int64{4}},
+		{Name: LaneFindingTriageStale, TaskIDs: []int64{7, 9}},
+	}}
+	text := LaneCheckNoticeText(c)
+	if !strings.Contains(text, "; triage_stale: 7, 9 (2) "+laneCheckTriageStaleExit) {
+		t.Fatalf("text = %q", text)
+	}
+	if strings.Index(text, "kept_backlog") > strings.Index(text, "triage_stale") {
+		t.Fatalf("triage_stale is not after kept_backlog: %q", text)
+	}
+	for _, want := range []string{"tasks transition <id> --to backlog --priority N --kind K", "--to dropped --note TEXT", "--to duplicate --duplicate-of ID"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("hint lacks %q: %q", want, text)
+		}
+	}
+	if strings.Contains(text, "\n") {
+		t.Fatalf("notice is not one line: %q", text)
+	}
+}
+
+// TestLaneCheckTriageStaleIsInTheHashes: triage_stale changes the notice's
+// findings hash and its look hash, as kept_backlog does.
+func TestLaneCheckTriageStaleIsInTheHashes(t *testing.T) {
+	stale := []LaneCheckFinding{{Name: LaneFindingTriageStale, TaskIDs: []int64{3}}}
+	if laneCheckHash(stale) == laneCheckHash(nil) {
+		t.Fatal("the findings hash ignores triage_stale")
+	}
+	if laneCheckLookHash(stale) == laneCheckLookHash(nil) {
+		t.Fatal("the look hash ignores triage_stale")
 	}
 }
