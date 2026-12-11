@@ -251,15 +251,19 @@ func TestDotsNoteTextSamples(t *testing.T) {
 	if comment != wantComment {
 		t.Fatalf("comment text =\n%q\nwant\n%q", comment, wantComment)
 	}
-	intake := dotsNoteIntakeText(9, long, "triage")
+	intake := dotsNoteIntakeText(9, long, "triage", "")
 	wantIntake := fmt.Sprintf(`[hk] dots filed intake hk 9 "%s" (triage) | a dots proposal for the design session to sort, not an order | read: handoffkeep tasks show 9`, strings.Repeat("가", 80))
 	if intake != wantIntake {
 		t.Fatalf("intake text =\n%q\nwant\n%q", intake, wantIntake)
+	}
+	labelled := dotsNoteIntakeText(9, "Example intake", "triage", "Claude-User")
+	if want := ` (client Claude-User, self-reported)`; !strings.HasSuffix(labelled, want) {
+		t.Fatalf("labelled intake text = %q, want suffix %q", labelled, want)
 	}
 	huge := strings.Repeat("나", 5000)
 	if n := len(dotsNoteCommentText(1, huge, "backlog", "", 1, huge)); n >= 2048 {
 		t.Fatalf("comment note is %d bytes, want under 2048", n)
 	}
 	t.Logf("sample comment note:\n%s", dotsNoteCommentText(7, "Example task", "developing", "worker-1", 42, "Please check the lock order here."))
-	t.Logf("sample intake note:\n%s", dotsNoteIntakeText(9, "Example intake", "triage"))
+	t.Logf("sample intake note:\n%s", dotsNoteIntakeText(9, "Example intake", "triage", ""))
 }

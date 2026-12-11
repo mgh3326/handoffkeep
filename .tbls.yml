@@ -307,6 +307,7 @@ comments:
     labels: [history-log]
     tableComment: |
       Audit row for each write made through the MCP tools: the tool, the task it touched and the outcome.
+      client is the self-reported User-Agent label; it is not authenticated and nothing branches on it.
       Retention: none.
   - table: quota_latest
     labels: [cache-derived]

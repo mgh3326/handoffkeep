@@ -47,19 +47,22 @@ const (
 
 // MCPWrite identifies one MCP write: who made it (Actor, the authenticated
 // principal), through which credential (Channel), the author label the
-// record shows (Author; "dots" for the chatgpt channel), and the caller's
-// idempotency key (Key, optional).
+// record shows (Author; "dots" for the chatgpt channel), the client label the
+// request reported about itself (Client, optional and not authenticated), and
+// the caller's idempotency key (Key, optional).
 type MCPWrite struct {
 	Tool    string
 	Actor   string
 	Channel string
 	Author  string
+	Client  string
 	Key     string
 }
 
 func (w MCPWrite) validate() error {
 	if w.Tool == "" || !validText(w.Tool, 64) || w.Actor == "" || !validText(w.Actor, 320) ||
-		w.Channel == "" || !validText(w.Channel, 32) || w.Author == "" || !validText(w.Author, 128) {
+		w.Channel == "" || !validText(w.Channel, 32) || w.Author == "" || !validText(w.Author, 128) ||
+		!validText(w.Client, 64) {
 		return ErrInvalidMCPWrite
 	}
 	return CheckIdempotencyKey(w.Key)
@@ -202,31 +205,12 @@ func insertMCPWriteAudit(ctx context.Context, tx transaction, w MCPWrite, taskID
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, sqlFor(tx, `INSERT INTO mcp_write_audit(tool,actor,channel,author,task_id,idempotency_key,result,at) VALUES($1,$2,$3,$4,NULLIF($5::bigint,0),$6,$7::jsonb,$8)`,
-		`INSERT INTO mcp_write_audit(tool,actor,channel,author,task_id,idempotency_key,result,at) VALUES(?,?,?,?,NULLIF(?,0),?,?,?)`),
-		w.Tool, w.Actor, w.Channel, w.Author, taskID, w.Key, string(raw), at)
+	_, err = tx.Exec(ctx, sqlFor(tx, `INSERT INTO mcp_write_audit(tool,actor,channel,author,client,task_id,idempotency_key,result,at) VALUES($1,$2,$3,$4,$5,NULLIF($6::bigint,0),$7,$8::jsonb,$9)`,
+		`INSERT INTO mcp_write_audit(tool,actor,channel,author,client,task_id,idempotency_key,result,at) VALUES(?,?,?,?,?,NULLIF(?,0),?,?,?)`),
+		w.Tool, w.Actor, w.Channel, w.Author, w.Client, taskID, w.Key, string(raw), at)
 	if errors.Is(mapDriverError(err), errUniqueViolation) {
 		return ErrIdempotencyKeyReused
 	}
-	return err
-}
-
-// RecordMCPWrite writes the audit row for a write that committed in its own
-// transaction (an intake or a decision request). A repeat of a keyed write
-// keeps the first row. The write is idempotent by its own key, so a retry
-// after a crash here writes the row on the next call.
-func (s *Store) RecordMCPWrite(ctx context.Context, w MCPWrite, taskID int64, result any) error {
-	if err := w.validate(); err != nil {
-		return err
-	}
-	raw, err := json.Marshal(result)
-	if err != nil {
-		return err
-	}
-	query := s.q(
-		`INSERT INTO mcp_write_audit(tool,actor,channel,author,task_id,idempotency_key,result,at) VALUES($1,$2,$3,$4,NULLIF($5::bigint,0),$6,$7::jsonb,$8) ON CONFLICT (tool, actor, idempotency_key) WHERE idempotency_key <> '' DO NOTHING`,
-		`INSERT INTO mcp_write_audit(tool,actor,channel,author,task_id,idempotency_key,result,at) VALUES(?,?,?, ?,NULLIF(?,0),?,?,?) ON DUPLICATE KEY UPDATE id=id`)
-	_, err = s.db().Exec(ctx, query, w.Tool, w.Actor, w.Channel, w.Author, taskID, w.Key, string(raw), time.Now().UTC())
 	return err
 }
 

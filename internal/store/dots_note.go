@@ -56,10 +56,16 @@ func dotsNoteCommentText(taskID int64, title, state, claimedBy string, commentID
 		dotsNoteCap(dotsNoteFirstLine(body), dotsNoteLineMax), taskID, commentID-1)
 }
 
-// dotsNoteIntakeText is the text of a dots intake's note.
-func dotsNoteIntakeText(taskID int64, title, state string) string {
-	return fmt.Sprintf(`[hk] dots filed intake hk %d "%s" (%s) | a dots proposal for the design session to sort, not an order | read: handoffkeep tasks show %d`,
+// dotsNoteIntakeText is the text of a dots intake's note. A non-empty client
+// label, the request's own User-Agent, is appended and marked self-reported;
+// nothing else about the note branches on it.
+func dotsNoteIntakeText(taskID int64, title, state, client string) string {
+	text := fmt.Sprintf(`[hk] dots filed intake hk %d "%s" (%s) | a dots proposal for the design session to sort, not an order | read: handoffkeep tasks show %d`,
 		taskID, dotsNoteCap(title, dotsNoteTitleMax), state, taskID)
+	if client != "" {
+		text += fmt.Sprintf(" (client %s, self-reported)", client)
+	}
+	return text
 }
 
 func dotsNoteCommentEventID(commentID int64) string {
@@ -125,14 +131,14 @@ func queueDotsCommentNoteTx(ctx context.Context, tx transaction, c TaskComment) 
 // queueDotsIntakeNoteTx queues the note of an intake dots filed. It runs in
 // the intake's own transaction and only for a task that intake created, so a
 // retry that finds the task queues nothing.
-func queueDotsIntakeNoteTx(ctx context.Context, tx transaction, x Task, at time.Time) error {
+func queueDotsIntakeNoteTx(ctx context.Context, tx transaction, x Task, client string, at time.Time) error {
 	lane, err := dotsNoteOwnerTx(ctx, tx, x.Project)
 	if err != nil {
 		return err
 	}
 	_, err = insertNotificationOutboxOnce(ctx, tx, OutboxKindDotsNote, lane,
 		dotsNoteIntakeEventID(x.ID),
-		dotsNoteIntakeText(x.ID, x.Title, x.State),
+		dotsNoteIntakeText(x.ID, x.Title, x.State, client),
 		at)
 	return err
 }

@@ -213,9 +213,15 @@ assertion.
    authorization server, including PKCE S256 and dynamic client registration /
    client-id metadata document handling, and issues the user JWT that reaches
    the origin.
-4. Allow these redirect URIs:
-   - `https://chatgpt.com/connector_platform_oauth_redirect`
-   - `https://chatgpt.com/connector/oauth/*`
+4. Allow these redirect URIs (the dynamic-registration allowed list as it
+   stands on 2026-12-11):
+   - ChatGPT: `https://chatgpt.com/connector_platform_oauth_redirect`
+   - ChatGPT: `https://chatgpt.com/connector/oauth/*`
+   - Claude (Duet): `https://claude.ai/api/mcp/auth_callback`
+   - Google: one user-bound custom-MCP redirect on
+     `oauth-redirect.googleusercontent.com`
+   `allow_any_on_localhost` and `allow_any_on_loopback` are on, so a local MCP
+   client can register too.
 5. Set the three `HANDOFFKEEP_MCP_*` variables on the server and restart.
 
 No Worker OAuth proxy is needed, and hk serves no authorization-server or
@@ -244,6 +250,20 @@ An Access identity becomes the principal `operator:<email>` with channel
 - `task_intake` records `source=chatgpt` and `dots` as `created_by`; the tool
   response reports the exact `operator:<email>` principal and the `chatgpt`
   channel.
+
+Every Access client — ChatGPT (dots), Claude Duet, and any later chat tool — is
+recorded the same way, and nothing about the write branches on which client sent
+it. The `client` label on `mcp_write_audit` is the first product token of the
+request's own `User-Agent`, at most 64 bytes of `[A-Za-z0-9._-]` (anything else
+is empty). It is **self-reported** and **not authenticated**: it can name
+ChatGPT, Claude Duet or another client, but the author, channel, tools, limits
+and refusals are identical whatever it says. Each write tool response carries
+`client` and `client_source` (`self-reported user-agent, not authenticated`),
+and a dots intake note ends with `(client <label>, self-reported)` when the
+label is non-empty. Because the server is stateless, the client's `initialize`
+`clientInfo` is not stored; one `mcp.client_initialize` log line names
+`client_name`, `client_version` and `ua_label`, which is how a label is mapped
+to a client.
 
 Decision answers record the actual MCP route: `mcp` for bearer callers and
 `dots` for the verified ChatGPT Access channel. A human-only request is refused

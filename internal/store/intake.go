@@ -96,6 +96,14 @@ type IntakeInput struct {
 	Kind      string  `json:"kind,omitempty"`
 	Priority  int     `json:"priority,omitempty"`
 	CreatedBy string  `json:"-"`
+	// Client is the label the MCP caller reported about itself in its
+	// User-Agent. It is not authenticated; it only annotates the dots note.
+	Client string `json:"-"`
+	// Audit, when set, records the MCP write in the same transaction that
+	// creates the task, so a task never commits without its audit row and the
+	// row keeps the label of the request that filed it. A repeat intake finds
+	// the task and writes nothing.
+	Audit *MCPWrite `json:"-"`
 }
 
 // triageItem is what one triage task is created from: an intake item or one
@@ -265,6 +273,11 @@ func (s *Store) intakeTask(ctx context.Context, in IntakeInput, dotsNote bool) (
 	if err := CheckIntake(in); err != nil {
 		return Task{}, false, err
 	}
+	if in.Audit != nil {
+		if err := in.Audit.validate(); err != nil {
+			return Task{}, false, err
+		}
+	}
 	item := triageItem{Title: in.Title, Body: in.Body, Kind: in.Kind, Project: in.Project, Priority: in.Priority}
 	var out Task
 	var created bool
@@ -298,7 +311,13 @@ func (s *Store) intakeTask(ctx context.Context, in IntakeInput, dotsNote bool) (
 			return err
 		}
 		if dotsNote {
-			if err := queueDotsIntakeNoteTx(ctx, tx, x, now); err != nil {
+			if err := queueDotsIntakeNoteTx(ctx, tx, x, in.Client, now); err != nil {
+				return err
+			}
+		}
+		if in.Audit != nil {
+			result := map[string]any{"created": true, "task_id": x.ID}
+			if err := insertMCPWriteAudit(ctx, tx, *in.Audit, x.ID, result, now); err != nil {
 				return err
 			}
 		}
