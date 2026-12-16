@@ -560,7 +560,10 @@ func (s *Store) replyDotsTx(ctx context.Context, tx transaction, actor, channel,
 		return DotsReplyResult{}, nil, err
 	}
 	target, request := serviceRequestTarget(task)
-	if !request || target != service {
+	// Only dots can replay a reply recorded on a legacy request before
+	// it was relaned. New writes still require current inbox eligibility.
+	legacyReplay := !request && task.TargetService == nil && IsHKDotsRequest(task) && service == "dots"
+	if !legacyReplay && (!request || target != service) {
 		return DotsReplyResult{}, nil, errors.New("invalid dots request task")
 	}
 	// The token is checked before the replay lookup: a replay returns the first
@@ -596,6 +599,9 @@ func (s *Store) replyDotsTx(ctx context.Context, tx transaction, actor, channel,
 	}
 	if !errors.Is(err, ErrNoRows) {
 		return DotsReplyResult{}, nil, err
+	}
+	if !request {
+		return DotsReplyResult{}, nil, errors.New("invalid dots request task")
 	}
 	if in.Kind == "START" && !task.UpdatedAt.Equal(*in.ExpectedUpdatedAt) {
 		return DotsReplyResult{}, nil, fmt.Errorf("%w: dots request has changed or is already claimed", ErrTaskConflict)

@@ -103,16 +103,10 @@ func (s *Store) mirrorTaskDecisionsFlowTx(ctx context.Context, tx transaction, b
 	return mirrorTaskDecisionsTx(ctx, pgxTx(tx), before, after, by, note, flagEvent, at)
 }
 
-// supersedeDotsRunTokensFlowTx ends a reopened request's dots run token. Only
-// an hk dots request ever has one (ReplyDots refuses any other task), so on
-// MySQL a task that is not one has nothing to supersede; for a dots request the
-// call waits for the dots area (B6), whose helper still takes pgx.Tx.
+// supersedeDotsRunTokensFlowTx ends a reopened request's run even if the
+// legacy request left the dots lane after its token was issued.
 func (s *Store) supersedeDotsRunTokensFlowTx(ctx context.Context, tx transaction, x Task, now time.Time) error {
-	if s.dialect == mysqlDialect {
-		if _, request := serviceRequestTarget(x); request {
-			_, err := supersedeDotsRunTokensTx(ctx, tx, x.ID, now)
-			return err
-		}
+	if s.dialect == mysqlDialect && !IsHKDotsRequest(x) {
 		return nil
 	}
 	_, err := supersedeDotsRunTokensTx(ctx, tx, x.ID, now)

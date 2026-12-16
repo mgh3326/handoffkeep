@@ -1683,14 +1683,13 @@ func (s Server) tasksRelane(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	results := make([]taskRelaneResult, 0, len(input.IDs))
-	moved, unchanged, failed := 0, 0, 0
+	moved, unchanged, failed, serviceConflicts := 0, 0, 0, 0
 	for _, id := range input.IDs {
 		task, changed, err := s.Service.RelaneTask(r.Context(), id, input.To, client, input.Note, input.AllowNewLane)
 		item := taskRelaneResult{ID: id}
 		if err != nil {
-			if len(input.IDs) == 1 && errors.Is(err, store.ErrServiceRequestConflict) {
-				appErr(w, r, err)
-				return
+			if errors.Is(err, store.ErrServiceRequestConflict) {
+				serviceConflicts++
 			}
 			item.Error = relaneErrorCode(err)
 			failed++
@@ -1706,7 +1705,15 @@ func (s Server) tasksRelane(w http.ResponseWriter, r *http.Request) {
 		}
 		results = append(results, item)
 	}
-	jsonOut(w, http.StatusOK, map[string]any{"results": results, "moved": moved, "unchanged": unchanged, "failed": failed})
+	status := http.StatusOK
+	if serviceConflicts == len(results) {
+		status = http.StatusConflict
+	}
+	body := map[string]any{"results": results, "moved": moved, "unchanged": unchanged, "failed": failed}
+	if status == http.StatusConflict {
+		body["error"] = "service_request_conflict"
+	}
+	jsonOut(w, status, body)
 }
 
 func (s Server) dispositionCreate(w http.ResponseWriter, r *http.Request) {

@@ -99,6 +99,12 @@ func TestServiceRequestMCP(t *testing.T) {
 	answer := map[string]any{"request_id": request, "option": "A", "idempotency_key": "answer"}
 	refuse(duet, "decision_answer", answer, "service_required")
 	refuse(bearer, "decision_answer", answer, "service_required")
+	if _, changed, err := st.RelaneTask(ctx, dotsTask.ID, "other", "operator", "move", true); err != nil || !changed {
+		t.Fatalf("relane changed=%v err=%v", changed, err)
+	}
+	refuse(duet, "decision_answer", answer, "service_required")
+	refuse(bearer, "decision_answer", answer, "service_required")
+
 	if out := callTool[answerOut](t, dots, "decision_answer", answer); out.Result != store.DecisionResultAnswered {
 		t.Fatalf("decision answer: %+v", out)
 	}
