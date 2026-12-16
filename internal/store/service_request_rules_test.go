@@ -261,9 +261,21 @@ func serviceRequestRelanedRun(t *testing.T, s *Store) {
 // moveLegacyServiceRequestFixture represents a row moved before relane refused legacy requests.
 func moveLegacyServiceRequestFixture(t *testing.T, s *Store, id int64) {
 	t.Helper()
-	if _, err := s.db().Exec(t.Context(), s.q(
+	ctx := t.Context()
+	// The store transaction assigns sync IDs to the rows created by MySQL triggers.
+	tx, release, err := s.begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	defer tx.Rollback(ctx)
+
+	if _, err := tx.Exec(ctx, s.q(
 		`UPDATE tasks SET lane='other' WHERE id=$1`,
 		`UPDATE tasks SET lane='other' WHERE id=?`), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 }
