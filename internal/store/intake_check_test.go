@@ -59,3 +59,23 @@ func TestIntakeTaskRefusesReservedDotsSourceRef(t *testing.T) {
 		t.Fatalf("external dots reference refused: %v", err)
 	}
 }
+
+func TestEmitTicketSetRefusesReservedDotsSourceRef(t *testing.T) {
+	in := ticketSetFixture("hk-reserved")
+	const want = "invalid_context: source ref reserved for dots requests"
+	if err := checkTicketSet(in); err != nil {
+		t.Fatalf("non-dots set refused: %v", err)
+	}
+	in.Source = "dots"
+	if err := checkTicketSet(in); !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != want {
+		t.Fatalf("checkTicketSet error = %v, want %q", err, want)
+	}
+	var s Store
+	if _, _, err := s.EmitTicketSet(t.Context(), in); !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != want {
+		t.Fatalf("EmitTicketSet error = %v, want %q", err, want)
+	}
+	in.SourceRef = "external-ref"
+	if err := checkTicketSet(in); err != nil {
+		t.Fatalf("external dots set refused: %v", err)
+	}
+}
