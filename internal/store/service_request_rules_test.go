@@ -52,7 +52,7 @@ func serviceRequestInboxAndMutations(t *testing.T, s *Store) {
 	for i, task := range []Task{legacy, explicit, duet} {
 		file := attachmentFor(i + 1)
 		file.RefKind, file.RefID = "task", strconv.FormatInt(task.ID, 10)
-		if _, _, err := s.PutAttachment(ctx, file, 0, 0); err != nil {
+		if _, _, err := s.PutAttachment(ctx, file, 100, 10); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -117,7 +117,6 @@ func serviceRequestInboxAndMutations(t *testing.T, s *Store) {
 	if err != nil || strings.Contains(string(body), `"target_service"`) {
 		t.Fatalf("legacy relane JSON: %s err=%v", body, err)
 	}
-
 }
 
 func serviceRequestReplies(t *testing.T, s *Store) {
@@ -187,5 +186,28 @@ func serviceRequestReplies(t *testing.T, s *Store) {
 	}
 	if canceled, err := s.CancelDotsRequest(ctx, duet.ID, "requester", DotsCancelInput{RequesterLane: "requester", Reason: "withdraw"}); err != nil || canceled.State != StateDropped {
 		t.Fatalf("cancel: %+v err=%v", canceled, err)
+	}
+}
+
+func TestServiceRequestTarget(t *testing.T) {
+	dots, duet := "dots", "duet"
+	for _, tc := range []struct {
+		name string
+		task Task
+		want string
+	}{
+		{"legacy", Task{Lane: "dots", Source: "dots", SourceRef: "hk-one"}, dots},
+		{"explicit dots", Task{Lane: "dots", Source: "dots", SourceRef: "hk-two", TargetService: &dots}, dots},
+		{"explicit duet", Task{Lane: "service-requests", Source: "dots", SourceRef: "hk-three", TargetService: &duet}, duet},
+		{"relaned legacy", Task{Lane: "other", Source: "dots", SourceRef: "hk-four"}, ""},
+		{"foreign source ref", Task{Lane: "dots", Source: "dots", SourceRef: "yt-five"}, ""},
+		{"foreign source", Task{Lane: "dots", Source: "intake", SourceRef: "hk-six"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, request := serviceRequestTarget(tc.task)
+			if got != tc.want || request != (tc.want != "") {
+				t.Fatalf("target=%q request=%v, want %q", got, request, tc.want)
+			}
+		})
 	}
 }
