@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -40,5 +41,41 @@ func TestSearchRefusesNULBeforeTheDatabase(t *testing.T) {
 	long := strings.Repeat("a", 513)
 	if _, err := s.Search(context.Background(), long, "tasks", "", 5); err == nil {
 		t.Fatal("Search accepted a query over 512 bytes")
+	}
+}
+
+func TestIntakeTaskRefusesReservedDotsSourceRef(t *testing.T) {
+	in := IntakeInput{Source: "dots", SourceRef: "hk-reserved", Title: "Reserved reference", CreatedBy: "tester"}
+	const want = "invalid_context: source ref reserved for dots requests"
+	if err := CheckIntake(in); !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != want {
+		t.Fatalf("CheckIntake error = %v, want %q", err, want)
+	}
+	var s Store
+	if _, _, err := s.IntakeTask(t.Context(), in); !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != want {
+		t.Fatalf("IntakeTask error = %v, want %q", err, want)
+	}
+	in.SourceRef = "external-ref"
+	if err := CheckIntake(in); err != nil {
+		t.Fatalf("external dots reference refused: %v", err)
+	}
+}
+
+func TestEmitTicketSetRefusesReservedDotsSourceRef(t *testing.T) {
+	in := ticketSetFixture("hk-reserved")
+	const want = "invalid_context: source ref reserved for dots requests"
+	if err := checkTicketSet(in); err != nil {
+		t.Fatalf("non-dots set refused: %v", err)
+	}
+	in.Source = "dots"
+	if err := checkTicketSet(in); !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != want {
+		t.Fatalf("checkTicketSet error = %v, want %q", err, want)
+	}
+	var s Store
+	if _, _, err := s.EmitTicketSet(t.Context(), in); !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != want {
+		t.Fatalf("EmitTicketSet error = %v, want %q", err, want)
+	}
+	in.SourceRef = "external-ref"
+	if err := checkTicketSet(in); err != nil {
+		t.Fatalf("external dots set refused: %v", err)
 	}
 }

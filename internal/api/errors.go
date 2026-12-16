@@ -182,6 +182,7 @@ var errorRules = []errorRule{
 	{store.ErrOrderNoLane, http.StatusConflict, "order_no_lane", false},
 	{store.ErrOrderKeyConflict, http.StatusConflict, "order_key_conflict", false},
 	{store.ErrOrderNotOpen, http.StatusConflict, "order_not_open", false},
+	{store.ErrOrderNoTarget, http.StatusConflict, "order_no_target", false},
 	{store.ErrOrderNotFound, http.StatusNotFound, "not_found", false},
 	{store.ErrOrderInvalid, http.StatusBadRequest, "order_invalid", true},
 }

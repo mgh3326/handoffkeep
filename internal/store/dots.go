@@ -94,10 +94,53 @@ func dotsRequestInvalid(reason string) error {
 
 // CreateDotsRequest creates a standalone request and its body in one transaction.
 func (s *Store) CreateDotsRequest(ctx context.Context, by string, in DotsRequestInput) (Task, error) {
+	request, err := prepareDotsRequest(by, by, in)
+	if err != nil {
+		return Task{}, err
+	}
+	var out Task
+	err = s.retryTx(ctx, func() error {
+		tx, release, err := s.begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+		defer tx.Rollback(ctx)
+		if err := s.lockTx(ctx, tx, flowTaskMutationLockID); err != nil {
+			return err
+		}
+		x, replayed, err := s.createDotsRequestTx(ctx, tx, by, request)
+		if err != nil {
+			return err
+		}
+		out = x
+		if replayed {
+			return nil
+		}
+		return tx.Commit(ctx)
+	})
+	if err != nil {
+		return Task{}, err
+	}
+	return out, nil
+}
+
+type preparedDotsRequest struct {
+	input                                      DotsRequestInput
+	item                                       triageItem
+	taskLane, requesterLane, sourceRef, digest string
+}
+
+func keyedDotsRequestSourceRef(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return "hk-" + hex.EncodeToString(sum[:])
+}
+
+func prepareDotsRequest(by, keyScope string, in DotsRequestInput) (preparedDotsRequest, error) {
 	taskLane := "dots"
 	if in.TargetService != "" {
 		if !ValidMCPService(in.TargetService) {
-			return Task{}, dotsRequestInvalid("invalid target service")
+			return preparedDotsRequest{}, dotsRequestInvalid("invalid target service")
 		}
 		if in.TargetService != "dots" {
 			taskLane = "service-requests"
@@ -108,19 +151,19 @@ func (s *Store) CreateDotsRequest(ctx context.Context, by string, in DotsRequest
 		lane = by
 	}
 	if by == "" || !validText(by, 128) {
-		return Task{}, errors.New("invalid dots request")
+		return preparedDotsRequest{}, errors.New("invalid dots request")
 	}
 	if !validName(lane) {
-		return Task{}, dotsRequestInvalid("requester lane must match [A-Za-z0-9._-]{1,128}")
+		return preparedDotsRequest{}, dotsRequestInvalid("requester lane must match [A-Za-z0-9._-]{1,128}")
 	}
 	if strings.TrimSpace(in.Body) == "" {
-		return Task{}, dotsRequestInvalid("body must not be empty")
+		return preparedDotsRequest{}, dotsRequestInvalid("body must not be empty")
 	}
 	if err := checkDotsRequestTemplate(in); err != nil {
 		// The template refuses with a plain, store-authored message. Wrapping
 		// here gives every rule the one reason-bearing path, so a rule added to
 		// the template carries its reason without touching this function.
-		return Task{}, dotsRequestInvalid(err.Error())
+		return preparedDotsRequest{}, dotsRequestInvalid(err.Error())
 	}
 	if err := CheckDotsChoice(in.Options); err != nil {
 		// The option rules are the decision request's, so their message carries
@@ -130,24 +173,24 @@ func (s *Store) CreateDotsRequest(ctx context.Context, by string, in DotsRequest
 		if !ok {
 			reason = err.Error()
 		}
-		return Task{}, dotsRequestInvalid(reason)
+		return preparedDotsRequest{}, dotsRequestInvalid(reason)
 	}
 	if err := rejectDotsChoiceSecrets(in.Options); err != nil {
-		return Task{}, err
+		return preparedDotsRequest{}, err
 	}
 	// The cited set is one set: the same keys in any order, with repeats, make
 	// the same digest and the same references (hk 6138).
 	in.DocKeys = canonicalDocKeys(in.DocKeys)
 	if len(in.DocKeys) > maxDotsRequestDocs {
-		return Task{}, dotsRequestInvalid("docs must name at most 20 document keys")
+		return preparedDotsRequest{}, dotsRequestInvalid("docs must name at most 20 document keys")
 	}
 	for _, key := range in.DocKeys {
 		if !ValidDocKey(key) {
-			return Task{}, dotsRequestInvalid("docs must name document keys of 1-512 bytes without \"..\" or a leading /")
+			return preparedDotsRequest{}, dotsRequestInvalid("docs must name document keys of 1-512 bytes without \"..\" or a leading /")
 		}
 	}
 	if _, invalid := dotsNotifyLanes(in.Body, lane); len(invalid) > 0 {
-		return Task{}, dotsRequestInvalid("the [알릴 레인] line names a lane that is not [A-Za-z0-9._-]{1,128}")
+		return preparedDotsRequest{}, dotsRequestInvalid("the [알릴 레인] line names a lane that is not [A-Za-z0-9._-]{1,128}")
 	}
 	var project *string
 	if in.Project != "" {
@@ -158,9 +201,9 @@ func (s *Store) CreateDotsRequest(ctx context.Context, by string, in DotsRequest
 		// The bounds are the intake validator's; a secret-like title or body
 		// keeps guard's own refusal.
 		if _, secret := guard.SecretPattern(err); secret {
-			return Task{}, err
+			return preparedDotsRequest{}, err
 		}
-		return Task{}, dotsRequestInvalid(strings.TrimPrefix(err.Error(), "invalid intake: "))
+		return preparedDotsRequest{}, dotsRequestInvalid(strings.TrimPrefix(err.Error(), "invalid intake: "))
 	}
 	digestParts := []string{in.Title, in.Body, lane, in.Project}
 	if in.Type != "" {
@@ -169,7 +212,7 @@ func (s *Store) CreateDotsRequest(ctx context.Context, by string, in DotsRequest
 	if len(in.Options) > 0 {
 		encoded, err := json.Marshal(in.Options)
 		if err != nil {
-			return Task{}, err
+			return preparedDotsRequest{}, err
 		}
 		digestParts = append(digestParts, string(encoded))
 	}
@@ -183,100 +226,102 @@ func (s *Store) CreateDotsRequest(ctx context.Context, by string, in DotsRequest
 	var sourceRef string
 	if in.IdempotencyKey != "" {
 		if !validSourceRef(in.IdempotencyKey) {
-			return Task{}, dotsRequestInvalid("idempotency key must be 1-512 bytes without control characters")
+			return preparedDotsRequest{}, dotsRequestInvalid("idempotency key must be 1-512 bytes without control characters")
 		}
 		if err := guard.Reject(in.IdempotencyKey); err != nil {
-			return Task{}, err
+			return preparedDotsRequest{}, err
 		}
-		sum := sha256.Sum256([]byte(by + "\x00" + in.IdempotencyKey))
-		sourceRef = "hk-" + hex.EncodeToString(sum[:])
+		sourceRef = keyedDotsRequestSourceRef(keyScope + "\x00" + in.IdempotencyKey)
 	} else {
 		var key [16]byte
 		if _, err := rand.Read(key[:]); err != nil {
-			return Task{}, err
+			return preparedDotsRequest{}, err
 		}
 		sourceRef = "hk-" + hex.EncodeToString(key[:])
 	}
-	var out Task
-	err := s.retryTx(ctx, func() error {
-		out = Task{}
-		tx, release, err := s.begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer release()
-		defer tx.Rollback(ctx)
-		if err = s.lockTx(ctx, tx, flowTaskMutationLockID); err != nil {
-			return err
-		}
-		if in.IdempotencyKey != "" {
-			existing, found, err := taskBySourceTx(ctx, tx, "dots", sourceRef)
-			if err != nil {
-				return err
-			}
-			if found {
-				var original string
-				if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT note FROM task_events WHERE task_id=$1 AND source='dots-request' AND source_ref=$2`, `SELECT note FROM task_events WHERE task_id=? AND source='dots-request' AND source_ref=?`), existing.ID, sourceRef).Scan(&original); err != nil {
-					return err
-				}
-				if original != requestDigest || deref(existing.TargetService) != in.TargetService {
-					return dotsRequestInvalid("idempotency key was already used with different input")
-				}
-				out = existing
-				return nil
-			}
-		}
-		x, err := insertTriageTaskTx(ctx, tx, item, "dots", sourceRef, taskLane, nil, by, time.Now().UTC())
-		if err != nil {
-			return err
-		}
-		// A declared option names pictures and videos this database holds; the
-		// check runs in the writing transaction, before the task is returned, so a
-		// request can never declare an option the operator cannot look at.
-		if s.dialect == mysqlDialect {
-			err = checkDecisionAttachmentsExistMySQL(ctx, tx, DecisionOptions{Options: in.Options})
-		} else {
-			err = checkDecisionAttachmentsExist(ctx, pgxTx(tx), DecisionOptions{Options: in.Options})
-		}
-		if err != nil {
-			return err
-		}
-		if err := s.enqueueYTIssueTx(ctx, tx, x); err != nil {
-			return err
-		}
-		if err = s.updateTaskReturningCore(ctx, tx, &x, x.ID, `UPDATE tasks SET state=$2,parent_lane=$3,started_triage_at=NULL,target_service=$4 WHERE id=$1 RETURNING `, []any{x.ID, StateBacklog, lane, nullIfEmpty(in.TargetService)},
-			`UPDATE tasks SET state=?,parent_lane=?,started_triage_at=NULL,target_service=? WHERE id=?`, []any{StateBacklog, lane, nullIfEmpty(in.TargetService), x.ID}); err != nil {
-			return err
-		}
-		if len(in.Options) > 0 {
-			declared, err := json.Marshal(DotsChoice{Options: in.Options})
-			if err != nil {
-				return err
-			}
-			if err := s.updateTaskReturningCore(ctx, tx, &x, x.ID, `UPDATE tasks SET refs=jsonb_set(refs,'{dots_choice}',$2::jsonb) WHERE id=$1 RETURNING `, []any{x.ID, string(declared)},
-				`UPDATE tasks SET refs=JSON_SET(refs,'$.dots_choice',CAST(? AS JSON)) WHERE id=?`, []any{string(declared), x.ID}); err != nil {
-				return err
-			}
-		}
-		if in.IdempotencyKey != "" {
-			if _, _, err := insertEvent(ctx, tx, taskEventInput{TaskID: x.ID, Kind: "source_event", By: by, Note: requestDigest, At: x.CreatedAt, Source: "dots-request", SourceRef: sourceRef}); err != nil {
-				return err
-			}
-		}
-		// A cited document that is not stored refuses the whole request: the
-		// transaction rolls back, so no half-recorded request is left behind.
-		for _, key := range in.DocKeys {
-			if _, err := addTaskDocRefTx(ctx, tx, x.ID, key, by, x.CreatedAt); err != nil {
-				return err
-			}
-		}
-		out = x
-		return tx.Commit(ctx)
-	})
-	if err != nil {
-		return Task{}, err
+	return preparedDotsRequest{
+		input: in, item: item, taskLane: taskLane, requesterLane: lane,
+		sourceRef: sourceRef, digest: requestDigest,
+	}, nil
+}
+
+// dotsRequestDigestTx checks for the source event written at request creation.
+func dotsRequestDigestTx(ctx context.Context, tx transaction, task Task) (string, bool, error) {
+	var digest string
+	err := tx.QueryRow(ctx, sqlFor(tx,
+		`SELECT note FROM task_events WHERE task_id=$1 AND kind='source_event' AND source='dots-request' AND source_ref=$2`,
+		`SELECT note FROM task_events WHERE task_id=? AND kind='source_event' AND source='dots-request' AND source_ref=?`),
+		task.ID, task.SourceRef).Scan(&digest)
+	if errors.Is(err, ErrNoRows) {
+		return "", false, nil
 	}
-	return out, nil
+	return digest, err == nil, err
+}
+
+// createDotsRequestTx requires the task-mutation lock.
+func (s *Store) createDotsRequestTx(ctx context.Context, tx transaction, by string, request preparedDotsRequest) (Task, bool, error) {
+	in, sourceRef := request.input, request.sourceRef
+	if in.IdempotencyKey != "" {
+		existing, found, err := taskBySourceTx(ctx, tx, "dots", sourceRef)
+		if err != nil {
+			return Task{}, false, err
+		}
+		if found {
+			original, issued, err := dotsRequestDigestTx(ctx, tx, existing)
+			if err != nil {
+				return Task{}, false, err
+			}
+			if !issued || original != request.digest || deref(existing.TargetService) != in.TargetService {
+				return Task{}, false, dotsRequestInvalid("idempotency key was already used with different input")
+			}
+			return existing, true, nil
+		}
+	}
+	x, err := insertTriageTaskTx(ctx, tx, request.item, "dots", sourceRef, request.taskLane, nil, by, time.Now().UTC())
+	if err != nil {
+		return Task{}, false, err
+	}
+	// A declared option names pictures and videos this database holds; the
+	// check runs in the writing transaction, before the task is returned, so a
+	// request can never declare an option the operator cannot look at.
+	if s.dialect == mysqlDialect {
+		err = checkDecisionAttachmentsExistMySQL(ctx, tx, DecisionOptions{Options: in.Options})
+	} else {
+		err = checkDecisionAttachmentsExist(ctx, pgxTx(tx), DecisionOptions{Options: in.Options})
+	}
+	if err != nil {
+		return Task{}, false, err
+	}
+	if err := s.enqueueYTIssueTx(ctx, tx, x); err != nil {
+		return Task{}, false, err
+	}
+	if err = s.updateTaskReturningCore(ctx, tx, &x, x.ID, `UPDATE tasks SET state=$2,parent_lane=$3,started_triage_at=NULL,target_service=$4 WHERE id=$1 RETURNING `, []any{x.ID, StateBacklog, request.requesterLane, nullIfEmpty(in.TargetService)},
+		`UPDATE tasks SET state=?,parent_lane=?,started_triage_at=NULL,target_service=? WHERE id=?`, []any{StateBacklog, request.requesterLane, nullIfEmpty(in.TargetService), x.ID}); err != nil {
+		return Task{}, false, err
+	}
+	if len(in.Options) > 0 {
+		declared, err := json.Marshal(DotsChoice{Options: in.Options})
+		if err != nil {
+			return Task{}, false, err
+		}
+		if err := s.updateTaskReturningCore(ctx, tx, &x, x.ID, `UPDATE tasks SET refs=jsonb_set(refs,'{dots_choice}',$2::jsonb) WHERE id=$1 RETURNING `, []any{x.ID, string(declared)},
+			`UPDATE tasks SET refs=JSON_SET(refs,'$.dots_choice',CAST(? AS JSON)) WHERE id=?`, []any{string(declared), x.ID}); err != nil {
+			return Task{}, false, err
+		}
+	}
+	if in.IdempotencyKey != "" {
+		if _, _, err := insertEvent(ctx, tx, taskEventInput{TaskID: x.ID, Kind: "source_event", By: by, Note: request.digest, At: x.CreatedAt, Source: "dots-request", SourceRef: sourceRef}); err != nil {
+			return Task{}, false, err
+		}
+	}
+	// A cited document that is not stored refuses the whole request: the
+	// transaction rolls back, so no half-recorded request is left behind.
+	for _, key := range in.DocKeys {
+		if _, err := addTaskDocRefTx(ctx, tx, x.ID, key, by, x.CreatedAt); err != nil {
+			return Task{}, false, err
+		}
+	}
+	return x, false, nil
 }
 
 // canonicalDocKeys returns the cited keys sorted and without repeats. It copies

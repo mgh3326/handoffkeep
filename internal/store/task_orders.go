@@ -53,6 +53,8 @@ var (
 	// ErrOrderNotOpen refuses an ack of a withdrawn order, or a withdraw of an
 	// acknowledged one: the lane wait clears once.
 	ErrOrderNotOpen = errors.New("order_not_open")
+	// ErrOrderNoTarget refuses issuing a request from an untargeted order.
+	ErrOrderNoTarget = errors.New("order_no_target")
 	// ErrOrderNotFound is an ack or withdraw of an order that does not exist.
 	ErrOrderNotFound = errors.New("order_not_found")
 	// ErrOrderInvalid is a malformed order write: words, key, actor, channel,
@@ -310,8 +312,12 @@ func (s *Store) queueTaskOrderNotice(ctx context.Context, tx transaction, x Task
 		trust = "relayed"
 	}
 	taskID := strconv.FormatInt(x.ID, 10)
-	body := fmt.Sprintf("%s | 운영자 지시: %q | 채널: %s (%s) | 승인(머지, 배포, 비용, 시크릿, 정책)은 포함하지 않음 | 확인: handoffkeep tasks order-ack %s --comment <text>",
-		x.Title, in.Words, in.Channel, trust, orderID)
+	body := fmt.Sprintf("%s | 운영자 지시: %q | 채널: %s (%s) | 승인(머지, 배포, 비용, 시크릿, 정책)은 포함하지 않음",
+		x.Title, in.Words, in.Channel, trust)
+	if in.TargetService != "" {
+		body += fmt.Sprintf(" | 실행 서비스: %s | 요청 발행: handoffkeep tasks order-request %s --title <t> --body <b>", in.TargetService, orderID)
+	}
+	body += " | 확인: handoffkeep tasks order-ack " + orderID + " --comment <text>"
 	if base := s.decisionConsoleURL(); base != "" {
 		body += " | " + base + "/ui/tasks/" + taskID
 	}
@@ -323,14 +329,14 @@ func (s *Store) queueTaskOrderNotice(ctx context.Context, tx transaction, x Task
 // order of lockorder.go: the task-mutation lock, then the task row, then the
 // order row. It returns the task and the order as stored.
 func (s *Store) lockTaskOrderTx(ctx context.Context, tx transaction, orderID string, commentLock bool) (Task, TaskOrder, error) {
+	if err := s.lockTx(ctx, tx, flowTaskMutationLockID); err != nil {
+		return Task{}, TaskOrder{}, err
+	}
 	var taskID int64
 	if err := tx.QueryRow(ctx, s.orderSQL(`SELECT task_id FROM task_orders WHERE id=$1`), orderID).Scan(&taskID); err != nil {
 		if errors.Is(err, ErrNoRows) {
 			return Task{}, TaskOrder{}, ErrOrderNotFound
 		}
-		return Task{}, TaskOrder{}, err
-	}
-	if err := s.lockTx(ctx, tx, flowTaskMutationLockID); err != nil {
 		return Task{}, TaskOrder{}, err
 	}
 	if commentLock {
@@ -353,6 +359,66 @@ func (s *Store) lockTaskOrderTx(ctx context.Context, tx transaction, orderID str
 		return Task{}, TaskOrder{}, err
 	}
 	return x, o, nil
+}
+
+func taskOrderRequestKey(orderID string) string { return "task-order/" + orderID }
+
+// IssueTaskOrderRequest files one request addressed to the order's target
+// service on behalf of its receiving lane. Replays share the order's key
+// across callers, and report whether the request already existed.
+func (s *Store) IssueTaskOrderRequest(ctx context.Context, orderID, by string, in DotsRequestInput) (Task, bool, error) {
+	if !ValidTaskOrderID(orderID) || by == "" || !validText(by, 128) {
+		return Task{}, false, dotsRequestInvalid("issuing a request needs an order id and an actor")
+	}
+	key := taskOrderRequestKey(orderID)
+	if in.IdempotencyKey != "" && in.IdempotencyKey != key {
+		return Task{}, false, dotsRequestInvalid("idempotency key must match the order")
+	}
+	var request Task
+	var replayed bool
+	err := s.retryTx(ctx, func() error {
+		tx, release, err := s.begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+		defer tx.Rollback(ctx)
+		task, order, err := s.lockTaskOrderTx(ctx, tx, orderID, false)
+		if err != nil {
+			return err
+		}
+		if order.WithdrawnAt != nil {
+			return ErrOrderNotOpen
+		}
+		if order.TargetService == nil {
+			return ErrOrderNoTarget
+		}
+		if in.TargetService != "" && in.TargetService != *order.TargetService {
+			return dotsRequestInvalid("target service must match the order")
+		}
+		input := in
+		input.TargetService = *order.TargetService
+		input.IdempotencyKey = key
+		input.RequesterLane = order.TargetLane
+		// An empty key scope is reserved here. Standalone requests always
+		// scope their keys to a nonempty actor.
+		prepared, err := prepareDotsRequest(by, "", input)
+		if err != nil {
+			return err
+		}
+		request, replayed, err = s.createDotsRequestTx(ctx, tx, by, prepared)
+		if err != nil || replayed {
+			return err
+		}
+		if _, err := addRelationTx(ctx, tx, task.ID, RelationRelated, request.ID, by, request.CreatedAt); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
+	if err != nil {
+		return Task{}, false, err
+	}
+	return request, replayed, nil
 }
 
 // AckTaskOrder records that the target lane has read the order: acked_at, who
@@ -385,6 +451,22 @@ func (s *Store) AckTaskOrder(ctx context.Context, orderID, actor, comment string
 		if o.AckedAt == nil {
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			body := "[hk] 진행 지시 " + orderID + " 확인 by " + actor + ": " + comment
+			if o.TargetService != nil {
+				sourceRef := keyedDotsRequestSourceRef("\x00" + taskOrderRequestKey(orderID))
+				request, found, err := taskBySourceTx(ctx, tx, "dots", sourceRef)
+				if err != nil {
+					return err
+				}
+				if found && deref(request.TargetService) == *o.TargetService {
+					_, issued, err := dotsRequestDigestTx(ctx, tx, request)
+					if err != nil {
+						return err
+					}
+					if issued {
+						body += fmt.Sprintf(" | 요청: hk %d", request.ID)
+					}
+				}
+			}
 			// The comment is a savepoint: when it cannot be written (a
 			// YouTrack enqueue fails) the ack still clears the lane wait, and
 			// the task event below carries the lane's comment.

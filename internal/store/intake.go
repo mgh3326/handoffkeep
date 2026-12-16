@@ -161,7 +161,17 @@ func checkIntakeHeader(source, sourceRef, lane, by string) error {
 	if by == "" || !validName(by) {
 		return errors.New("invalid intake: created_by")
 	}
+	if err := checkGenericSourceRef(source, sourceRef); err != nil {
+		return err
+	}
 	return guard.Reject(sourceRef)
+}
+
+func checkGenericSourceRef(source, ref string) error {
+	if source == "dots" && strings.HasPrefix(ref, "hk-") {
+		return dotsRequestInvalid("source ref reserved for dots requests")
+	}
+	return nil
 }
 
 // taskBySourceQuery is the (source, source_ref) lookup. Both indexes that
@@ -465,8 +475,12 @@ func checkTicketSet(in TicketSetInput) error {
 		if !validName(c.Ref) {
 			return ticketSetInvalid("child %d needs a ref matching [A-Za-z0-9._-]{1,128}", i+1)
 		}
-		if !validSourceRef(childSourceRef(in.SourceRef, c.Ref)) {
+		ref := childSourceRef(in.SourceRef, c.Ref)
+		if !validSourceRef(ref) {
 			return ticketSetInvalid("source_ref/ref of child %s is longer than 512 bytes", c.Ref)
+		}
+		if err := checkGenericSourceRef(in.Source, ref); err != nil {
+			return err
 		}
 		if _, dup := refs[c.Ref]; dup {
 			return ticketSetInvalid("ref %s is used twice", c.Ref)
