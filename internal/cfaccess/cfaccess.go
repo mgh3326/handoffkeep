@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,7 @@ const maxKeyAge = 24 * time.Hour
 type Config struct {
 	TeamDomain          string
 	AUD                 string
+	ExtraAUDs           []string
 	AllowedEmails       []string
 	AllowedServiceNames []string
 	Issuer              string
@@ -37,16 +39,17 @@ type Config struct {
 }
 
 // Identity is the allowlisted principal carried by an Access assertion. Exactly
-// one field is populated: email identities take precedence over service names.
+// one of Email and ServiceName is populated. AUD is the matched configured audience.
 type Identity struct {
 	Email       string
 	ServiceName string
+	AUD         string
 }
 
 // Verifier owns the short-lived JWKS cache used by one UI handler.
 type Verifier struct {
 	issuer         string
-	aud            string
+	audiences      map[string]struct{}
 	certs          string
 	client         *http.Client
 	ttl            time.Duration
@@ -69,6 +72,17 @@ func New(config Config) (*Verifier, error) {
 	aud := strings.TrimSpace(config.AUD)
 	if team == "" || aud == "" {
 		return nil, errors.New("Cloudflare Access configuration is incomplete")
+	}
+	audiences := map[string]struct{}{aud: {}}
+	for _, extra := range config.ExtraAUDs {
+		extra = strings.TrimSpace(extra)
+		if extra == "" {
+			return nil, errors.New("Cloudflare Access extra audience is empty")
+		}
+		if _, exists := audiences[extra]; exists {
+			return nil, errors.New("Cloudflare Access audience is duplicated")
+		}
+		audiences[extra] = struct{}{}
 	}
 	allowed := make(map[string]struct{}, len(config.AllowedEmails))
 	for _, email := range config.AllowedEmails {
@@ -103,7 +117,7 @@ func New(config Config) (*Verifier, error) {
 	if ttl <= 0 {
 		ttl = 10 * time.Minute
 	}
-	return &Verifier{issuer: issuer, aud: aud, certs: certs, client: client, ttl: ttl, allowed: allowed, allowedService: allowedService}, nil
+	return &Verifier{issuer: issuer, audiences: audiences, certs: certs, client: client, ttl: ttl, allowed: allowed, allowedService: allowedService}, nil
 }
 
 // Authenticate verifies the assertion in r. It intentionally returns no
@@ -139,20 +153,36 @@ func (v *Verifier) AuthenticatedIdentity(r *http.Request) (Identity, bool) {
 			return nil, errors.New("missing signing key")
 		}
 		return v.keyFor(r.Context(), kid)
-	}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithAudience(v.aud), jwt.WithIssuer(v.issuer), jwt.WithExpirationRequired())
+	}, jwt.WithValidMethods([]string{"RS256"}), jwt.WithIssuer(v.issuer), jwt.WithExpirationRequired())
 	if err != nil {
+		return Identity{}, false
+	}
+	tokenAudiences, err := claims.GetAudience()
+	if err != nil {
+		return Identity{}, false
+	}
+	var matched string
+	for configured := range v.audiences {
+		if slices.Contains(tokenAudiences, configured) {
+			if matched != "" {
+				return Identity{}, false
+			}
+			matched = configured
+		}
+	}
+	if matched == "" {
 		return Identity{}, false
 	}
 	if email, ok := claims["email"].(string); ok {
 		email = strings.TrimSpace(email)
 		if _, allowed := v.allowed[asciiLower(email)]; allowed {
-			return Identity{Email: email}, true
+			return Identity{Email: email, AUD: matched}, true
 		}
 	}
 	if serviceName, ok := claims["common_name"].(string); ok {
 		serviceName = strings.TrimSpace(serviceName)
 		if _, allowed := v.allowedService[asciiLower(serviceName)]; allowed {
-			return Identity{ServiceName: serviceName}, true
+			return Identity{ServiceName: serviceName, AUD: matched}, true
 		}
 	}
 	return Identity{}, false
