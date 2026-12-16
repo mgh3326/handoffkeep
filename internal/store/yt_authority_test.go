@@ -399,7 +399,7 @@ func TestYTAuthorityDotsReply(t *testing.T) {
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
 	reply := func(key, body string) error {
-		_, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "PROGRESS", Body: body, IdempotencyKey: key, RunToken: started.RunToken})
+		_, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "PROGRESS", Body: body, IdempotencyKey: key, RunToken: started.RunToken})
 		return err
 	}
 	s.SetYTCommentsMode(YTCommentsCanary)

@@ -27,8 +27,8 @@ func TestDotsInboxCallRecordsRead(t *testing.T) {
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 	for i := 0; i < 2; i++ {
-		if _, failed := toolText(t, session, "dots_inbox", map[string]any{}); failed {
-			t.Fatal("dots_inbox failed")
+		if text, failed := toolText(t, session, "dots_inbox", map[string]any{}); !failed || !strings.Contains(text, "service_required") {
+			t.Fatalf("dots_inbox failed=%v text=%s", failed, text)
 		}
 	}
 	reads, err := st.ListDotsInboxReads(ctx, time.Time{}, 10)
@@ -39,7 +39,7 @@ func TestDotsInboxCallRecordsRead(t *testing.T) {
 		t.Fatalf("reads = %+v", reads)
 	}
 	for _, x := range reads {
-		if x.Principal != "tester" || x.Listed != 1 || x.Result != "ok" || x.ReadAt.IsZero() {
+		if x.Principal != "tester" || x.Listed != 0 || x.Result != "refused" || x.ReadAt.IsZero() {
 			t.Fatalf("read = %+v", x)
 		}
 	}
@@ -57,7 +57,7 @@ func TestDotsInboxErrorRecordsRead(t *testing.T) {
 	if _, err := pool.Exec(ctx, `DELETE FROM documents WHERE key=$1`, key); err != nil {
 		t.Fatal(err)
 	}
-	o := operatorTools{service: api.Service{Store: st}, principal: principal{Actor: "operator:x@example.com", Channel: ChannelChatGPT, Access: true}}
+	o := operatorTools{service: api.Service{Store: st}, principal: principal{Actor: "operator:x@example.com", Channel: ChannelChatGPT, Access: true, Service: "dots"}}
 	if _, _, err := o.dotsInbox(ctx, nil, dotsInboxInput{}); err == nil {
 		t.Fatal("dots_inbox succeeded without its body document")
 	}

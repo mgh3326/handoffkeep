@@ -106,6 +106,8 @@ func validEventKey(key string) bool {
 // Verified are set by the calling handler from the authenticated request,
 // never from a request body.
 type ResolveDecisionInput struct {
+	Service string `json:"-"`
+	ViaMCP  bool   `json:"-"`
 	// TaskID is optional: the task whose request is addressed. Absent, it is
 	// the task named by RequestID. A RequestID that belongs to another task is
 	// superseded for this one, as a stale id always was.
@@ -413,6 +415,11 @@ func (s *Store) resolveDecisionOnce(ctx context.Context, in ResolveDecisionInput
 		return ResolveDecisionOutcome{}, err
 	}
 
+	target, request := serviceRequestTarget(x)
+	if in.ViaMCP && request && target != in.Service {
+		return ResolveDecisionOutcome{}, ErrServiceRequired
+	}
+
 	// A replay answers what the first delivery got, even after a newer
 	// revision exists, so the key is looked up before any classification.
 	replay, found, err := replayDecisionAttempt(ctx, tx, in, eventKey, hash, x)
@@ -425,7 +432,7 @@ func (s *Store) resolveDecisionOnce(ctx context.Context, in ResolveDecisionInput
 	// A previous release may write a QUESTION row during blue-green with no
 	// owner column; classify this task's rows before closing its request
 	// (hk 5000). MySQL has no previous release, so its rows always have one.
-	if s.dialect != mysqlDialect && x.Lane == "dots" && IsHKDotsRequest(x) {
+	if s.dialect != mysqlDialect && request {
 		if err = classifyDotsQuestionsTx(ctx, pgxTx(tx), x.ID); err != nil {
 			return ResolveDecisionOutcome{}, err
 		}
@@ -683,7 +690,7 @@ func (s *Store) resolveDecisionOnce(ctx context.Context, in ResolveDecisionInput
 	// A dots QUESTION that asked for the operator belongs to this request;
 	// closing the request (answered, default_applied or withdrawn) closes those
 	// rows for display, while the plain path never selects them (hk 5000).
-	if x.Lane == "dots" && IsHKDotsRequest(x) {
+	if _, request := serviceRequestTarget(x); request {
 		if err = s.closeDotsAskOperatorQuestionsFlowTx(ctx, tx, x.ID, decidedBy(in, prov), in.Text, 0, now); err != nil {
 			return ResolveDecisionOutcome{}, err
 		}

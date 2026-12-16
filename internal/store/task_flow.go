@@ -189,7 +189,7 @@ func writeTaskTx(ctx context.Context, tx transaction, x Task) (Task, error) {
 // the task kind (the spawn rule); a job record can move it later. The guard
 // for entering started holds as before: a claim carries job_id or a recorded
 // no-job reason.
-func (s *Store) claimTaskTx(ctx context.Context, tx transaction, id int64, by, jobID, noJob string) (Task, error) {
+func (s *Store) claimTaskTx(ctx context.Context, tx transaction, id int64, by, jobID, noJob, service string) (Task, error) {
 	if !validText(by, 128) || by == "" {
 		return Task{}, errors.New("invalid task claimant")
 	}
@@ -217,6 +217,9 @@ func (s *Store) claimTaskTx(ctx context.Context, tx transaction, id int64, by, j
 			return Task{}, ErrTaskConflict
 		}
 		return Task{}, err
+	}
+	if x.TargetService != nil && *x.TargetService != service {
+		return Task{}, ErrServiceRequestConflict
 	}
 	// Match the claim path's key-presence exclusion, including malformed/null refs.
 	if hasDisposition {
@@ -486,6 +489,9 @@ func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, 
 	action, to, err := resolveTransitionTarget(x, in.To)
 	if err != nil {
 		return Task{}, err
+	}
+	if x.TargetService != nil && action == actMove && IsStartedState(to) && !IsStartedState(x.State) {
+		return Task{}, ErrServiceRequestConflict
 	}
 	// refs.pr is one full PR URL whatever the target (hk 4844): a bare number
 	// takes the project's repo, or the transition is refused. A triage exit

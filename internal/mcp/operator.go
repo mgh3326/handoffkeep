@@ -871,7 +871,7 @@ func (o operatorTools) decisionAnswer(ctx context.Context, _ *gmcp.CallToolReque
 		RequestID: requestID, Kind: store.DecisionRequestAnswered, Option: option, Text: text,
 		Channel: o.principal.decisionChannel(), Actor: o.principal.Actor, Verified: o.principal.Access,
 		Provenance: strings.TrimSpace(in.Provenance), OperatorQuote: in.OperatorQuote, DecisionRef: strings.TrimSpace(in.DecisionRef),
-		EventKey: eventKey, Audit: &write,
+		EventKey: eventKey, Audit: &write, Service: o.principal.Service, ViaMCP: true,
 	})
 	if err != nil {
 		return nil, nil, err

@@ -32,7 +32,7 @@ func TestDotsAnswerAPI(t *testing.T) {
 	}
 
 	// Open dots QUESTION
-	started, err := st.ReplyDots(t.Context(), "dots", "chatgpt", store.DotsReplyInput{
+	started, err := st.ReplyDots(t.Context(), "dots", "chatgpt", "dots", store.DotsReplyInput{
 		TaskID:            task.ID,
 		Kind:              "START",
 		Body:              "Starting",
@@ -42,7 +42,7 @@ func TestDotsAnswerAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.ReplyDots(t.Context(), "dots", "chatgpt", store.DotsReplyInput{
+	if _, err := st.ReplyDots(t.Context(), "dots", "chatgpt", "dots", store.DotsReplyInput{
 		TaskID:         task.ID,
 		Kind:           "QUESTION",
 		Body:           "Which option?",
@@ -93,12 +93,12 @@ func TestDotsAnswerPlainQuestionAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	revision := task.UpdatedAt
-	start, err := st.ReplyDots(ctx, "operator:test@example.com", "chatgpt", store.DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Starting", IdempotencyKey: "start", ExpectedUpdatedAt: &revision})
+	start, err := st.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", store.DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Starting", IdempotencyKey: "start", ExpectedUpdatedAt: &revision})
 	if err != nil {
 		t.Fatalf("start=%+v err=%v", start, err)
 	}
 	for _, q := range []struct{ key, body string }{{"question-1", "Which first?"}, {"question-2", "Which second?"}} {
-		if _, err := st.ReplyDots(ctx, "operator:test@example.com", "chatgpt", store.DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: q.body, IdempotencyKey: q.key, RunToken: start.RunToken}); err != nil {
+		if _, err := st.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", store.DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: q.body, IdempotencyKey: q.key, RunToken: start.RunToken}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -171,6 +171,8 @@ var errorRules = []errorRule{
 	{store.ErrVerificationExists, http.StatusConflict, "verification_exists", false},
 	{store.ErrInvalidChangeWrite, http.StatusBadRequest, "invalid_context", true},
 	{store.ErrInvalidPlacement, http.StatusBadRequest, "invalid_context", true},
+	{store.ErrServiceRequired, http.StatusForbidden, "service_required", false},
+	{store.ErrServiceRequestConflict, http.StatusConflict, "service_request_conflict", false},
 	{store.ErrDotsRequestInvalid, http.StatusBadRequest, "invalid_context", true},
 	{store.ErrDotsResultNotFound, http.StatusNotFound, "not_found", false},
 	{store.ErrDotsAdoptionFinal, http.StatusConflict, "dots_adoption_final", false},

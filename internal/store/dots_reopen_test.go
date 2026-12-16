@@ -15,7 +15,7 @@ func TestDotsReopenEndsTheRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, _ := startDotsRun(t, s, task.ID, "start-1")
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "finish", RunToken: first.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "finish", RunToken: first.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.transitionTask(ctx, task.ID, TransitionInput{To: StateUnstarted, By: "operator:test@example.com", Note: "reopened for a second look"}, true); err != nil {
@@ -25,17 +25,17 @@ func TestDotsReopenEndsTheRun(t *testing.T) {
 	if err != nil || !found || current.ClaimedBy != "" {
 		t.Fatalf("after reopen claimed_by=%q found=%v err=%v", current.ClaimedBy, found, err)
 	}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "PROGRESS", Body: "Old run", IdempotencyKey: "old-progress", RunToken: first.RunToken}); !errors.Is(err, ErrDotsRunTokenMismatch) {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "PROGRESS", Body: "Old run", IdempotencyKey: "old-progress", RunToken: first.RunToken}); !errors.Is(err, ErrDotsRunTokenMismatch) {
 		t.Fatalf("old run after reopen: %v", err)
 	}
 	second, _ := startDotsRun(t, s, task.ID, "start-2")
 	if second.RunToken == first.RunToken {
 		t.Fatal("the new run reused the old token")
 	}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "PROGRESS", Body: "New run", IdempotencyKey: "new-progress", RunToken: second.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "PROGRESS", Body: "New run", IdempotencyKey: "new-progress", RunToken: second.RunToken}); err != nil {
 		t.Fatalf("new run: %v", err)
 	}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "PROGRESS", Body: "Old run again", IdempotencyKey: "old-again", RunToken: first.RunToken}); !errors.Is(err, ErrDotsRunTokenMismatch) {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "PROGRESS", Body: "Old run again", IdempotencyKey: "old-again", RunToken: first.RunToken}); !errors.Is(err, ErrDotsRunTokenMismatch) {
 		t.Fatalf("old run after restart: %v", err)
 	}
 	var active int

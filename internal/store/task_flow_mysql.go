@@ -109,7 +109,7 @@ func (s *Store) mirrorTaskDecisionsFlowTx(ctx context.Context, tx transaction, b
 // call waits for the dots area (B6), whose helper still takes pgx.Tx.
 func (s *Store) supersedeDotsRunTokensFlowTx(ctx context.Context, tx transaction, x Task, now time.Time) error {
 	if s.dialect == mysqlDialect {
-		if IsHKDotsRequest(x) {
+		if _, request := serviceRequestTarget(x); request {
 			_, err := supersedeDotsRunTokensTx(ctx, tx, x.ID, now)
 			return err
 		}

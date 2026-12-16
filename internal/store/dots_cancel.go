@@ -90,7 +90,7 @@ func (s *Store) cancelDotsRequestOnce(ctx context.Context, taskID int64, by stri
 		}
 		return Task{}, err
 	}
-	if x.Lane != "dots" || !IsHKDotsRequest(x) {
+	if _, request := serviceRequestTarget(x); !request {
 		return Task{}, dotsRequestInvalid("this task is not an hk dots request")
 	}
 	if x.ParentLane != lane {

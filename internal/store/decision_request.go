@@ -899,7 +899,7 @@ func (s *Store) recordDecisionRequestFlowTx(ctx context.Context, tx transaction,
 	// A superseding request replaces the open one. Its ask_operator QUESTION
 	// rows must not stay open, or a targeted answer could resolve the new
 	// request with text meant for the old question (hk 5000).
-	if current != nil && in.Supersedes != "" && x.Lane == "dots" && IsHKDotsRequest(x) {
+	if _, request := serviceRequestTarget(x); current != nil && in.Supersedes != "" && request {
 		if err = s.closeDotsAskOperatorQuestionsFlowTx(ctx, tx, taskID, by, "", 0, now); err != nil {
 			return DecisionRequestResult{}, err
 		}

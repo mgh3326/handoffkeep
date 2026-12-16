@@ -40,7 +40,7 @@ func (o operatorTools) dotsReply(ctx context.Context, _ *gmcp.CallToolRequest, i
 	if os.Getenv("HANDOFFKEEP_DOTS_REPLY_WRITES") != "on" {
 		return nil, nil, errors.New("dots_reply_writes_disabled")
 	}
-	result, err := o.service.Store.ReplyDots(ctx, o.principal.Actor, o.principal.Channel, in)
+	result, err := o.service.Store.ReplyDots(ctx, o.principal.Actor, o.principal.Channel, o.principal.Service, in)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -97,8 +97,11 @@ func dotsAttachmentView(a store.Attachment) attachmentView {
 func (o operatorTools) dotsInbox(ctx context.Context, _ *gmcp.CallToolRequest, in dotsInboxInput) (callResult *gmcp.CallToolResult, aux any, callErr error) {
 	listed := 0
 	defer func() { o.recordDotsInboxRead(ctx, listed, callErr) }()
+	if o.principal.Service == "" {
+		return nil, nil, store.ErrServiceRequired
+	}
 	limit := clampLimit(in.Limit, 20, 100)
-	tasks, err := o.service.Store.DotsInbox(ctx, in.Cursor, limit)
+	tasks, err := o.service.Store.DotsInbox(ctx, o.principal.Service, in.Cursor, limit)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -154,7 +157,7 @@ func (o operatorTools) dotsInbox(ctx context.Context, _ *gmcp.CallToolRequest, i
 	}
 	// One read for the whole page: every request task and the tasks its body
 	// names, never one query per entry.
-	rows, err := o.service.Store.ListTaskAttachmentsByRefs(ctx, refs, dotsInboxAttachmentLimit+1)
+	rows, err := o.service.Store.ListDotsInboxAttachments(ctx, o.principal.Service, refs, dotsInboxAttachmentLimit+1)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -191,7 +194,9 @@ func (o operatorTools) dotsInbox(ctx context.Context, _ *gmcp.CallToolRequest, i
 // went away. A failed record never fails the read; it logs its own event.
 func (o operatorTools) recordDotsInboxRead(ctx context.Context, listed int, callErr error) {
 	result := "ok"
-	if callErr != nil {
+	if errors.Is(callErr, store.ErrServiceRequired) {
+		result = "refused"
+	} else if callErr != nil {
 		result = dotsInboxReadResult(callErr)
 	}
 	if o.service.Store != nil && o.principal.Actor != "" {

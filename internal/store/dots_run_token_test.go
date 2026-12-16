@@ -16,7 +16,7 @@ func startDotsRun(t *testing.T, s *Store, taskID int64, key string) (DotsReplyRe
 		t.Fatalf("task found=%v err=%v", found, err)
 	}
 	revision := current.UpdatedAt
-	got, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: taskID, Kind: "START", Body: "Starting", IdempotencyKey: key, ExpectedUpdatedAt: &revision})
+	got, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: taskID, Kind: "START", Body: "Starting", IdempotencyKey: key, ExpectedUpdatedAt: &revision})
 	if err != nil || got.RunToken == "" {
 		t.Fatalf("start=%+v err=%v", got, err)
 	}
@@ -48,15 +48,15 @@ func TestDotsReplyRunTokenRefusedBeforeState(t *testing.T) {
 	var s Store
 	ctx := t.Context()
 	in := DotsReplyInput{TaskID: 1, Kind: "PROGRESS", Body: "Found a lead", IdempotencyKey: "progress"}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", in); !errors.Is(err, ErrDotsRunTokenRequired) {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in); !errors.Is(err, ErrDotsRunTokenRequired) {
 		t.Fatalf("no token: %v", err)
 	}
 	in.RunToken = "not-a-token"
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", in); !errors.Is(err, ErrDotsRunTokenMismatch) {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in); !errors.Is(err, ErrDotsRunTokenMismatch) {
 		t.Fatalf("malformed token: %v", err)
 	}
 	takeover := DotsReplyInput{TaskID: 1, Kind: "PROGRESS", Body: "Found a lead", IdempotencyKey: "progress", RunToken: strings.Repeat("a", 64), Takeover: true}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", takeover); err == nil || err.Error() != "invalid dots reply" {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", takeover); err == nil || err.Error() != "invalid dots reply" {
 		t.Fatalf("takeover on a non-START reply: %v", err)
 	}
 }
@@ -76,11 +76,11 @@ func TestDotsRunTokenGatesLaterReplies(t *testing.T) {
 		t.Fatalf("issued after start=%v err=%v", issued, err)
 	}
 	progress := DotsReplyInput{TaskID: task.ID, Kind: "PROGRESS", Body: "Found a lead", IdempotencyKey: "progress"}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", progress); !errors.Is(err, ErrDotsRunTokenRequired) {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", progress); !errors.Is(err, ErrDotsRunTokenRequired) {
 		t.Fatalf("missing token: %v", err)
 	}
 	progress.RunToken = strings.Repeat("0", 64)
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", progress); !errors.Is(err, ErrDotsRunTokenMismatch) {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", progress); !errors.Is(err, ErrDotsRunTokenMismatch) {
 		t.Fatalf("wrong token: %v", err)
 	}
 	// A refused reply leaves no comment behind: only START's comment exists.
@@ -89,11 +89,11 @@ func TestDotsRunTokenGatesLaterReplies(t *testing.T) {
 		t.Fatalf("replies after refusals=%+v err=%v", replies, err)
 	}
 	progress.RunToken = start.RunToken
-	first, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", progress)
+	first, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", progress)
 	if err != nil || first.Duplicate || first.RunToken != "" {
 		t.Fatalf("first=%+v err=%v", first, err)
 	}
-	again, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", progress)
+	again, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", progress)
 	if err != nil || !again.Duplicate || again.DocumentKey != first.DocumentKey {
 		t.Fatalf("replay=%+v err=%v", again, err)
 	}
@@ -116,24 +116,24 @@ func TestDotsSecondStartNeedsTakeover(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A plain START on a started request is refused, not a silent second run.
-	_, err = s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Starting again", IdempotencyKey: "start-2", ExpectedUpdatedAt: &current.UpdatedAt})
+	_, err = s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Starting again", IdempotencyKey: "start-2", ExpectedUpdatedAt: &current.UpdatedAt})
 	if !errors.Is(err, ErrTaskConflict) || !strings.Contains(err.Error(), "already claimed") {
 		t.Fatalf("second start: %v", err)
 	}
-	second, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Taking over", IdempotencyKey: "takeover-1", ExpectedUpdatedAt: &current.UpdatedAt, Takeover: true})
+	second, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Taking over", IdempotencyKey: "takeover-1", ExpectedUpdatedAt: &current.UpdatedAt, Takeover: true})
 	if err != nil || second.Duplicate || second.RunToken == "" || second.RunToken == first.RunToken {
 		t.Fatalf("takeover=%+v err=%v", second, err)
 	}
 	// The superseded run is refused; the new run is accepted.
-	_, err = s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "PROGRESS", Body: "Old run", IdempotencyKey: "old-progress", RunToken: first.RunToken})
+	_, err = s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "PROGRESS", Body: "Old run", IdempotencyKey: "old-progress", RunToken: first.RunToken})
 	if !errors.Is(err, ErrDotsRunTokenMismatch) {
 		t.Fatalf("superseded token: %v", err)
 	}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "PROGRESS", Body: "New run", IdempotencyKey: "new-progress", RunToken: second.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "PROGRESS", Body: "New run", IdempotencyKey: "new-progress", RunToken: second.RunToken}); err != nil {
 		t.Fatalf("new token: %v", err)
 	}
 	// Replaying the first START returns its own first result, token included.
-	replay, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Starting", IdempotencyKey: "start-1", ExpectedUpdatedAt: &firstRevision})
+	replay, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Starting", IdempotencyKey: "start-1", ExpectedUpdatedAt: &firstRevision})
 	if err != nil || !replay.Duplicate || replay.RunToken != first.RunToken {
 		t.Fatalf("start replay=%+v err=%v", replay, err)
 	}
@@ -155,7 +155,7 @@ func TestDotsTakeoverRefusedWhenNotStarted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Taking over", IdempotencyKey: "takeover", ExpectedUpdatedAt: &task.UpdatedAt, Takeover: true})
+	_, err = s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Taking over", IdempotencyKey: "takeover", ExpectedUpdatedAt: &task.UpdatedAt, Takeover: true})
 	if !errors.Is(err, ErrTaskConflict) || !strings.Contains(err.Error(), "not started") {
 		t.Fatalf("takeover of an unstarted request: %v", err)
 	}
