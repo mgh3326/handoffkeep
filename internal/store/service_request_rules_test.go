@@ -1,0 +1,191 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func init() {
+	registerTaskAreaCase("dots/service_inbox_and_general_mutations", serviceRequestInboxAndMutations)
+	registerTaskAreaCase("dots/service_replies", serviceRequestReplies)
+}
+
+func serviceRequestFixture(t *testing.T, s *Store, service, key string) (Task, DotsRequestInput) {
+	t.Helper()
+	in := DotsRequestInput{Title: "Review", Body: "Review the work", RequesterLane: "requester", TargetService: service, IdempotencyKey: key}
+	x, err := s.CreateDotsRequest(t.Context(), "requester", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return x, in
+}
+
+func serviceRequestInboxAndMutations(t *testing.T, s *Store) {
+	ctx := t.Context()
+	legacy, _ := serviceRequestFixture(t, s, "", "legacy")
+	duet, in := serviceRequestFixture(t, s, "duet", "duet")
+	explicit, _ := serviceRequestFixture(t, s, "dots", "dots")
+
+	page := func(service string, after int64, want ...int64) {
+		t.Helper()
+		rows, err := s.DotsInbox(ctx, service, after, 1)
+		if err != nil || len(rows) != len(want) || (len(want) != 0 && rows[0].ID != want[0]) {
+			t.Fatalf("%s after %d: rows=%+v err=%v want=%v", service, after, rows, err, want)
+		}
+	}
+	page("dots", 0, legacy.ID)
+	page("dots", legacy.ID, explicit.ID)
+	page("dots", explicit.ID)
+	page("duet", 0, duet.ID)
+	page("duet", duet.ID)
+	for service, other := range map[string]int64{"dots": duet.ID, "duet": legacy.ID} {
+		_, missing := s.DotsInbox(ctx, service, explicit.ID+1000, 1)
+		_, wrong := s.DotsInbox(ctx, service, other, 1)
+		if missing == nil || wrong == nil || missing.Error() != wrong.Error() {
+			t.Fatalf("%s: missing=%v wrong=%v", service, missing, wrong)
+		}
+	}
+
+	for i, task := range []Task{legacy, explicit, duet} {
+		file := attachmentFor(i + 1)
+		file.RefKind, file.RefID = "task", strconv.FormatInt(task.ID, 10)
+		if _, _, err := s.PutAttachment(ctx, file, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := []int64{legacy.ID, explicit.ID, duet.ID}
+	for service, want := range map[string]int{"dots": 2, "duet": 1} {
+		files, err := s.ListDotsInboxAttachments(ctx, service, ids, 1)
+		if err != nil || len(files) != want {
+			t.Fatalf("%s attachments=%+v err=%v", service, files, err)
+		}
+		for _, file := range files {
+			if (file.RefID == strconv.FormatInt(duet.ID, 10)) != (service == "duet") {
+				t.Fatalf("%s saw wrong attachment: %+v", service, file)
+			}
+		}
+	}
+
+	events, err := s.ListTaskEvents(ctx, duet.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.RelaneTask(ctx, duet.ID, "other", "worker", "move", true); !errors.Is(err, ErrServiceRequestConflict) {
+		t.Fatalf("relane: %v", err)
+	}
+	if _, err := s.ClaimTask(ctx, duet.ID, "worker", "job", ""); !errors.Is(err, ErrServiceRequestConflict) {
+		t.Fatalf("claim: %v", err)
+	}
+	if _, err := s.TransitionTask(ctx, duet.ID, StateDeveloping, "worker", "start", nil, "standalone"); !errors.Is(err, ErrServiceRequestConflict) {
+		t.Fatalf("transition: %v", err)
+	}
+	after, err := s.ListTaskEvents(ctx, duet.ID, 0, 100)
+	if err != nil || len(after) != len(events) {
+		t.Fatalf("events before=%d after=%d err=%v", len(events), len(after), err)
+	}
+	read, found, err := s.GetTask(ctx, duet.ID)
+	if err != nil || !found || read.Lane != duet.Lane || read.State != duet.State || !read.UpdatedAt.Equal(duet.UpdatedAt) {
+		t.Fatalf("targeted task was changed: %+v found=%v err=%v", read, found, err)
+	}
+	retry, err := s.CreateDotsRequest(ctx, "requester", in)
+	if err != nil || retry.ID != duet.ID {
+		t.Fatalf("request retry: %+v err=%v", retry, err)
+	}
+	for _, task := range []Task{read, retry} {
+		body, err := json.Marshal(task)
+		if err != nil || !strings.Contains(string(body), `"target_service":"duet"`) {
+			t.Fatalf("target is missing: %s err=%v", body, err)
+		}
+	}
+	if _, err := s.CancelDotsRequest(ctx, legacy.ID, "requester", DotsCancelInput{RequesterLane: "requester", Reason: "withdraw"}); err != nil {
+		t.Fatal(err)
+	}
+	page("dots", legacy.ID, explicit.ID)
+	legacy, _ = serviceRequestFixture(t, s, "", "legacy-general")
+	claimed, err := s.ClaimTask(ctx, legacy.ID, "worker", "job", "")
+	if err != nil || claimed.ClaimedBy != "worker" {
+		t.Fatalf("legacy claim: %+v err=%v", claimed, err)
+	}
+	moved, changed, err := s.RelaneTask(ctx, legacy.ID, "other", "worker", "move", true)
+	if err != nil || !changed || moved.Lane != "other" {
+		t.Fatalf("legacy relane: %+v changed=%v err=%v", moved, changed, err)
+	}
+	body, err := json.Marshal(moved)
+	if err != nil || strings.Contains(string(body), `"target_service"`) {
+		t.Fatalf("legacy relane JSON: %s err=%v", body, err)
+	}
+
+}
+
+func serviceRequestReplies(t *testing.T, s *Store) {
+	ctx := t.Context()
+	x, _ := serviceRequestFixture(t, s, "dots", "dots")
+	reply := func(service string, in DotsReplyInput) DotsReplyResult {
+		t.Helper()
+		out, err := s.ReplyDots(ctx, "operator", "chatgpt", service, in)
+		if service != "dots" {
+			if err == nil || err.Error() != "invalid dots request task" {
+				t.Fatalf("%s %s takeover=%v: %v", service, in.Kind, in.Takeover, err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	start := DotsReplyInput{TaskID: x.ID, Kind: "START", Body: "Starting", IdempotencyKey: "start", ExpectedUpdatedAt: &x.UpdatedAt}
+	reply("duet", start)
+	run := reply("dots", start)
+	reply("duet", start)
+	reply("", start)
+	current, found, err := s.GetTask(ctx, x.ID)
+	if err != nil || !found {
+		t.Fatalf("task found=%v err=%v", found, err)
+	}
+	takeover := DotsReplyInput{TaskID: x.ID, Kind: "START", Body: "Taking over", IdempotencyKey: "takeover", ExpectedUpdatedAt: &current.UpdatedAt, Takeover: true}
+	reply("duet", takeover)
+	question := DotsReplyInput{TaskID: x.ID, Kind: "QUESTION", Body: "Which direction?", IdempotencyKey: "question", RunToken: run.RunToken}
+	reply("duet", question)
+	result := DotsReplyInput{TaskID: x.ID, Kind: "RESULT", Body: "Finished", IdempotencyKey: "result", RunToken: run.RunToken}
+	reply("duet", result)
+	first := reply("dots", result)
+
+	counts := func() [3]int {
+		t.Helper()
+		var count [3]int
+		for i, table := range []string{"task_comments", "notification_outbox", "dots_run_tokens"} {
+			if err := s.db().QueryRow(ctx, "SELECT COUNT(*) FROM "+table).Scan(&count[i]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return count
+	}
+	before := counts()
+	replayedStart := reply("dots", start)
+	replayedResult := reply("dots", result)
+	if !replayedStart.Duplicate || replayedStart.RunToken != run.RunToken ||
+		!replayedResult.Duplicate || replayedResult.DocumentKey != first.DocumentKey || replayedResult.State != first.State || counts() != before {
+		t.Fatalf("replay start=%+v result=%+v counts=%v, originally %v", replayedStart, replayedResult, counts(), before)
+	}
+
+	duet, _ := serviceRequestFixture(t, s, "duet", "duet")
+	duetRun, err := s.ReplyDots(ctx, "operator", "chatgpt", "duet", DotsReplyInput{
+		TaskID: duet.ID, Kind: "START", Body: "Starting", IdempotencyKey: "start", ExpectedUpdatedAt: &duet.UpdatedAt,
+	})
+	if err != nil || duetRun.RunToken == "" {
+		t.Fatalf("duet start: %+v err=%v", duetRun, err)
+	}
+	if _, err := s.ReplyDots(ctx, "operator", "chatgpt", "duet", DotsReplyInput{
+		TaskID: duet.ID, Kind: "QUESTION", Body: "Which direction?", IdempotencyKey: "question", RunToken: duetRun.RunToken,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AnswerDotsQuestion(ctx, duet.ID, "requester", DotsAnswerInput{RequesterLane: "requester", Text: "Continue"}); err != nil {
+		t.Fatal(err)
+	}
+	if canceled, err := s.CancelDotsRequest(ctx, duet.ID, "requester", DotsCancelInput{RequesterLane: "requester", Reason: "withdraw"}); err != nil || canceled.State != StateDropped {
+		t.Fatalf("cancel: %+v err=%v", canceled, err)
+	}
+}

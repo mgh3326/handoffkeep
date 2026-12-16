@@ -1641,6 +1641,8 @@ func relaneErrorCode(err error) string {
 		return "task_terminal"
 	case errors.Is(err, store.ErrTaskLaneUnknown):
 		return "unknown_lane"
+	case errors.Is(err, store.ErrServiceRequestConflict):
+		return "service_request_conflict"
 	case errors.Is(err, store.ErrTaskConflict):
 		return "task_conflict"
 	case errors.Is(err, youtrack.ErrUnavailable):
@@ -1686,6 +1688,10 @@ func (s Server) tasksRelane(w http.ResponseWriter, r *http.Request) {
 		task, changed, err := s.Service.RelaneTask(r.Context(), id, input.To, client, input.Note, input.AllowNewLane)
 		item := taskRelaneResult{ID: id}
 		if err != nil {
+			if len(input.IDs) == 1 && errors.Is(err, store.ErrServiceRequestConflict) {
+				appErr(w, r, err)
+				return
+			}
 			item.Error = relaneErrorCode(err)
 			failed++
 		} else {

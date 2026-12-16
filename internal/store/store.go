@@ -4774,7 +4774,7 @@ func (s *Store) listTaskAttachmentsByRefs(ctx context.Context, ids []int64, perR
 		}
 	}
 	if service != "" {
-		filter += fmt.Sprintf(excludeOtherServices, s.q("r.ref_id::bigint", "CAST(r.ref_id AS UNSIGNED)"), s.q("$2", "?"))
+		filter += fmt.Sprintf(excludeOtherServices, s.q("CASE WHEN r.ref_kind='task' THEN r.ref_id::bigint END", "CAST(r.ref_id AS UNSIGNED)"), s.q("$2", "?"))
 		maxRows = s.q("$3", "?")
 		args = append(args, service)
 	}
