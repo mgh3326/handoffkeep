@@ -34,7 +34,7 @@ func TestAttachmentPutOverHTTPAcceptsTheAdvertisedCap(t *testing.T) {
 		allow[x] = true
 	}
 	m := &attachments.Manager{Store: db, Objects: objs, Enabled: true, Config: attachments.Config{MaxBytes: 50 << 20, StorageCap: 1 << 30, PutCap: 1000, GetCap: 1000, Allow: allow}}
-	srv := httptest.NewServer(HTTPHandler(api.Service{Attachments: m}, api.Tokens{"http-client": "test-token"}, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Attachments: m}, api.Tokens{"http-client": "test-token"}, nil, nil))
 	t.Cleanup(srv.Close)
 	cs, err := gmcp.NewClient(&gmcp.Implementation{Name: "test", Version: "v0"}, nil).Connect(t.Context(), &gmcp.StreamableClientTransport{
 		Endpoint:   srv.URL,

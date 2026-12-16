@@ -120,7 +120,7 @@ func TestFleetCapacityAccessShapeFiltersAndLimit(t *testing.T) {
 	}
 
 	fixture := newAccessFixture(t)
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{}, fixture.verifier))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{}, fixture.verifier, fixture.services))
 	t.Cleanup(srv.Close)
 	session := connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": fixture.token(t, jwt.MapClaims{"email": "operator@example.com"})})
 	out := callTool[fleetCapacityOut](t, session, "fleet_capacity", map[string]any{"limit": 101})

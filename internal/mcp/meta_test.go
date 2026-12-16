@@ -35,7 +35,7 @@ func newMetaStore(t *testing.T) (*store.Store, *pgx.Conn) {
 func newMetaSession(t *testing.T, st *store.Store) *gmcp.ClientSession {
 	t.Helper()
 	tokens := api.Tokens{"tester": "bearer-secret"}
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, tokens, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, tokens, nil, nil))
 	t.Cleanup(srv.Close)
 	return connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 }

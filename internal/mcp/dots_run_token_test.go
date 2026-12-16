@@ -42,7 +42,7 @@ func TestDotsInboxShowsStartedWithoutToken(t *testing.T) {
 	if err != nil || started.RunToken == "" {
 		t.Fatalf("start=%+v err=%v", started, err)
 	}
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil, nil))
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 	text, failed := toolText(t, session, "dots_inbox", map[string]any{})

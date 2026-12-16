@@ -23,7 +23,7 @@ func TestDotsInboxCallRecordsRead(t *testing.T) {
 	if _, err := st.CreateDotsRequest(ctx, "caller", store.DotsRequestInput{Title: "Research", Body: "Investigate"}); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil, nil))
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 	for i := 0; i < 2; i++ {
@@ -76,7 +76,7 @@ func TestDotsInboxAccessRecordsOperatorPrincipal(t *testing.T) {
 	st := newOperatorStore(t)
 	ctx := context.Background()
 	access := newAccessFixture(t)
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, nil, access.verifier))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, nil, access.verifier, access.services))
 	defer srv.Close()
 	assertion := access.token(t, jwt.MapClaims{"email": "operator@example.com"})
 	session := connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": assertion})
