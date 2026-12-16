@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"github.com/mgh3326/handoffkeep/internal/ytwrite"
 )
 
 // Dialect-neutral cases for task_orders.go (registry: tasks_area_cases_test.go).
@@ -24,6 +27,7 @@ func init() {
 	registerTaskAreaCase("orders/close_states_are_exclusive", ordersCaseExclusiveClose)
 	registerTaskAreaCase("orders/list_and_get", ordersCaseListGet)
 	registerTaskAreaCase("orders/issue_request", ordersCaseIssueRequest)
+	registerTaskAreaCase("orders/ack_request_comment_limit", ordersCaseAckRequestCommentLimit)
 	registerTaskAreaCase("orders/issue_states", ordersCaseIssueStates)
 	registerTaskAreaCase("orders/issue_request_provenance", ordersCaseIssueRequestProvenance)
 }
@@ -540,6 +544,73 @@ func ordersCaseIssueRequest(t *testing.T, s *Store) {
 		t.Fatal("replay wrote task events")
 	}
 	ordersAckWithBody(t, s, created.Order, fmt.Sprintf(" | 요청: hk %d", request.ID))
+}
+
+func ordersCaseAckRequestCommentLimit(t *testing.T, s *Store) {
+	ctx := t.Context()
+	f := ordersTask(t, s, "ack comment limit")
+	const actor = "design-lane"
+
+	input := ordersInput(f, "k-ack-limit")
+	input.TargetService = "duet"
+	created, err := s.CreateTaskOrder(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Order.ID
+	request, _, err := s.IssueTaskOrderRequest(ctx, id, "issuer", DotsRequestInput{Title: "Review", Body: "Review the plan"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := fmt.Sprintf("[hk] 진행 지시 %s 확인 by %s: ", id, actor)
+	suffix := fmt.Sprintf(" | 요청: hk %d", request.ID)
+	comment := strings.Repeat("x", ytwrite.TextMaxChars-utf8.RuneCountInString(prefix+suffix))
+
+	before := ordersCount(t, s, f.task.ID)
+	comments, err := s.ListTaskComments(ctx, f.task.ID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("invalid_context: ack comment too long to add the request reference; limit %d", ytwrite.TextMaxChars)
+	if _, err := s.AckTaskOrder(ctx, id, actor, comment+"x"); !errors.Is(err, ErrOrderAckInvalid) || err.Error() != want {
+		t.Errorf("one byte over: err=%v, want %q", err, want)
+	}
+	order, found, err := s.GetTaskOrder(ctx, id)
+	if err != nil || !found || !order.Open || order.WaitsOnLane != created.Order.WaitsOnLane ||
+		order.AckedAt != nil || order.AckedBy != nil || order.AckCommentID != nil {
+		t.Fatalf("order after refused ack: %+v found=%t err=%v", order, found, err)
+	}
+	if after := ordersCount(t, s, f.task.ID); after != before {
+		t.Fatalf("rows after refused ack: %+v, want %+v", after, before)
+	}
+	after, err := s.ListTaskComments(ctx, f.task.ID, 0, 50)
+	if err != nil || len(after) != len(comments) {
+		t.Fatalf("comments after refused ack: count=%d, want %d, err=%v", len(after), len(comments), err)
+	}
+
+	acked, err := s.AckTaskOrder(ctx, id, actor, comment)
+	if err != nil || acked.Duplicate || acked.Order.AckedAt == nil || acked.Order.AckCommentID == nil || acked.Order.WaitsOnLane != "" {
+		t.Fatalf("ack at rendered limit: %+v err=%v", acked, err)
+	}
+	after, err = s.ListTaskComments(ctx, f.task.ID, 0, 50)
+	if err != nil || len(after) != len(comments)+1 {
+		t.Fatalf("comments after ack at rendered limit: count=%d, want %d, err=%v", len(after), len(comments)+1, err)
+	}
+	got := after[len(after)-1]
+	if got.ID != *acked.Order.AckCommentID || got.Body != prefix+comment+suffix {
+		t.Fatalf("stored ack comment id=%d length=%d, want id=%d and full body including the request reference",
+			got.ID, utf8.RuneCountInString(got.Body), *acked.Order.AckCommentID)
+	}
+
+	input.Key = "k-ack-limit-unissued"
+	unissued, err := s.CreateTaskOrder(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	acked, err = s.AckTaskOrder(ctx, unissued.Order.ID, actor, strings.Repeat("x", ytwrite.TextMaxChars))
+	if err != nil || acked.Duplicate || acked.Order.AckedAt == nil || acked.Order.WaitsOnLane != "" {
+		t.Fatalf("ack at input limit without an issued request: %+v err=%v", acked, err)
+	}
 }
 
 func ordersCaseIssueStates(t *testing.T, s *Store) {
