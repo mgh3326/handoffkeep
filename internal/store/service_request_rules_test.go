@@ -13,6 +13,7 @@ func init() {
 	registerTaskAreaCase("dots/service_replies", serviceRequestReplies)
 	registerTaskAreaCase("dots/relaned_run", serviceRequestRelanedRun)
 	registerTaskAreaCase("dots/legacy_relane_refused", serviceRequestLegacyRelaneRefused)
+	registerTaskAreaCase("dots/legacy_relane_rules", serviceRequestLegacyRelaneRules)
 }
 
 func serviceRequestFixture(t *testing.T, s *Store, service, key string) (Task, DotsRequestInput) {
@@ -304,5 +305,72 @@ func serviceRequestLegacyRelaneRefused(t *testing.T, s *Store) {
 	afterEvents, err := s.ListTaskEvents(ctx, task.ID, 0, 100)
 	if err != nil || len(afterEvents) != len(events) {
 		t.Fatalf("events before=%d after=%d err=%v", len(events), len(afterEvents), err)
+	}
+}
+
+func serviceRequestLegacyRelaneRules(t *testing.T, s *Store) {
+	ctx := t.Context()
+
+	// A legacy open request relaned to dots stays in dots and writes nothing.
+	open, _ := serviceRequestFixture(t, s, "", "legacy-open-same")
+	before, found, err := s.GetTask(ctx, open.ID)
+	if err != nil || !found {
+		t.Fatalf("legacy open found=%v err=%v", found, err)
+	}
+	events, err := s.ListTaskEvents(ctx, open.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, changed, err := s.RelaneTask(ctx, open.ID, "dots", "operator", "same lane", true)
+	if err != nil || changed || got.Lane != "dots" {
+		t.Fatalf("legacy relane to dots=%+v changed=%v err=%v", got, changed, err)
+	}
+	after, found, err := s.GetTask(ctx, open.ID)
+	if err != nil || !found || after.Lane != before.Lane || !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Fatalf("legacy open changed: before lane=%q updated_at=%v after lane=%q updated_at=%v found=%v err=%v",
+			before.Lane, before.UpdatedAt, after.Lane, after.UpdatedAt, found, err)
+	}
+	afterEvents, err := s.ListTaskEvents(ctx, open.ID, 0, 100)
+	if err != nil || len(afterEvents) != len(events) {
+		t.Fatalf("events before=%d after=%d err=%v", len(events), len(afterEvents), err)
+	}
+
+	// A legacy settled request relaned to dots is terminal.
+	settled, _ := serviceRequestFixture(t, s, "", "legacy-settled-same")
+	if _, err := s.CancelDotsRequest(ctx, settled.ID, "requester", DotsCancelInput{RequesterLane: "requester", Reason: "withdraw"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := s.RelaneTask(ctx, settled.ID, "dots", "operator", "same lane", true); changed || !errors.Is(err, ErrTaskTerminal) {
+		t.Fatalf("legacy settled relane changed=%v err=%v, want %v", changed, err, ErrTaskTerminal)
+	}
+
+	// A pre-#673 moved legacy row outside dots relaned back to its lane is unchanged.
+	moved, _ := serviceRequestFixture(t, s, "", "legacy-moved-other")
+	moveLegacyServiceRequestFixture(t, s, moved.ID)
+	beforeMoved, found, err := s.GetTask(ctx, moved.ID)
+	if err != nil || !found || beforeMoved.Lane != "other" {
+		t.Fatalf("moved fixture=%+v found=%v err=%v", beforeMoved, found, err)
+	}
+	movedEvents, err := s.ListTaskEvents(ctx, moved.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, changed, err := s.RelaneTask(ctx, moved.ID, "other", "operator", "same lane", true); err != nil || changed || got.Lane != "other" {
+		t.Fatalf("moved relane to current lane=%+v changed=%v err=%v", got, changed, err)
+	}
+	afterMoved, found, err := s.GetTask(ctx, moved.ID)
+	if err != nil || !found || afterMoved.Lane != beforeMoved.Lane || !afterMoved.UpdatedAt.Equal(beforeMoved.UpdatedAt) {
+		t.Fatalf("moved row changed: before lane=%q updated_at=%v after lane=%q updated_at=%v found=%v err=%v",
+			beforeMoved.Lane, beforeMoved.UpdatedAt, afterMoved.Lane, afterMoved.UpdatedAt, found, err)
+	}
+	afterMovedEvents, err := s.ListTaskEvents(ctx, moved.ID, 0, 100)
+	if err != nil || len(afterMovedEvents) != len(movedEvents) {
+		t.Fatalf("moved events before=%d after=%d err=%v", len(movedEvents), len(afterMovedEvents), err)
+	}
+
+	// A targeted request relaned to its own lane is still refused first.
+	targeted, _ := serviceRequestFixture(t, s, "duet", "targeted-own-lane")
+	if _, changed, err := s.RelaneTask(ctx, targeted.ID, targeted.Lane, "operator", "same lane", true); changed || !errors.Is(err, ErrServiceRequestConflict) {
+		t.Fatalf("targeted own-lane relane changed=%v err=%v, want %v", changed, err, ErrServiceRequestConflict)
 	}
 }

@@ -183,6 +183,39 @@ func TestTasksRelaneAPIBatchPartialFailure(t *testing.T) {
 	}
 }
 
+// A single legacy dots request relaned to dots is already there: the bulk
+// route answers 200 with one unchanged item rather than 409.
+func TestTasksRelaneAPILegacyRequestToDotsUnchanged(t *testing.T) {
+	h, st := relaneAPIServer(t)
+	ctx := context.Background()
+	x, err := st.CreateDotsRequest(ctx, "requester", store.DotsRequestInput{
+		Title: "Review", Body: "Review the work", RequesterLane: "requester", IdempotencyKey: "legacy-relane-api",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeEvents, err := st.ListTaskEvents(ctx, x.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, out := relanePost(t, h, "tok", map[string]any{"ids": []int64{x.ID}, "to": "dots", "note": "same lane"})
+	if code != 200 || len(out.Results) != 1 {
+		t.Fatalf("code=%d out=%+v", code, out)
+	}
+	item := out.Results[0]
+	if !item.OK || item.Changed || item.Error != "" || item.Task == nil || item.Task.Lane != "dots" {
+		t.Fatalf("item=%+v", item)
+	}
+	if out.Unchanged != 1 || out.Moved != 0 || out.Failed != 0 {
+		t.Fatalf("tallies=%+v", out)
+	}
+	afterEvents, err := st.ListTaskEvents(ctx, x.ID, 0, 100)
+	if err != nil || len(afterEvents) != len(beforeEvents) {
+		t.Fatalf("events before=%d after=%d err=%v", len(beforeEvents), len(afterEvents), err)
+	}
+}
+
 // Unknown lanes are refused per item unless the caller opts in.
 func TestTasksRelaneAPIUnknownLane(t *testing.T) {
 	h, st := relaneAPIServer(t)

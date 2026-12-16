@@ -3041,6 +3041,15 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 	}
 
 	if _, isServiceRequest := serviceRequestTarget(x); isServiceRequest {
+		if x.TargetService != nil {
+			return Task{}, false, ErrServiceRequestConflict
+		}
+		if IsSettledState(x.State) {
+			return Task{}, false, ErrTaskTerminal
+		}
+		if x.Lane == to {
+			return x, false, nil
+		}
 		return Task{}, false, ErrServiceRequestConflict
 	}
 	if IsSettledState(x.State) {
