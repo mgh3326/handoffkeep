@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// A dots note (hk 6307) tells the project's design session that dots wrote a
+// A dots note (hk 6307) tells the project's design session that an MCP service wrote a
 // comment or filed an intake. It is an opinion for the session to sort, never
 // an order: orders stay on the task_order path. Each note is one
 // notification_outbox row to the project's design lane by the owner rule
@@ -43,25 +43,25 @@ func dotsNoteFirstLine(body string) string {
 	return ""
 }
 
-// dotsNoteCommentText is the text of a dots comment's note. The read hint
+// dotsNoteCommentText is the text of an MCP comment's note. The read hint
 // names the comment itself and the comment before it, so the reader's list
 // starts at this comment.
-func dotsNoteCommentText(taskID int64, title, state, claimedBy string, commentID int64, body string) string {
+func dotsNoteCommentText(service string, taskID int64, title, state, claimedBy string, commentID int64, body string) string {
 	claim := ""
 	if claimedBy != "" {
 		claim = ", claimed by " + claimedBy
 	}
-	return fmt.Sprintf(`[hk] dots note on hk %d "%s" (%s%s) comment #%d: %s | a dots opinion for the design session to sort, not an order | read: handoffkeep tasks comments %d --after-id %d`,
-		taskID, dotsNoteCap(title, dotsNoteTitleMax), state, claim, commentID,
-		dotsNoteCap(dotsNoteFirstLine(body), dotsNoteLineMax), taskID, commentID-1)
+	return fmt.Sprintf(`[hk] %s note on hk %d "%s" (%s%s) comment #%d: %s | a %s opinion for the design session to sort, not an order | read: handoffkeep tasks comments %d --after-id %d`,
+		service, taskID, dotsNoteCap(title, dotsNoteTitleMax), state, claim, commentID,
+		dotsNoteCap(dotsNoteFirstLine(body), dotsNoteLineMax), service, taskID, commentID-1)
 }
 
-// dotsNoteIntakeText is the text of a dots intake's note. A non-empty client
+// dotsNoteIntakeText is the text of an MCP service intake's note. A non-empty client
 // label, the request's own User-Agent, is appended and marked self-reported;
 // nothing else about the note branches on it.
-func dotsNoteIntakeText(taskID int64, title, state, client string) string {
-	text := fmt.Sprintf(`[hk] dots filed intake hk %d "%s" (%s) | a dots proposal for the design session to sort, not an order | read: handoffkeep tasks show %d`,
-		taskID, dotsNoteCap(title, dotsNoteTitleMax), state, taskID)
+func dotsNoteIntakeText(service string, taskID int64, title, state, client string) string {
+	text := fmt.Sprintf(`[hk] %s filed intake hk %d "%s" (%s) | a %s proposal for the design session to sort, not an order | read: handoffkeep tasks show %d`,
+		service, taskID, dotsNoteCap(title, dotsNoteTitleMax), state, service, taskID)
 	if client != "" {
 		text += fmt.Sprintf(" (client %s, self-reported)", client)
 	}
@@ -96,9 +96,8 @@ func dotsNoteOwnerTx(ctx context.Context, tx transaction, project *string) (stri
 	return effectiveProjectOwner(designLane), nil
 }
 
-// queueDotsCommentNoteTx queues the note of a comment dots wrote through the
-// MCP path, inside that write's transaction. A task in lane dots gets no note:
-// dots_reply already queues its own notices there.
+// queueDotsCommentNoteTx queues an MCP service comment note inside the write's
+// transaction. For tasks in lane dots, dots_reply queues its own notices.
 //
 // Comments written through dots_reply and the decision answers never reach
 // this function: they insert their comments through their own paths and queue
@@ -123,22 +122,22 @@ func queueDotsCommentNoteTx(ctx context.Context, tx transaction, c TaskComment) 
 	}
 	_, err = insertNotificationOutboxOnce(ctx, tx, OutboxKindDotsNote, lane,
 		dotsNoteCommentEventID(c.ID),
-		dotsNoteCommentText(task.ID, task.Title, task.State, task.ClaimedBy, c.ID, c.Body),
+		dotsNoteCommentText(c.Author, task.ID, task.Title, task.State, task.ClaimedBy, c.ID, c.Body),
 		c.CreatedAt)
 	return err
 }
 
-// queueDotsIntakeNoteTx queues the note of an intake dots filed. It runs in
+// queueDotsIntakeNoteTx queues the note of an intake an MCP service filed. It runs in
 // the intake's own transaction and only for a task that intake created, so a
 // retry that finds the task queues nothing.
-func queueDotsIntakeNoteTx(ctx context.Context, tx transaction, x Task, client string, at time.Time) error {
+func queueDotsIntakeNoteTx(ctx context.Context, tx transaction, x Task, service, client string, at time.Time) error {
 	lane, err := dotsNoteOwnerTx(ctx, tx, x.Project)
 	if err != nil {
 		return err
 	}
 	_, err = insertNotificationOutboxOnce(ctx, tx, OutboxKindDotsNote, lane,
 		dotsNoteIntakeEventID(x.ID),
-		dotsNoteIntakeText(x.ID, x.Title, x.State, client),
+		dotsNoteIntakeText(service, x.ID, x.Title, x.State, client),
 		at)
 	return err
 }

@@ -22,6 +22,7 @@ const testAccessKid = "mcp-test-key"
 type accessFixture struct {
 	private  *rsa.PrivateKey
 	issuer   string
+	email    string
 	verifier *cfaccess.Verifier
 }
 
@@ -29,7 +30,7 @@ func newAccessFixture(t *testing.T) accessFixture {
 	return newAccessFixtureWithAllowedEmails(t, "operator@example.com")
 }
 
-func newAccessFixtureWithAllowedEmails(t *testing.T, allowedEmails ...string) accessFixture {
+func newAccessFixtureWithAllowedEmails(t *testing.T, email string, additionalEmails ...string) accessFixture {
 	t.Helper()
 	private, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -47,7 +48,7 @@ func newAccessFixtureWithAllowedEmails(t *testing.T, allowedEmails ...string) ac
 	verifier, err := cfaccess.New(cfaccess.Config{
 		TeamDomain:          "team.example",
 		AUD:                 "mcp-audience",
-		AllowedEmails:       allowedEmails,
+		AllowedEmails:       append([]string{email}, additionalEmails...),
 		AllowedServiceNames: []string{"mcp-service"},
 		Issuer:              keys.URL,
 		CertsURL:            keys.URL,
@@ -55,7 +56,7 @@ func newAccessFixtureWithAllowedEmails(t *testing.T, allowedEmails ...string) ac
 	if err != nil {
 		t.Fatal(err)
 	}
-	return accessFixture{private: private, issuer: keys.URL, verifier: verifier}
+	return accessFixture{private: private, issuer: keys.URL, email: email, verifier: verifier}
 }
 
 func (f accessFixture) token(t *testing.T, claims jwt.MapClaims) string {
@@ -170,6 +171,30 @@ func TestHTTPHandlerSecondCredential(t *testing.T) {
 				if got := recorder.Body.String(); got != `{"error":"unauthorized"}` {
 					t.Fatalf("body=%q", got)
 				}
+			}
+		})
+	}
+}
+
+func TestAuthenticatePrincipalService(t *testing.T) {
+	fixture := newAccessFixture(t)
+	tokens := api.Tokens{"tester": "bearer-secret"}
+	assertion := fixture.token(t, jwt.MapClaims{"email": fixture.email})
+	for _, tc := range []struct {
+		name, bearer, service, channel string
+	}{
+		{name: "access", service: "dots", channel: ChannelChatGPT},
+		{name: "bearer", bearer: "Bearer bearer-secret", channel: ChannelBearer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+			r.Header.Set("Cf-Access-Jwt-Assertion", assertion)
+			if tc.bearer != "" {
+				r.Header.Set("Authorization", tc.bearer)
+			}
+			p, ok := authenticate(r, tokens, fixture.verifier)
+			if !ok || p.Channel != tc.channel || p.Service != tc.service {
+				t.Fatalf("authenticate returned ok=%v, channel=%q, service=%q, want true, %q, %q", ok, p.Channel, p.Service, tc.channel, tc.service)
 			}
 		})
 	}

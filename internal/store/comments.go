@@ -199,9 +199,9 @@ func (s *Store) CreateMCPTaskCommentProjected(ctx context.Context, taskID int64,
 		if err := insertMCPWriteAuditTx(ctx, tx, w, taskID, x, now); err != nil {
 			return err
 		}
-		// A dots comment also queues its design-lane note in this transaction
+		// An MCP service comment also queues its design-lane note in this transaction
 		// (hk 6307). Only this non-replay branch queues it, so a replay adds none.
-		if w.Author == DotsLabel {
+		if ValidMCPService(w.Author) {
 			if err := queueDotsCommentNoteTx(ctx, pgTransaction{tx}, x); err != nil {
 				return err
 			}

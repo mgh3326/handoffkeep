@@ -21,11 +21,13 @@ const (
 
 // principal is the authenticated identity of one MCP request. Actor is the
 // value every write records; Access identities use the console's operator
-// form so the same person reads the same in both surfaces. Client is the
+// form so the same person reads the same in both surfaces. Service is the
+// Access connector's write author label. Client is the
 // label the request reports about itself in its User-Agent: a hint, never a
 // credential, and nothing branches on it (hk 8705).
 type principal struct {
 	Actor   string
+	Service string
 	Channel string
 	Access  bool
 	Client  string
@@ -109,5 +111,10 @@ func authenticate(r *http.Request, tokens api.Tokens, access *cfaccess.Verifier)
 	if email == "" {
 		return principal{}, false
 	}
-	return principal{Actor: "operator:" + email, Channel: ChannelChatGPT, Access: true, Client: client}, true
+	return principal{Actor: "operator:" + email, Channel: ChannelChatGPT, Access: true, Service: accessService(r, identity), Client: client}, true
+}
+
+// accessService resolves the service label for an authenticated Access identity.
+func accessService(_ *http.Request, _ cfaccess.Identity) string {
+	return store.MCPServiceDots
 }

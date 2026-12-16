@@ -89,7 +89,7 @@ func dotsNoteMCPComment(t *testing.T, s *Store, taskID int64, author, key, body 
 func dotsNoteIntake(t *testing.T, s *Store, project, sourceRef, title string) (Task, bool) {
 	t.Helper()
 	p := project
-	x, created, err := s.IntakeDotsTask(t.Context(), IntakeInput{Source: "chatgpt", SourceRef: sourceRef, Title: title, Project: &p, CreatedBy: DotsLabel})
+	x, created, err := s.IntakeServiceTask(t.Context(), MCPServiceDots, IntakeInput{Source: "chatgpt", SourceRef: sourceRef, Title: title, Project: &p, CreatedBy: DotsLabel})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,24 +246,71 @@ func TestDotsNoteNoDesignLaneGoesToOwnerRule(t *testing.T) {
 // under the forwarder's 2,048-byte cap.
 func TestDotsNoteTextSamples(t *testing.T) {
 	long := strings.Repeat("가", 120) // 120 runes, 360 bytes
-	comment := dotsNoteCommentText(7, long, "backlog", "lane-x", 42, "\n\n  first line  \nsecond")
+	comment := dotsNoteCommentText(MCPServiceDots, 7, long, "backlog", "lane-x", 42, "\n\n  first line  \nsecond")
 	wantComment := fmt.Sprintf(`[hk] dots note on hk 7 "%s" (backlog, claimed by lane-x) comment #42: first line | a dots opinion for the design session to sort, not an order | read: handoffkeep tasks comments 7 --after-id 41`, strings.Repeat("가", 80))
 	if comment != wantComment {
 		t.Fatalf("comment text =\n%q\nwant\n%q", comment, wantComment)
 	}
-	intake := dotsNoteIntakeText(9, long, "triage", "")
+	intake := dotsNoteIntakeText(MCPServiceDots, 9, long, "triage", "")
 	wantIntake := fmt.Sprintf(`[hk] dots filed intake hk 9 "%s" (triage) | a dots proposal for the design session to sort, not an order | read: handoffkeep tasks show 9`, strings.Repeat("가", 80))
 	if intake != wantIntake {
 		t.Fatalf("intake text =\n%q\nwant\n%q", intake, wantIntake)
 	}
-	labelled := dotsNoteIntakeText(9, "Example intake", "triage", "Claude-User")
+	labelled := dotsNoteIntakeText(MCPServiceDots, 9, "Example intake", "triage", "Claude-User")
 	if want := ` (client Claude-User, self-reported)`; !strings.HasSuffix(labelled, want) {
 		t.Fatalf("labelled intake text = %q, want suffix %q", labelled, want)
 	}
 	huge := strings.Repeat("나", 5000)
-	if n := len(dotsNoteCommentText(1, huge, "backlog", "", 1, huge)); n >= 2048 {
+	if n := len(dotsNoteCommentText(MCPServiceDots, 1, huge, "backlog", "", 1, huge)); n >= 2048 {
 		t.Fatalf("comment note is %d bytes, want under 2048", n)
 	}
-	t.Logf("sample comment note:\n%s", dotsNoteCommentText(7, "Example task", "developing", "worker-1", 42, "Please check the lock order here."))
-	t.Logf("sample intake note:\n%s", dotsNoteIntakeText(9, "Example intake", "triage", ""))
+	t.Logf("sample comment note:\n%s", dotsNoteCommentText(MCPServiceDots, 7, "Example task", "developing", "worker-1", 42, "Please check the lock order here."))
+	t.Logf("sample intake note:\n%s", dotsNoteIntakeText(MCPServiceDots, 9, "Example intake", "triage", ""))
+}
+
+func TestDotsNoteDuetComment(t *testing.T) {
+	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
+		dotsNoteProject(t, s, "dn-proj", "dn-design")
+		task := dotsNoteTask(t, s, "dn-design", "dn-proj", "duet comment task")
+		dotsNoteMCPComment(t, s, task.ID, "duet", "dn-duet-comment", "a note from duet")
+		rows := dotsNoteRows(t, s)
+		if len(rows) != 1 || !strings.HasPrefix(rows[0].Text, "[hk] duet note on hk ") ||
+			!strings.Contains(rows[0].Text, " | a duet opinion for the design session to sort, not an order | ") {
+			t.Fatalf("dots_note rows = %+v, want one duet comment note", rows)
+		}
+	})
+}
+
+func TestDotsNoteDuetIntake(t *testing.T) {
+	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
+		dotsNoteProject(t, s, "dn-proj", "dn-design")
+		_, created, err := s.IntakeServiceTask(t.Context(), "duet", IntakeInput{
+			Source: "chatgpt", SourceRef: "dn-duet-intake", Title: "duet intake title",
+			Project: strPtr("dn-proj"), CreatedBy: "duet",
+		})
+		if err != nil || !created {
+			t.Fatalf("duet intake created=%v err=%v", created, err)
+		}
+		rows := dotsNoteRows(t, s)
+		if len(rows) != 1 || !strings.HasPrefix(rows[0].Text, "[hk] duet filed intake hk ") ||
+			!strings.Contains(rows[0].Text, " | a duet proposal for the design session to sort, not an order | ") {
+			t.Fatalf("dots_note rows = %+v, want one duet intake note", rows)
+		}
+	})
+}
+
+func TestDotsNoteNoneForBearerComment(t *testing.T) {
+	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
+		dotsNoteProject(t, s, "dn-proj", "dn-design")
+		task := dotsNoteTask(t, s, "dn-design", "dn-proj", "bearer comment task")
+		_, _, err := s.CreateMCPTaskCommentProjected(t.Context(), task.ID, "a bearer comment", MCPWrite{
+			Tool: "task_comment", Actor: "client-x", Channel: "bearer", Author: "client-x", Key: "dn-bearer-comment",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rows := dotsNoteRows(t, s); len(rows) != 0 {
+			t.Fatalf("dots_note rows = %+v, want none", rows)
+		}
+	})
 }

@@ -270,6 +270,23 @@ Decision answers record the actual MCP route: `mcp` for bearer callers and
 to a bearer caller and closes on a verified operator path or on a dots answer
 that carries the operator's words and the exact request id.
 
+## Services
+
+| Service | Connector |
+|---|---|
+| `dots` | ChatGPT connector |
+| `duet` | Claude app connector |
+| `muse` | Chat-client connector |
+| `pickle` | Chat-client connector |
+
+Every Access request resolves to `dots` until hk 9218 adds service identity rules.
+
+To register a service:
+
+1. Add its constant and list entry in `internal/store/mcp_services.go`.
+2. Add its identity rule (hk 9218).
+3. Add a row to this table.
+
 ## Tools
 
 Read tools set `readOnlyHint: true`. Write tools set `readOnlyHint: false` and
