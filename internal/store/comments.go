@@ -201,8 +201,8 @@ func (s *Store) CreateMCPTaskCommentProjected(ctx context.Context, taskID int64,
 		}
 		// An MCP service comment also queues its design-lane note in this transaction
 		// (hk 6307). Only this non-replay branch queues it, so a replay adds none.
-		if ValidMCPService(w.Author) {
-			if err := queueDotsCommentNoteTx(ctx, pgTransaction{tx}, x); err != nil {
+		if w.Service != "" {
+			if err := queueDotsCommentNoteTx(ctx, pgTransaction{tx}, w.Service, x); err != nil {
 				return err
 			}
 		}

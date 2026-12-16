@@ -33,7 +33,8 @@ var (
 	// key or expected revision, or an out-of-range priority.
 	ErrInvalidTaskUpdate = errors.New("invalid_task_update")
 	// ErrInvalidMCPWrite refuses a write whose tool, actor, channel, author or key
-	// is missing or too long for the audit row.
+	// is missing or too long for the audit row, or whose service is invalid
+	// or differs from its author.
 	ErrInvalidMCPWrite = errors.New("invalid_mcp_write")
 	// ErrIdempotencyKeyReused refuses a key that an earlier write of the same
 	// tool and actor recorded for a different task.
@@ -47,14 +48,15 @@ const (
 
 // MCPWrite identifies one MCP write: who made it (Actor, the authenticated
 // principal), through which credential (Channel), the author label the
-// record shows (Author; "dots" for the chatgpt channel), the client label the
-// request reported about itself (Client, optional and not authenticated), and
-// the caller's idempotency key (Key, optional).
+// record shows (Author), the authenticated service (Service, empty for bearer
+// principals), the self-reported client label (Client, optional and not
+// authenticated), and the caller's idempotency key (Key, optional).
 type MCPWrite struct {
 	Tool    string
 	Actor   string
 	Channel string
 	Author  string
+	Service string
 	Client  string
 	Key     string
 }
@@ -63,6 +65,9 @@ func (w MCPWrite) validate() error {
 	if w.Tool == "" || !validText(w.Tool, 64) || w.Actor == "" || !validText(w.Actor, 320) ||
 		w.Channel == "" || !validText(w.Channel, 32) || w.Author == "" || !validText(w.Author, 128) ||
 		!validText(w.Client, 64) {
+		return ErrInvalidMCPWrite
+	}
+	if w.Service != "" && (!ValidMCPService(w.Service) || w.Author != w.Service) {
 		return ErrInvalidMCPWrite
 	}
 	return CheckIdempotencyKey(w.Key)

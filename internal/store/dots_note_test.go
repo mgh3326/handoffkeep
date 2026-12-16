@@ -73,11 +73,11 @@ func dotsNoteTask(t *testing.T, s *Store, lane, project, title string) Task {
 	return x
 }
 
-// dotsNoteMCPComment writes one comment through the MCP path as author.
-func dotsNoteMCPComment(t *testing.T, s *Store, taskID int64, author, key, body string) (TaskComment, bool) {
+// dotsNoteMCPComment writes one comment through the MCP path with an explicit service.
+func dotsNoteMCPComment(t *testing.T, s *Store, taskID int64, author, service, key, body string) (TaskComment, bool) {
 	t.Helper()
 	out, replayed, err := s.CreateMCPTaskCommentProjected(t.Context(), taskID, body, MCPWrite{
-		Tool: "task_comment", Actor: "chatgpt:tester", Channel: "chatgpt", Author: author, Key: key,
+		Tool: "task_comment", Actor: "chatgpt:tester", Channel: "chatgpt", Author: author, Service: service, Key: key,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +102,7 @@ func TestDotsNoteOnDesignLaneTask(t *testing.T) {
 	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
 		dotsNoteProject(t, s, "dn-proj", "dn-design")
 		task := dotsNoteTask(t, s, "dn-design", "dn-proj", "design lane task")
-		c, replayed := dotsNoteMCPComment(t, s, task.ID, DotsLabel, "dn-design-1", "first line of the note\nsecond line")
+		c, replayed := dotsNoteMCPComment(t, s, task.ID, DotsLabel, MCPServiceDots, "dn-design-1", "first line of the note\nsecond line")
 		if replayed {
 			t.Fatal("first comment reported as replayed")
 		}
@@ -132,7 +132,7 @@ func TestDotsNoteOnWorkerClaimedTask(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c, _ := dotsNoteMCPComment(t, s, task.ID, DotsLabel, "dn-claimed-1", "a note on claimed work")
+		c, _ := dotsNoteMCPComment(t, s, task.ID, DotsLabel, MCPServiceDots, "dn-claimed-1", "a note on claimed work")
 		rows := dotsNoteRows(t, s)
 		if len(rows) != 1 || rows[0].Lane != "dn-design" {
 			t.Fatalf("dots_note rows = %+v, want one to dn-design", rows)
@@ -181,7 +181,7 @@ func TestDotsNoteNoneForDotsLaneTask(t *testing.T) {
 		if err != nil || !created {
 			t.Fatalf("dots lane task created=%v err=%v", created, err)
 		}
-		dotsNoteMCPComment(t, s, x.ID, DotsLabel, "dn-dots-lane-1", "a comment in the dots lane")
+		dotsNoteMCPComment(t, s, x.ID, DotsLabel, MCPServiceDots, "dn-dots-lane-1", "a comment in the dots lane")
 		if rows := dotsNoteRows(t, s); len(rows) != 0 {
 			t.Fatalf("dots_note rows = %+v, want none", rows)
 		}
@@ -194,7 +194,7 @@ func TestDotsNoteNoneForSessionComment(t *testing.T) {
 	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
 		dotsNoteProject(t, s, "dn-proj", "dn-design")
 		task := dotsNoteTask(t, s, "dn-design", "dn-proj", "session comment task")
-		dotsNoteMCPComment(t, s, task.ID, "dn-session", "dn-session-1", "a session comment on MCP")
+		dotsNoteMCPComment(t, s, task.ID, "dn-session", "", "dn-session-1", "a session comment on MCP")
 		if _, err := s.CreateTaskComment(t.Context(), task.ID, "dn-session", "a session comment"); err != nil {
 			t.Fatal(err)
 		}
@@ -210,8 +210,8 @@ func TestDotsNoteReplayQueuesOnce(t *testing.T) {
 	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
 		dotsNoteProject(t, s, "dn-proj", "dn-design")
 		task := dotsNoteTask(t, s, "dn-design", "dn-proj", "replay task")
-		first, replayed := dotsNoteMCPComment(t, s, task.ID, DotsLabel, "dn-replay-1", "a comment to replay")
-		again, replayed2 := dotsNoteMCPComment(t, s, task.ID, DotsLabel, "dn-replay-1", "a comment to replay")
+		first, replayed := dotsNoteMCPComment(t, s, task.ID, DotsLabel, MCPServiceDots, "dn-replay-1", "a comment to replay")
+		again, replayed2 := dotsNoteMCPComment(t, s, task.ID, DotsLabel, MCPServiceDots, "dn-replay-1", "a comment to replay")
 		if replayed || !replayed2 || again.ID != first.ID {
 			t.Fatalf("replay: first replayed=%v, again replayed=%v id %d vs %d", replayed, replayed2, first.ID, again.ID)
 		}
@@ -233,7 +233,7 @@ func TestDotsNoteNoDesignLaneGoesToOwnerRule(t *testing.T) {
 	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
 		dotsNoteProject(t, s, "dn-nolane", "")
 		task := dotsNoteTask(t, s, "dn-worker-lane", "dn-nolane", "no design lane task")
-		dotsNoteMCPComment(t, s, task.ID, DotsLabel, "dn-nolane-1", "a note with no design lane")
+		dotsNoteMCPComment(t, s, task.ID, DotsLabel, MCPServiceDots, "dn-nolane-1", "a note with no design lane")
 		rows := dotsNoteRows(t, s)
 		if len(rows) != 1 || rows[0].Lane != OperatorDeskLane {
 			t.Fatalf("dots_note rows = %+v, want one to %s", rows, OperatorDeskLane)
@@ -272,7 +272,7 @@ func TestDotsNoteDuetComment(t *testing.T) {
 	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
 		dotsNoteProject(t, s, "dn-proj", "dn-design")
 		task := dotsNoteTask(t, s, "dn-design", "dn-proj", "duet comment task")
-		dotsNoteMCPComment(t, s, task.ID, "duet", "dn-duet-comment", "a note from duet")
+		dotsNoteMCPComment(t, s, task.ID, "duet", MCPServiceDuet, "dn-duet-comment", "a note from duet")
 		rows := dotsNoteRows(t, s)
 		if len(rows) != 1 || !strings.HasPrefix(rows[0].Text, "[hk] duet note on hk ") ||
 			!strings.Contains(rows[0].Text, " | a duet opinion for the design session to sort, not an order | ") {
@@ -303,11 +303,31 @@ func TestDotsNoteNoneForBearerComment(t *testing.T) {
 	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
 		dotsNoteProject(t, s, "dn-proj", "dn-design")
 		task := dotsNoteTask(t, s, "dn-design", "dn-proj", "bearer comment task")
-		_, _, err := s.CreateMCPTaskCommentProjected(t.Context(), task.ID, "a bearer comment", MCPWrite{
-			Tool: "task_comment", Actor: "client-x", Channel: "bearer", Author: "client-x", Key: "dn-bearer-comment",
+		comment, replayed, err := s.CreateMCPTaskCommentProjected(t.Context(), task.ID, "a bearer comment", MCPWrite{
+			Tool: "task_comment", Actor: DotsLabel, Channel: "bearer", Author: DotsLabel, Key: "dn-bearer-comment",
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if replayed || comment.ID == 0 || comment.Author != DotsLabel {
+			t.Fatalf("comment=%+v replayed=%v", comment, replayed)
+		}
+		if rows := dotsNoteRows(t, s); len(rows) != 0 {
+			t.Fatalf("dots_note rows = %+v, want none", rows)
+		}
+	})
+}
+
+func TestDotsNoteNoneForBearerIntake(t *testing.T) {
+	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
+		dotsNoteProject(t, s, "dn-proj", "dn-design")
+		write := MCPWrite{Tool: "task_intake", Actor: DotsLabel, Channel: "bearer", Author: DotsLabel, Key: "dn-bearer-intake"}
+		task, created, err := s.IntakeTask(t.Context(), IntakeInput{
+			Source: "chatgpt", SourceRef: write.Key, Title: "bearer intake task",
+			Project: strPtr("dn-proj"), CreatedBy: DotsLabel, Audit: &write,
+		})
+		if err != nil || !created || task.CreatedBy != DotsLabel {
+			t.Fatalf("task=%+v created=%v err=%v", task, created, err)
 		}
 		if rows := dotsNoteRows(t, s); len(rows) != 0 {
 			t.Fatalf("dots_note rows = %+v, want none", rows)

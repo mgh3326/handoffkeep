@@ -46,7 +46,11 @@ func (o operatorTools) write(tool, key string) (store.MCPWrite, error) {
 	if err := store.CheckIdempotencyKey(key); err != nil {
 		return store.MCPWrite{}, err
 	}
-	return store.MCPWrite{Tool: tool, Actor: o.principal.Actor, Channel: o.principal.Channel, Author: writeAuthor(o.principal), Key: key, Client: o.principal.Client}, nil
+	return store.MCPWrite{
+		Tool: tool, Actor: o.principal.Actor, Channel: o.principal.Channel,
+		Author: writeAuthor(o.principal), Service: o.principal.Service,
+		Key: key, Client: o.principal.Client,
+	}, nil
 }
 
 // intakeSourceRef keys an intake by the caller's idempotency key. It is scoped
