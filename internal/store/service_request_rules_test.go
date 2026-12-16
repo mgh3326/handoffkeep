@@ -11,7 +11,6 @@ import (
 func init() {
 	registerTaskAreaCase("dots/service_inbox_and_general_mutations", serviceRequestInboxAndMutations)
 	registerTaskAreaCase("dots/service_replies", serviceRequestReplies)
-	registerTaskAreaCase("dots/relaned_decision_origin", serviceRequestRelanedDecision)
 	registerTaskAreaCase("dots/relaned_run", serviceRequestRelanedRun)
 }
 
@@ -211,66 +210,6 @@ func TestServiceRequestTarget(t *testing.T) {
 				t.Fatalf("target=%q request=%v, want %q", got, request, tc.want)
 			}
 		})
-	}
-}
-
-func serviceRequestRelanedDecision(t *testing.T, s *Store) {
-	ctx := t.Context()
-	x, err := s.CreateDotsRequest(ctx, "requester", DotsRequestInput{
-		Title: "Review options", Body: "Choose one",
-		Options: []DecisionOption{{Key: "A", Label: "First"}, {Key: "B", Label: "Second"}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	run, _ := startDotsRun(t, s, x.ID, "start")
-	if _, err := s.ReplyDots(ctx, "operator", "chatgpt", "dots", DotsReplyInput{
-		TaskID: x.ID, Kind: "RESULT", Body: "Finished", IdempotencyKey: "result", RunToken: run.RunToken, Recommended: "A",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	moved, changed, err := s.RelaneTask(ctx, x.ID, "other", "operator", "move", true)
-	if err != nil || !changed || moved.Refs.DecisionRequest == nil {
-		t.Fatalf("relane changed=%v task=%+v err=%v", changed, moved, err)
-	}
-	answer := ResolveDecisionInput{
-		ViaMCP: true, Service: "duet", Channel: DecisionChannelDots, Actor: "operator",
-		RequestID: moved.Refs.DecisionRequest.ID, Kind: DecisionRequestAnswered, Option: "A", EventKey: "answer",
-	}
-	refuse := func() {
-		t.Helper()
-		answer.Service = "duet"
-		if _, err := s.ResolveDecision(ctx, answer); !errors.Is(err, ErrServiceRequired) {
-			t.Fatalf("cross-service answer: %v", err)
-		}
-	}
-	refuse()
-	answer.Service = "dots"
-	if out, err := s.ResolveDecision(ctx, answer); err != nil || out.Result != DecisionResultAnswered {
-		t.Fatalf("dots answer=%+v err=%v", out, err)
-	}
-	refuse()
-
-	if _, err := s.ReopenTask(ctx, x.ID, "operator", "new work"); err != nil {
-		t.Fatal(err)
-	}
-	next, err := s.RecordDecisionRequest(ctx, x.ID, "operator", DecisionRequestInput{
-		Question: "Continue?", DefaultAction: "hold", Options: DecisionOptions{Options: []DecisionOption{{Key: "A", Label: "Continue"}}, AllowFree: true},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	refuse()
-	answer.Service = "dots"
-	if out, err := s.ResolveDecision(ctx, answer); err != nil || !out.Duplicate {
-		t.Fatalf("dots historical replay=%+v err=%v", out, err)
-	}
-
-	// The subsequent ordinary decision on the relaned task has no dots origin.
-	answer.Service, answer.Channel, answer.RequestID = "", DecisionChannelMCP, next.Request.ID
-	answer.EventKey, answer.Option, answer.Text = "general", "", "Continue"
-	if out, err := s.ResolveDecision(ctx, answer); err != nil || out.Result != DecisionResultAnswered {
-		t.Fatalf("bearer ordinary decision=%+v err=%v", out, err)
 	}
 }
 

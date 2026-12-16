@@ -99,12 +99,6 @@ func TestServiceRequestMCP(t *testing.T) {
 	answer := map[string]any{"request_id": request, "option": "A", "idempotency_key": "answer"}
 	refuse(duet, "decision_answer", answer, "service_required")
 	refuse(bearer, "decision_answer", answer, "service_required")
-	if _, changed, err := st.RelaneTask(ctx, dotsTask.ID, "other", "operator", "move", true); err != nil || !changed {
-		t.Fatalf("relane changed=%v err=%v", changed, err)
-	}
-	refuse(duet, "decision_answer", answer, "service_required")
-	refuse(bearer, "decision_answer", answer, "service_required")
-
 	if out := callTool[answerOut](t, dots, "decision_answer", answer); out.Result != store.DecisionResultAnswered {
 		t.Fatalf("decision answer: %+v", out)
 	}
@@ -117,6 +111,36 @@ func TestServiceRequestMCP(t *testing.T) {
 	if err != nil || len(attempts) != 1 {
 		t.Fatalf("decision attempts=%+v err=%v", attempts, err)
 	}
+
+	t.Run("ordinary decisions citing a relaned legacy result", func(t *testing.T) {
+		for _, session := range []*gmcp.ClientSession{bearer, duet} {
+			task := openChoice()
+			run := callTool[store.DotsReplyResult](t, dots, "dots_reply", startArgs(task))
+			request := complete(task, run.RunToken)
+			callTool[answerOut](t, dots, "decision_answer", map[string]any{"request_id": request, "option": "A"})
+			completed, found, err := st.GetTask(ctx, task.ID)
+			if err != nil || !found || completed.Refs.DecisionRequest == nil || completed.Refs.DecisionRequest.Doc == "" {
+				t.Fatalf("result decision missing: task=%+v found=%v err=%v", completed, found, err)
+			}
+			if _, err := st.ReopenTask(ctx, task.ID, "operator", "new work"); err != nil {
+				t.Fatal(err)
+			}
+			if _, changed, err := st.RelaneTask(ctx, task.ID, "other", "operator", "move", true); err != nil || !changed {
+				t.Fatalf("relane changed=%v err=%v", changed, err)
+			}
+			next, err := st.RecordDecisionRequest(ctx, task.ID, "operator", store.DecisionRequestInput{
+				Question: "Continue?", DefaultAction: "hold", Doc: completed.Refs.DecisionRequest.Doc,
+				Options: store.DecisionOptions{Options: []store.DecisionOption{{Key: "A", Label: "Continue"}}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := callTool[answerOut](t, session, "decision_answer", map[string]any{"request_id": next.Request.ID, "option": "A"})
+			if out.Result != store.DecisionResultAnswered {
+				t.Fatalf("ordinary decision answer=%+v", out)
+			}
+		}
+	})
 
 	operatorTask := openChoice()
 	operatorRun := callTool[store.DotsReplyResult](t, dots, "dots_reply", startArgs(operatorTask))

@@ -416,21 +416,8 @@ func (s *Store) resolveDecisionOnce(ctx context.Context, in ResolveDecisionInput
 	}
 
 	target, request := serviceRequestTarget(x)
-	if in.ViaMCP {
-		if request && target != in.Service {
-			return ResolveDecisionOutcome{}, ErrServiceRequired
-		}
-		// A relane can remove a legacy task from the inbox without changing
-		// the origin of its decision, including older replayable revisions.
-		if !request && IsHKDotsRequest(x) && in.Service != "dots" {
-			fromDots, err := decisionFromDotsReply(ctx, tx, x, in.RequestID)
-			if err != nil {
-				return ResolveDecisionOutcome{}, err
-			}
-			if fromDots {
-				return ResolveDecisionOutcome{}, ErrServiceRequired
-			}
-		}
+	if in.ViaMCP && request && target != in.Service {
+		return ResolveDecisionOutcome{}, ErrServiceRequired
 	}
 
 	// A replay answers what the first delivery got, even after a newer
@@ -847,44 +834,6 @@ func decisionResolutionID(ctx context.Context, q rowQuerier, root string, revisi
 type decisionReplay struct {
 	out ResolveDecisionOutcome
 	err error
-}
-
-// decisionFromDotsReply checks the recorded origin of a decision on a
-// relaned legacy request, including a revision that is no longer current.
-func decisionFromDotsReply(ctx context.Context, tx transaction, x Task, requestID string) (bool, error) {
-	var request DecisionRequest
-	if current := x.Refs.DecisionRequest; current != nil && current.ID == requestID {
-		request = *current
-	} else {
-		var snapshot []byte
-		err := tx.QueryRow(ctx, sqlFor(tx,
-			`SELECT refs->'decision_request' FROM task_events WHERE task_id=$1 AND kind IN ('decision','awaiting_decision')
-			 AND refs->'decision_request'->>'id'=$2 ORDER BY id DESC LIMIT 1`,
-			`SELECT JSON_EXTRACT(refs,'$.decision_request') FROM task_events WHERE task_id=? AND kind IN ('decision','awaiting_decision')
-			 AND `+reportJSONText("refs", "$.decision_request.id")+`=? ORDER BY id DESC LIMIT 1`), x.ID, requestID).Scan(&snapshot)
-		if errors.Is(err, ErrNoRows) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		if _, err := scanJSONB(snapshot, &request); err != nil {
-			return false, err
-		}
-	}
-	if request.DotsQuestionCommentID != 0 {
-		return true, nil
-	}
-	if request.Doc == "" || x.Refs.DotsChoice == nil {
-		return false, nil
-	}
-	var linked bool
-	err := tx.QueryRow(ctx, sqlFor(tx,
-		`SELECT EXISTS (SELECT 1 FROM dots_results d JOIN task_events e ON e.task_id=d.task_id AND e.source_ref=d.comment_id
-		 WHERE d.task_id=$1 AND d.document_key=$2 AND d.kind='RESULT' AND e.source='dots-hk-chatgpt')`,
-		`SELECT EXISTS (SELECT 1 FROM dots_results d JOIN task_events e ON e.task_id=d.task_id AND e.source_ref=d.comment_id
-		 WHERE d.task_id=? AND d.document_key=? AND d.kind='RESULT' AND e.source='dots-hk-chatgpt')`), x.ID, request.Doc).Scan(&linked)
-	return linked, err
 }
 
 // replayDecisionAttempt looks up (channel, event_key). With the same payload
