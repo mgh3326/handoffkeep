@@ -31,7 +31,7 @@ func TestDotsDecisionAnswerNamesOperator(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture := newAccessFixture(t)
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier, fixture.services))
 	defer srv.Close()
 	assertion := fixture.token(t, jwt.MapClaims{"email": "operator@example.com"})
 	session := connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": assertion})
@@ -89,7 +89,7 @@ func TestDotsDecisionAnswerRefMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	fixture := newAccessFixture(t)
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier, fixture.services))
 	defer srv.Close()
 	assertion := fixture.token(t, jwt.MapClaims{"email": "operator@example.com"})
 	session := connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": assertion})

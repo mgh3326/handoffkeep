@@ -18,7 +18,7 @@ import (
 
 func newOperatorServer(t *testing.T, st *store.Store, tokens api.Tokens) *httptest.Server {
 	t.Helper()
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, tokens, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, tokens, nil, nil))
 	t.Cleanup(srv.Close)
 	return srv
 }

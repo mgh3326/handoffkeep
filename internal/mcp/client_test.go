@@ -121,7 +121,7 @@ func TestTaskCommentRecordsSelfReportedClient(t *testing.T) {
 	st, pool := operatorStoreAndPool(t)
 	task := newOperatorTask(t, st, "client label comment fixture")
 	fixture := newAccessFixture(t)
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier, fixture.services))
 	t.Cleanup(srv.Close)
 	assertion := fixture.token(t, jwt.MapClaims{"email": "operator@example.com"})
 	claude := connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": assertion, "User-Agent": "Claude-User"})
@@ -232,7 +232,7 @@ func TestTaskIntakeAuditCommitsWithTheTask(t *testing.T) {
 func writesSessionWithUserAgent(t *testing.T, st *store.Store, ua string) *gmcp.ClientSession {
 	t.Helper()
 	fixture := newAccessFixture(t)
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier, fixture.services))
 	t.Cleanup(srv.Close)
 	assertion := fixture.token(t, jwt.MapClaims{"email": "operator@example.com"})
 	return connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": assertion, "User-Agent": ua})
@@ -246,7 +246,7 @@ func TestInitializeLogsClientInfoOnAccessOnly(t *testing.T) {
 	previous := log.Writer()
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(previous) })
-	handler := HTTPHandler(api.Service{}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier)
+	handler := HTTPHandler(api.Service{}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier, fixture.services)
 	assertion := fixture.token(t, jwt.MapClaims{"email": "operator@example.com"})
 
 	access := initialize(handler, func(r *http.Request) {

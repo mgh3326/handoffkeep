@@ -324,7 +324,7 @@ func boundClientText(s string) string {
 // An hk bearer token keeps its previous behavior; when access is configured, a
 // Cloudflare Access email assertion for the MCP application is the second
 // credential. A service-token identity is never accepted here.
-func HTTPHandler(service api.Service, tokens api.Tokens, access *cfaccess.Verifier) http.Handler {
+func HTTPHandler(service api.Service, tokens api.Tokens, access *cfaccess.Verifier, accessServices map[string]string) http.Handler {
 	h := gmcp.NewStreamableHTTPHandler(func(r *http.Request) *gmcp.Server {
 		p, _ := principalFrom(r.Context())
 		s := newServer(service, p.Actor, false)
@@ -345,7 +345,7 @@ func HTTPHandler(service api.Service, tokens api.Tokens, access *cfaccess.Verifi
 		DisableLocalhostProtection: true,
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p, ok := authenticate(r, tokens, access)
+		p, ok := authenticate(r, tokens, access, accessServices)
 		if !ok {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("WWW-Authenticate", "Bearer")

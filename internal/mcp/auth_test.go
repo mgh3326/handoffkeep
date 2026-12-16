@@ -15,15 +15,21 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
+	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
-const testAccessKid = "mcp-test-key"
+const (
+	testAccessKid = "mcp-test-key"
+	testAccessAUD = "mcp-audience"
+	testDuetAUD   = "duet-fixture"
+)
 
 type accessFixture struct {
 	private  *rsa.PrivateKey
 	issuer   string
 	email    string
 	verifier *cfaccess.Verifier
+	services map[string]string
 }
 
 func newAccessFixture(t *testing.T) accessFixture {
@@ -32,6 +38,17 @@ func newAccessFixture(t *testing.T) accessFixture {
 
 func newAccessFixtureWithAllowedEmails(t *testing.T, email string, additionalEmails ...string) accessFixture {
 	t.Helper()
+	return newAccessFixtureForServices(t, email, nil, additionalEmails...)
+}
+
+func newAccessFixtureForServices(t *testing.T, email string, extras map[string]string, additionalEmails ...string) accessFixture {
+	t.Helper()
+	services := map[string]string{testAccessAUD: store.MCPServiceDots}
+	var extraAUDs []string
+	for aud, service := range extras {
+		services[aud] = service
+		extraAUDs = append(extraAUDs, aud)
+	}
 	private, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +64,8 @@ func newAccessFixtureWithAllowedEmails(t *testing.T, email string, additionalEma
 	t.Cleanup(keys.Close)
 	verifier, err := cfaccess.New(cfaccess.Config{
 		TeamDomain:          "team.example",
-		AUD:                 "mcp-audience",
+		AUD:                 testAccessAUD,
+		ExtraAUDs:           extraAUDs,
 		AllowedEmails:       append([]string{email}, additionalEmails...),
 		AllowedServiceNames: []string{"mcp-service"},
 		Issuer:              keys.URL,
@@ -56,14 +74,14 @@ func newAccessFixtureWithAllowedEmails(t *testing.T, email string, additionalEma
 	if err != nil {
 		t.Fatal(err)
 	}
-	return accessFixture{private: private, issuer: keys.URL, email: email, verifier: verifier}
+	return accessFixture{private: private, issuer: keys.URL, email: email, verifier: verifier, services: services}
 }
 
 func (f accessFixture) token(t *testing.T, claims jwt.MapClaims) string {
 	t.Helper()
 	base := jwt.MapClaims{
 		"iss": f.issuer,
-		"aud": "mcp-audience",
+		"aud": testAccessAUD,
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
 	for key, value := range claims {
@@ -99,7 +117,7 @@ func initialize(h http.Handler, setup func(*http.Request)) *httptest.ResponseRec
 // such a request is decided by its credential, not its Host.
 func TestHTTPHandlerAcceptsPublicHostFromLocalProxy(t *testing.T) {
 	tokens := api.Tokens{"tester": "bearer-secret"}
-	srv := httptest.NewServer(HTTPHandler(api.Service{}, tokens, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{}, tokens, nil, nil))
 	defer srv.Close()
 	for _, tc := range []struct {
 		name   string
@@ -160,7 +178,7 @@ func TestHTTPHandlerSecondCredential(t *testing.T) {
 		{"no credential", fixture.verifier, nil, http.StatusUnauthorized},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			recorder := initialize(HTTPHandler(api.Service{}, tokens, tc.access), tc.setup)
+			recorder := initialize(HTTPHandler(api.Service{}, tokens, tc.access, fixture.services), tc.setup)
 			if recorder.Code != tc.want {
 				t.Fatalf("status=%d want %d body=%s", recorder.Code, tc.want, recorder.Body.String())
 			}
@@ -177,25 +195,34 @@ func TestHTTPHandlerSecondCredential(t *testing.T) {
 }
 
 func TestAuthenticatePrincipalService(t *testing.T) {
-	fixture := newAccessFixture(t)
+	fixture := newAccessFixtureForServices(t, "operator", map[string]string{testDuetAUD: store.MCPServiceDuet})
 	tokens := api.Tokens{"tester": "bearer-secret"}
-	assertion := fixture.token(t, jwt.MapClaims{"email": fixture.email})
 	for _, tc := range []struct {
-		name, bearer, service, channel string
+		name, aud, bearer, service, channel, decisionChannel string
 	}{
-		{name: "access", service: "dots", channel: ChannelChatGPT},
-		{name: "bearer", bearer: "Bearer bearer-secret", channel: ChannelBearer},
+		{name: "primary access", aud: testAccessAUD, service: store.MCPServiceDots, channel: ChannelChatGPT, decisionChannel: store.DecisionChannelDots},
+		{name: "duet access", aud: testDuetAUD, service: store.MCPServiceDuet, channel: ChannelChatGPT, decisionChannel: store.DecisionChannelDots},
+		{name: "bearer takes precedence", aud: testDuetAUD, bearer: "Bearer bearer-secret", channel: ChannelBearer, decisionChannel: store.DecisionChannelMCP},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-			r.Header.Set("Cf-Access-Jwt-Assertion", assertion)
+			r.Header.Set("Cf-Access-Jwt-Assertion", fixture.token(t, jwt.MapClaims{"email": fixture.email, "aud": tc.aud}))
 			if tc.bearer != "" {
 				r.Header.Set("Authorization", tc.bearer)
 			}
-			p, ok := authenticate(r, tokens, fixture.verifier)
-			if !ok || p.Channel != tc.channel || p.Service != tc.service {
-				t.Fatalf("authenticate returned ok=%v, channel=%q, service=%q, want true, %q, %q", ok, p.Channel, p.Service, tc.channel, tc.service)
+			p, ok := authenticate(r, tokens, fixture.verifier, fixture.services)
+			if !ok || p.Channel != tc.channel || p.Service != tc.service || p.decisionChannel() != tc.decisionChannel {
+				t.Fatalf("principal=%+v ok=%v decision channel=%q", p, ok, p.decisionChannel())
 			}
 		})
 	}
+	t.Run("verified audience missing from the service map", func(t *testing.T) {
+		handler := HTTPHandler(api.Service{}, tokens, fixture.verifier, map[string]string{testAccessAUD: store.MCPServiceDots})
+		recorder := initialize(handler, func(r *http.Request) {
+			r.Header.Set("Cf-Access-Jwt-Assertion", fixture.token(t, jwt.MapClaims{"email": fixture.email, "aud": testDuetAUD}))
+		})
+		if recorder.Code != http.StatusUnauthorized {
+			t.Fatalf("status=%d want %d", recorder.Code, http.StatusUnauthorized)
+		}
+	})
 }

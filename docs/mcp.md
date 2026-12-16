@@ -279,13 +279,19 @@ that carries the operator's words and the exact request id.
 | `muse` | Chat-client connector |
 | `pickle` | Chat-client connector |
 
-Every Access request resolves to `dots` until hk 9218 adds service identity rules.
+The server identifies the service from the assertion's verified audience.
+An assertion must carry exactly one configured audience.
+`HANDOFFKEEP_MCP_CF_AUD` configures the audience for `dots`.
+If two services are configured with the same audience, the server enables
+only the primary audience for `dots`.
 
 To register a service:
 
 1. Add its constant and list entry in `internal/store/mcp_services.go`.
-2. Add its identity rule (hk 9218).
-3. Add a row to this table.
+2. Create its Cloudflare Access app on its own hostname with the same policy
+   and Managed OAuth settings as the existing MCP app.
+3. Set `HANDOFFKEEP_MCP_CF_AUD_<SERVICE>` on the server, with the service
+   name in uppercase.
 
 ## Tools
 

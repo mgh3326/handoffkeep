@@ -42,7 +42,7 @@ func TestServerSentryRoutes(t *testing.T) {
 	defer monitor.Close()
 	handler := serverHandler(api.Server{
 		UI: &ui.Handler{}, // no Access header: reject before any store call
-	}, monitor, nil)
+	}, monitor, nil, nil)
 	want := map[string]int{}
 	for _, request := range []struct{ method, path, name string }{
 		// A polling route is head-sampled at 0.005 and would be dropped here

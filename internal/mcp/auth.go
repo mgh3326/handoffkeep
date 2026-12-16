@@ -95,7 +95,7 @@ func principalFrom(ctx context.Context) (principal, bool) {
 // exactly as it was, then a Cloudflare Access email assertion when the MCP
 // Access verifier is configured. Service-token identities are not a
 // credential for this path: they have no email and are refused.
-func authenticate(r *http.Request, tokens api.Tokens, access *cfaccess.Verifier) (principal, bool) {
+func authenticate(r *http.Request, tokens api.Tokens, access *cfaccess.Verifier, accessServices map[string]string) (principal, bool) {
 	client := clientLabel(r)
 	if actor, ok := tokens.Client(r); ok {
 		return principal{Actor: actor, Channel: ChannelBearer, Client: client}, true
@@ -111,10 +111,14 @@ func authenticate(r *http.Request, tokens api.Tokens, access *cfaccess.Verifier)
 	if email == "" {
 		return principal{}, false
 	}
-	return principal{Actor: "operator:" + email, Channel: ChannelChatGPT, Access: true, Service: accessService(r, identity), Client: client}, true
+	service := accessService(identity, accessServices)
+	if service == "" {
+		return principal{}, false
+	}
+	return principal{Actor: "operator:" + email, Channel: ChannelChatGPT, Access: true, Service: service, Client: client}, true
 }
 
 // accessService resolves the service label for an authenticated Access identity.
-func accessService(_ *http.Request, _ cfaccess.Identity) string {
-	return store.MCPServiceDots
+func accessService(identity cfaccess.Identity, services map[string]string) string {
+	return services[identity.AUD]
 }

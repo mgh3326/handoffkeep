@@ -21,7 +21,7 @@ import (
 )
 
 func TestDotsToolsRegistered(t *testing.T) {
-	srv := httptest.NewServer(HTTPHandler(api.Service{}, api.Tokens{"tester": "bearer-secret"}, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{}, api.Tokens{"tester": "bearer-secret"}, nil, nil))
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 	list, err := session.ListTools(context.Background(), nil)
@@ -79,7 +79,7 @@ func TestDotsInboxAvailableWhenWritesOff(t *testing.T) {
 	if _, err := st.CreateDotsRequest(context.Background(), "caller", store.DotsRequestInput{Title: "Research", Body: "Investigate"}); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil, nil))
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 	text, failed := toolText(t, session, "dots_inbox", map[string]any{})
@@ -110,7 +110,7 @@ func TestDotsReplyExplainsMissingYouTrackIssue(t *testing.T) {
 		t.Fatal(err)
 	}
 	access := newAccessFixture(t)
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, nil, access.verifier))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, nil, access.verifier, access.services))
 	defer srv.Close()
 	assertion := access.token(t, jwt.MapClaims{"email": "operator@example.com"})
 	session := connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": assertion})
@@ -389,7 +389,7 @@ func TestDotsReplyResultAnnotations(t *testing.T) {
 		t.Fatal(err)
 	}
 	access := newAccessFixture(t)
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, nil, access.verifier))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, nil, access.verifier, access.services))
 	defer srv.Close()
 	// dots connects through Access, so the principal's channel is chatgpt --
 	// the only channel ReplyDots accepts.

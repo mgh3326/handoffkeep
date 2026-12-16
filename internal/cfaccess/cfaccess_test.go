@@ -318,3 +318,68 @@ func TestUnknownKidFetchesAfterInflightRefresh(t *testing.T) {
 		t.Errorf("calls=%d, want 3", got)
 	}
 }
+
+func TestAuthenticatedIdentityAudience(t *testing.T) {
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const kid = "known"
+	certs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeTestKey(w, kid, private)
+	}))
+	t.Cleanup(certs.Close)
+
+	const primary, extra, unknown = "primary", "extra", "unknown"
+	const email = "admin"
+	v, err := New(Config{
+		TeamDomain: certs.URL, Issuer: certs.URL, CertsURL: certs.URL,
+		AUD: primary, ExtraAUDs: []string{" " + extra + " "}, AllowedEmails: []string{email},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		aud  any
+		want string
+	}{
+		{"primary", primary, primary},
+		{"extra with unrelated audience", []string{unknown, extra}, extra},
+		{"repeated claim value", []string{extra, extra}, extra},
+		{"unknown", unknown, ""},
+		{"ambiguous", []string{primary, extra}, ""},
+		{"missing", nil, ""},
+		{"malformed list", []any{primary, 1}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+				"iss": certs.URL, "aud": tc.aud, "email": email, "exp": time.Now().Add(time.Hour).Unix(),
+			})
+			token.Header["kid"] = kid
+			raw, err := token.SignedString(private)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.Header.Set(assertionHeader, raw)
+			want := Identity{}
+			if tc.want != "" {
+				want = Identity{Email: email, AUD: tc.want}
+			}
+			if got, ok := v.AuthenticatedIdentity(r); got != want || ok != (tc.want != "") {
+				t.Fatalf("identity=%+v ok=%v, want %+v", got, ok, want)
+			}
+		})
+	}
+}
+
+func TestNewRefusesInvalidExtraAudiences(t *testing.T) {
+	for _, extras := range [][]string{{" "}, {" primary "}, {"extra", " extra "}} {
+		if _, err := New(Config{
+			TeamDomain: "team", AUD: "primary", ExtraAUDs: extras, AllowedEmails: []string{"admin"},
+		}); err == nil {
+			t.Fatalf("New accepted invalid extras %q", extras)
+		}
+	}
+}

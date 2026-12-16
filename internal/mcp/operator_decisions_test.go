@@ -46,7 +46,7 @@ func TestDecisionsPendingSplitsCleanupAndOperatorOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil, nil))
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 
@@ -119,7 +119,7 @@ func TestDecisionsHistoryPagesClosedRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil, nil))
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 	for _, id := range closedIDs {
@@ -193,7 +193,7 @@ func TestDecisionsHistoryPagesSessionRecords(t *testing.T) {
 		}
 	}
 
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil, nil))
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 
@@ -236,7 +236,7 @@ func TestDecisionRecordAndOperatorAttentionTools(t *testing.T) {
 	ctx := context.Background()
 	fixture := newAccessFixture(t)
 	token := "test-" + t.Name()
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": token}, fixture.verifier))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": token}, fixture.verifier, fixture.services))
 	defer srv.Close()
 	bearerSession := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer " + token})
 	session := connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": fixture.token(t, jwt.MapClaims{"email": "operator@example.com"})})
@@ -366,7 +366,7 @@ func TestDecisionsPendingCarriesOptionMedia(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil, nil))
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 	type attachmentOut struct {
