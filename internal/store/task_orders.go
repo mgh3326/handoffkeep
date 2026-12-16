@@ -48,7 +48,7 @@ var (
 	// lane nor a lane of its own to deliver it to.
 	ErrOrderNoLane = errors.New("order_no_lane")
 	// ErrOrderKeyConflict refuses an idempotency key that already recorded an
-	// order with other words or for another task.
+	// order with other words, another task or another target service.
 	ErrOrderKeyConflict = errors.New("order_key_conflict")
 	// ErrOrderNotOpen refuses an ack of a withdrawn order, or a withdraw of an
 	// acknowledged one: the lane wait clears once.
@@ -78,6 +78,7 @@ type TaskOrder struct {
 	Verified       bool       `json:"verified"`
 	CreatedAt      time.Time  `json:"created_at"`
 	TargetLane     string     `json:"target_lane"`
+	TargetService  *string    `json:"target_service,omitempty"`
 	DeliveredAt    *time.Time `json:"delivered_at"`
 	AckedAt        *time.Time `json:"acked_at"`
 	AckedBy        *string    `json:"acked_by"`
@@ -100,19 +101,20 @@ type TaskOrderResult struct {
 // caller's authenticated identity, never from the request body: the store
 // refuses a dots order marked verified and a console or cli order that is not.
 type CreateTaskOrderInput struct {
-	TaskID   int64
-	Words    string
-	Actor    string
-	Channel  string
-	Verified bool
-	Key      string
+	TaskID        int64
+	Words         string
+	Actor         string
+	Channel       string
+	Verified      bool
+	Key           string
+	TargetService string `json:"-"`
 }
 
-const taskOrderBareColumns = `id,task_id,words,channel,actor,verified,created_at,target_lane,acked_at,acked_by,ack_comment_id,withdrawn_at,withdrawn_by,withdraw_reason`
+const taskOrderBareColumns = `id,task_id,words,channel,actor,verified,created_at,target_lane,acked_at,acked_by,ack_comment_id,withdrawn_at,withdrawn_by,withdraw_reason,target_service`
 
 // taskOrderViewSQL reads an order with its delivery receipt. The outbox row is
 // the single record of delivery, so the order carries no copy of it.
-const taskOrderViewSQL = `SELECT o.id,o.task_id,o.words,o.channel,o.actor,o.verified,o.created_at,o.target_lane,n.sent_at,o.acked_at,o.acked_by,o.ack_comment_id,o.withdrawn_at,o.withdrawn_by,o.withdraw_reason
+const taskOrderViewSQL = `SELECT o.id,o.task_id,o.words,o.channel,o.actor,o.verified,o.created_at,o.target_lane,n.sent_at,o.acked_at,o.acked_by,o.ack_comment_id,o.withdrawn_at,o.withdrawn_by,o.withdraw_reason,o.target_service
 FROM task_orders o LEFT JOIN notification_outbox n ON n.event_id = CONCAT('task-order-', o.id)`
 
 var placeholderRE = regexp.MustCompile(`\$[0-9]+`)
@@ -132,7 +134,7 @@ func (s *Store) orderSQL(postgres string) string {
 
 func scanTaskOrderView(r row, x *TaskOrder) error {
 	if err := r.Scan(&x.ID, &x.TaskID, &x.Words, &x.Channel, &x.Actor, &x.Verified, &x.CreatedAt, &x.TargetLane, &x.DeliveredAt,
-		&x.AckedAt, &x.AckedBy, &x.AckCommentID, &x.WithdrawnAt, &x.WithdrawnBy, &x.WithdrawReason); err != nil {
+		&x.AckedAt, &x.AckedBy, &x.AckCommentID, &x.WithdrawnAt, &x.WithdrawnBy, &x.WithdrawReason, &x.TargetService); err != nil {
 		return err
 	}
 	x.Open = x.AckedAt == nil && x.WithdrawnAt == nil
@@ -145,7 +147,7 @@ func scanTaskOrderView(r row, x *TaskOrder) error {
 
 func scanTaskOrderBare(r row, x *TaskOrder) error {
 	if err := r.Scan(&x.ID, &x.TaskID, &x.Words, &x.Channel, &x.Actor, &x.Verified, &x.CreatedAt, &x.TargetLane,
-		&x.AckedAt, &x.AckedBy, &x.AckCommentID, &x.WithdrawnAt, &x.WithdrawnBy, &x.WithdrawReason); err != nil {
+		&x.AckedAt, &x.AckedBy, &x.AckCommentID, &x.WithdrawnAt, &x.WithdrawnBy, &x.WithdrawReason, &x.TargetService); err != nil {
 		return err
 	}
 	x.Open = x.AckedAt == nil && x.WithdrawnAt == nil
@@ -191,6 +193,9 @@ func (c CreateTaskOrderInput) check() error {
 	case c.Key == "" || !validText(c.Key, maxIdempotencyKeyBytes):
 		return fmt.Errorf("%w: idempotency_key is required, at most %d bytes", ErrOrderInvalid, maxIdempotencyKeyBytes)
 	}
+	if c.TargetService != "" && !ValidMCPService(c.TargetService) {
+		return fmt.Errorf("%w: target service", ErrOrderInvalid)
+	}
 	switch c.Channel {
 	case TaskOrderChannelConsole, TaskOrderChannelCLI:
 		if !c.Verified {
@@ -213,8 +218,8 @@ func (c CreateTaskOrderInput) check() error {
 // decision request.
 //
 // A key this actor already used replays the first order when the task and the
-// words are the same, ahead of every other check, so a retry survives the task
-// starting meanwhile; other words or another task are ErrOrderKeyConflict.
+// words and target service are the same, ahead of the state check, so a retry
+// survives the task starting meanwhile. Different input is ErrOrderKeyConflict.
 // Otherwise the task must not have started (ErrOrderTaskStarted) and needs a
 // lane to deliver to: the project's design lane, else its own (ErrOrderNoLane).
 func (s *Store) CreateTaskOrder(ctx context.Context, in CreateTaskOrderInput) (TaskOrderResult, error) {
@@ -244,7 +249,7 @@ func (s *Store) CreateTaskOrder(ctx context.Context, in CreateTaskOrderInput) (T
 		err = scanTaskOrderView(tx.QueryRow(ctx, s.orderSQL(taskOrderViewSQL+` WHERE o.actor=$1 AND o.idempotency_key=$2`), in.Actor, in.Key), &prior)
 		switch {
 		case err == nil:
-			if prior.TaskID != in.TaskID || prior.Words != in.Words {
+			if prior.TaskID != in.TaskID || prior.Words != in.Words || deref(prior.TargetService) != in.TargetService {
 				return ErrOrderKeyConflict
 			}
 			out = TaskOrderResult{Order: prior, Duplicate: true}
@@ -273,8 +278,8 @@ func (s *Store) CreateTaskOrder(ctx context.Context, in CreateTaskOrderInput) (T
 			return err
 		}
 		now := time.Now().UTC().Truncate(time.Microsecond)
-		if _, err = tx.Exec(ctx, s.orderSQL(`INSERT INTO task_orders(id,task_id,words,channel,actor,verified,idempotency_key,created_at,target_lane) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`),
-			id, in.TaskID, in.Words, in.Channel, in.Actor, in.Verified, in.Key, now, target); err != nil {
+		if _, err = tx.Exec(ctx, s.orderSQL(`INSERT INTO task_orders(id,task_id,words,channel,actor,verified,idempotency_key,created_at,target_lane,target_service) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`),
+			id, in.TaskID, in.Words, in.Channel, in.Actor, in.Verified, in.Key, now, target, nullIfEmpty(in.TargetService)); err != nil {
 			return err
 		}
 		if _, _, err = insertEvent(ctx, tx, taskEventInput{TaskID: x.ID, Kind: "metadata", From: x.State, To: x.State, By: in.Actor,
