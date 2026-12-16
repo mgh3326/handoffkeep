@@ -1,6 +1,7 @@
 package store
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -22,6 +23,8 @@ func init() {
 	registerTaskAreaCase("orders/withdraw_clears_the_lane_wait_once", ordersCaseWithdraw)
 	registerTaskAreaCase("orders/close_states_are_exclusive", ordersCaseExclusiveClose)
 	registerTaskAreaCase("orders/list_and_get", ordersCaseListGet)
+	registerTaskAreaCase("orders/issue_request", ordersCaseIssueRequest)
+	registerTaskAreaCase("orders/issue_states", ordersCaseIssueStates)
 }
 
 type ordersFixture struct {
@@ -472,4 +475,134 @@ func ordersCaseListGet(t *testing.T, s *Store) {
 	if err != nil || !ok || got.DeliveredAt == nil {
 		t.Fatalf("delivered order: %+v ok=%t err=%v", got, ok, err)
 	}
+}
+
+func ordersCaseIssueRequest(t *testing.T, s *Store) {
+	ctx := t.Context()
+	f := ordersTask(t, s, "request from order")
+	orderInput := ordersInput(f, "k-issue")
+	orderInput.TargetService = "duet"
+	created, err := s.CreateTaskOrder(ctx, orderInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Order.ID
+	notices := ordersOutbox(t, s)
+	want := " | 실행 서비스: duet | 요청 발행: handoffkeep tasks order-request " + id + " --title <t> --body <b> | 확인:"
+	if len(notices) != 1 || notices[0].EventID != taskOrderNoticeEventID(id) || !strings.Contains(notices[0].Text, want) {
+		t.Fatalf("targeted notice = %+v, want %q", notices, want)
+	}
+	orderInput.TargetService = "muse"
+	if _, err := s.CreateTaskOrder(ctx, orderInput); !errors.Is(err, ErrOrderKeyConflict) {
+		t.Fatalf("changed order target: %v", err)
+	}
+
+	in := DotsRequestInput{Title: "Review", Body: "Review the plan", RequesterLane: "different-lane"}
+	bad := in
+	bad.TargetService = "muse"
+	if _, _, err := s.IssueTaskOrderRequest(ctx, id, "issuer", bad); !errors.Is(err, ErrDotsRequestInvalid) {
+		t.Fatalf("target override: %v", err)
+	}
+	bad = in
+	bad.IdempotencyKey = "different-key"
+	if _, _, err := s.IssueTaskOrderRequest(ctx, id, "issuer", bad); !errors.Is(err, ErrDotsRequestInvalid) {
+		t.Fatalf("key override: %v", err)
+	}
+
+	request, replayed, err := s.IssueTaskOrderRequest(ctx, id, "issuer", in)
+	keyHash := sha256.Sum256([]byte("\x00task-order/" + id))
+	if err != nil || replayed || request.Lane != "service-requests" || deref(request.TargetService) != "duet" ||
+		request.ParentLane != f.designLane || request.Source != "dots" || request.SourceRef != fmt.Sprintf("hk-%x", keyHash) {
+		t.Fatalf("request=%+v replayed=%v err=%v", request, replayed, err)
+	}
+	orderEvents := len(srcEvGet(t, s, f.task.ID).Events)
+	requestEvents := len(srcEvGet(t, s, request.ID).Events)
+	in.TargetService, in.IdempotencyKey = "duet", "task-order/"+id
+	again, replayed, err := s.IssueTaskOrderRequest(ctx, id, "another-issuer", in)
+	if err != nil || !replayed || again.ID != request.ID {
+		t.Fatalf("replay=%+v replayed=%v err=%v", again, replayed, err)
+	}
+	in.Body = "Different plan"
+	if _, _, err := s.IssueTaskOrderRequest(ctx, id, "issuer", in); !errors.Is(err, ErrDotsRequestInvalid) ||
+		!strings.Contains(err.Error(), "idempotency key was already used with different input") {
+		t.Fatalf("changed request body: %v", err)
+	}
+	requests, err := s.ListTasks(ctx, "service-requests", "", f.designLane, nil, nil, 10)
+	if err != nil || len(requests) != 1 || requests[0].ID != request.ID {
+		t.Fatalf("requests after replay: %+v err=%v", requests, err)
+	}
+	refs, err := s.ListTaskRelations(ctx, f.task.ID)
+	if err != nil || len(refs) != 1 || refs[0].Kind != RelationRelated || refs[0].SrcID != f.task.ID || refs[0].DstID != request.ID {
+		t.Fatalf("related reference after replay: %+v err=%v", refs, err)
+	}
+	if len(srcEvGet(t, s, f.task.ID).Events) != orderEvents || len(srcEvGet(t, s, request.ID).Events) != requestEvents {
+		t.Fatal("replay wrote task events")
+	}
+	ordersAckWithBody(t, s, created.Order, fmt.Sprintf(" | 요청: hk %d", request.ID))
+}
+
+func ordersCaseIssueStates(t *testing.T, s *Store) {
+	ctx := t.Context()
+	f := ordersTask(t, s, "request issue states")
+	in := DotsRequestInput{Title: "Review", Body: "Review the plan"}
+	orderInput := ordersInput(f, "k-no-target")
+	untargeted, err := s.CreateTaskOrder(ctx, orderInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := untargeted.Order.ID
+	want := fmt.Sprintf("[hk] 진행 지시 %s task %d: request issue states | 운영자 지시: %q | 채널: cli (verified) | 승인(머지, 배포, 비용, 시크릿, 정책)은 포함하지 않음 | 확인: handoffkeep tasks order-ack %s --comment <text>",
+		id, f.task.ID, orderInput.Words, id)
+	if base := s.decisionConsoleURL(); base != "" {
+		want += fmt.Sprintf(" | %s/ui/tasks/%d", base, f.task.ID)
+	}
+	notices := ordersOutbox(t, s)
+	if len(notices) != 1 || notices[0].Text != want {
+		t.Fatalf("untargeted notice = %+v, want %q", notices, want)
+	}
+	if _, _, err := s.IssueTaskOrderRequest(ctx, id, "issuer", in); !errors.Is(err, ErrOrderNoTarget) {
+		t.Fatalf("issue with no target: %v", err)
+	}
+
+	orderInput.Key, orderInput.TargetService = "k-withdrawn", "duet"
+	withdrawn, err := s.CreateTaskOrder(ctx, orderInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WithdrawTaskOrder(ctx, withdrawn.Order.ID, "operator", "withdraw"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.IssueTaskOrderRequest(ctx, withdrawn.Order.ID, "issuer", in); !errors.Is(err, ErrOrderNotOpen) {
+		t.Fatalf("issue after withdraw: %v", err)
+	}
+
+	orderInput.Key = "k-ack-first"
+	ackFirst, err := s.CreateTaskOrder(ctx, orderInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ordersAckWithBody(t, s, ackFirst.Order, "")
+	request, replayed, err := s.IssueTaskOrderRequest(ctx, ackFirst.Order.ID, "issuer", in)
+	if err != nil || replayed || request.ID == 0 {
+		t.Fatalf("issue after ack: request=%+v replayed=%v err=%v", request, replayed, err)
+	}
+}
+
+func ordersAckWithBody(t *testing.T, s *Store, order TaskOrder, suffix string) {
+	t.Helper()
+	acked, err := s.AckTaskOrder(t.Context(), order.ID, "design-lane", "읽었음")
+	if err != nil || acked.Order.AckCommentID == nil {
+		t.Fatalf("ack=%+v err=%v", acked, err)
+	}
+	comments, err := s.ListTaskComments(t.Context(), order.TaskID, 0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "[hk] 진행 지시 " + order.ID + " 확인 by design-lane: 읽었음" + suffix
+	for _, comment := range comments {
+		if comment.ID == *acked.Order.AckCommentID && comment.Body == want {
+			return
+		}
+	}
+	t.Fatalf("ack comment = %+v, want %q", comments, want)
 }
