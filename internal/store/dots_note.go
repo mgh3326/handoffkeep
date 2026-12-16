@@ -105,7 +105,7 @@ func dotsNoteOwnerTx(ctx context.Context, tx transaction, project *string) (stri
 //
 // The reads are plain selects. They take no lock, so the comment writer's
 // lock order (lockorder.go) is unchanged.
-func queueDotsCommentNoteTx(ctx context.Context, tx transaction, c TaskComment) error {
+func queueDotsCommentNoteTx(ctx context.Context, tx transaction, service string, c TaskComment) error {
 	var task Task
 	err := scanTask(tx.QueryRow(ctx, sqlFor(tx,
 		`SELECT `+taskColumns+` FROM tasks WHERE id=$1`,
@@ -122,7 +122,7 @@ func queueDotsCommentNoteTx(ctx context.Context, tx transaction, c TaskComment) 
 	}
 	_, err = insertNotificationOutboxOnce(ctx, tx, OutboxKindDotsNote, lane,
 		dotsNoteCommentEventID(c.ID),
-		dotsNoteCommentText(c.Author, task.ID, task.Title, task.State, task.ClaimedBy, c.ID, c.Body),
+		dotsNoteCommentText(service, task.ID, task.Title, task.State, task.ClaimedBy, c.ID, c.Body),
 		c.CreatedAt)
 	return err
 }

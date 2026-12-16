@@ -496,11 +496,12 @@ func TestTaskOrderMCP(t *testing.T) {
 	}
 }
 
-func TestAccessServiceCommentNotes(t *testing.T) {
+func TestServiceCommentAndIntakeNotes(t *testing.T) {
+	bearer := t.Name()
 	st, pool := operatorStoreAndPool(t)
 	task := newOperatorTask(t, st, "service note fixture")
 	fixture := newAccessFixtureForServices(t, "operator", map[string]string{testDuetAUD: store.MCPServiceDuet})
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier, fixture.services))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{store.MCPServiceDots: bearer}, fixture.verifier, fixture.services))
 	t.Cleanup(srv.Close)
 
 	for _, tc := range []struct {
@@ -508,18 +509,18 @@ func TestAccessServiceCommentNotes(t *testing.T) {
 	}{
 		{store.MCPServiceDots, testAccessAUD, ChannelChatGPT},
 		{store.MCPServiceDuet, testDuetAUD, ChannelChatGPT},
-		{"tester", "", ChannelBearer},
+		{store.MCPServiceDots, "", ChannelBearer},
 	} {
-		t.Run(tc.author, func(t *testing.T) {
+		t.Run(tc.channel+"/"+tc.author, func(t *testing.T) {
 			headers := map[string]string{}
 			if tc.aud == "" {
-				headers["Authorization"] = "Bearer bearer-secret"
+				headers["Authorization"] = "Bearer " + bearer
 			} else {
 				headers["Cf-Access-Jwt-Assertion"] = fixture.token(t, jwt.MapClaims{"email": fixture.email, "aud": tc.aud})
 			}
 			session := connectMCP(t, srv.URL, headers)
 			const body = "first line of the note"
-			args := map[string]any{"id": task.ID, "body": body, "idempotency_key": "service-" + tc.author}
+			args := map[string]any{"id": task.ID, "body": body, "idempotency_key": "service-" + tc.channel + "-" + tc.author}
 			first := callTool[commentOut](t, session, "task_comment", args)
 			if first.Comment.Author != tc.author || first.Channel != tc.channel {
 				t.Fatalf("comment=%+v channel=%q", first.Comment, first.Channel)
@@ -551,6 +552,27 @@ func TestAccessServiceCommentNotes(t *testing.T) {
 				t.Fatalf("replay comment ID=%d, want %d", replay.Comment.ID, first.Comment.ID)
 			}
 			checkNote()
+
+			intake := callTool[clientIntakeOut](t, session, "task_intake", map[string]any{
+				"title": "service intake " + tc.channel + " " + tc.author, "project": *task.Project,
+				"idempotency_key": "intake-" + tc.channel + "-" + tc.author,
+			})
+			if !intake.Created || intake.Author != tc.author || intake.Channel != tc.channel {
+				t.Fatalf("intake=%+v", intake)
+			}
+			var count int
+			var note string
+			if err := pool.QueryRow(t.Context(), `SELECT count(*), COALESCE(min(text), '') FROM notification_outbox WHERE kind=$1 AND event_id=$2`,
+				store.OutboxKindDotsNote, fmt.Sprintf("dots-intake-%d", intake.Task.ID)).Scan(&count, &note); err != nil {
+				t.Fatal(err)
+			}
+			if tc.aud == "" {
+				if count != 0 {
+					t.Fatalf("bearer intake notes=%d text=%q, want none", count, note)
+				}
+			} else if count != 1 || !strings.HasPrefix(note, fmt.Sprintf("[hk] %s filed intake hk %d ", tc.author, intake.Task.ID)) {
+				t.Fatalf("service intake notes=%d text=%q, want one %s note", count, note, tc.author)
+			}
 		})
 	}
 }

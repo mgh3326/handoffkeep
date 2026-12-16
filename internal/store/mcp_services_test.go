@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"slices"
 	"testing"
 )
@@ -26,5 +27,28 @@ func TestValidMCPService(t *testing.T) {
 		if ValidMCPService(service) {
 			t.Fatalf("ValidMCPService(%q) = true, want false", service)
 		}
+	}
+}
+
+func TestMCPWriteValidateService(t *testing.T) {
+	for _, tc := range []struct {
+		name, service, author string
+		want                  error
+	}{
+		{name: "bearer actor", author: "client-x"},
+		{name: "bearer actor matching service", author: "dots"},
+		{name: "matching service", service: "duet", author: "duet"},
+		{name: "mismatched service", service: "duet", author: "dots", want: ErrInvalidMCPWrite},
+		{name: "unknown service", service: "claude", author: "claude", want: ErrInvalidMCPWrite},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write := MCPWrite{
+				Tool: "task_comment", Actor: "tester", Channel: "mcp",
+				Service: tc.service, Author: tc.author,
+			}
+			if err := write.validate(); !errors.Is(err, tc.want) {
+				t.Fatalf("validate() = %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
