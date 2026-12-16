@@ -1685,11 +1685,11 @@ func serve(args []string, errout io.Writer) error {
 	if e != nil {
 		return e
 	}
-	mcpAccess, e := mcpAccessFromEnv()
+	mcpAccess, mcpAccessServices, e := mcpAccessFromEnv()
 	if e != nil {
 		return e
 	}
-	handler := serverHandler(api.Server{Service: svc, Tokens: tokens, QuotaAccounts: quotaAccounts, HostGrants: hostGrants, JobOwners: jobOwners, UI: uiHandler, ClientRevisions: api.NewClientRevisions()}, monitor, mcpAccess)
+	handler := serverHandler(api.Server{Service: svc, Tokens: tokens, QuotaAccounts: quotaAccounts, HostGrants: hostGrants, JobOwners: jobOwners, UI: uiHandler, ClientRevisions: api.NewClientRevisions()}, monitor, mcpAccess, mcpAccessServices)
 	addresses := []string{*listen}
 	if *tail != "" {
 		addresses = append(addresses, *tail)
@@ -1712,9 +1712,9 @@ func serve(args []string, errout io.Writer) error {
 	return runServer(ctx, serveOptions{bindings: bindings, workers: workers, store: st})
 }
 
-func serverHandler(server api.Server, monitor *telemetry.Monitor, mcpAccess *cfaccess.Verifier) http.Handler {
+func serverHandler(server api.Server, monitor *telemetry.Monitor, mcpAccess *cfaccess.Verifier, mcpAccessServices map[string]string) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", hkmcp.HTTPHandler(server.Service, server.Tokens, mcpAccess))
+	mux.Handle("/mcp", hkmcp.HTTPHandler(server.Service, server.Tokens, mcpAccess, mcpAccessServices))
 	mux.Handle("/", server.Handler())
 	return monitor.Handler(mux)
 }
@@ -1722,24 +1722,48 @@ func serverHandler(server api.Server, monitor *telemetry.Monitor, mcpAccess *cfa
 // mcpAccessFromEnv configures the second credential on /mcp. Incomplete
 // configuration leaves that credential off, the same rule uiFromEnv follows;
 // the bearer token path is unchanged. Configuration values are never logged.
-func mcpAccessFromEnv() (*cfaccess.Verifier, error) {
+func mcpAccessFromEnv() (*cfaccess.Verifier, map[string]string, error) {
 	team := strings.TrimSpace(os.Getenv("HANDOFFKEEP_MCP_CF_TEAM_DOMAIN"))
 	aud := strings.TrimSpace(os.Getenv("HANDOFFKEEP_MCP_CF_AUD"))
 	emails := strings.TrimSpace(os.Getenv("HANDOFFKEEP_MCP_ALLOWED_EMAILS"))
 	if team == "" || aud == "" || emails == "" {
 		log.Printf("mcp.access disabled reason=incomplete_config team_domain_set=%t aud_set=%t allowlist_set=%t", team != "", aud != "", emails != "")
-		return nil, nil
+		return nil, nil, nil
+	}
+	services := map[string]string{aud: store.MCPServiceDots}
+	names := []string{store.MCPServiceDots}
+	var extras []string
+	for _, service := range store.MCPServices() {
+		if service == store.MCPServiceDots {
+			continue
+		}
+		extra := strings.TrimSpace(os.Getenv("HANDOFFKEEP_MCP_CF_AUD_" + strings.ToUpper(service)))
+		if extra == "" {
+			continue
+		}
+		if _, duplicate := services[extra]; duplicate {
+			log.Printf("mcp.access_services disabled reason=duplicate_aud")
+			clear(services)
+			services[aud] = store.MCPServiceDots
+			names = names[:1]
+			extras = nil
+			break
+		}
+		services[extra] = service
+		names = append(names, service)
+		extras = append(extras, extra)
 	}
 	access, err := cfaccess.New(cfaccess.Config{
 		TeamDomain:    team,
 		AUD:           aud,
+		ExtraAUDs:     extras,
 		AllowedEmails: strings.Split(emails, ","),
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	log.Printf("mcp.access enabled")
-	return access, nil
+	log.Printf("mcp.access enabled services=%s", strings.Join(names, ","))
+	return access, services, nil
 }
 
 // uiFromEnv intentionally treats incomplete Cloudflare Access configuration as

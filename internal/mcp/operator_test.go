@@ -233,7 +233,7 @@ type intakeOut struct {
 
 func TestOperatorToolsRejectInvalidInputOverHTTP(t *testing.T) {
 	tokens := api.Tokens{"tester": "bearer-secret"}
-	srv := httptest.NewServer(HTTPHandler(api.Service{}, tokens, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{}, tokens, nil, nil))
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 	text, isError := toolText(t, session, "task_search", map[string]any{"query": ""})
@@ -245,7 +245,7 @@ func TestOperatorToolsRejectInvalidInputOverHTTP(t *testing.T) {
 func TestToolListAnnotations(t *testing.T) {
 	st := newOperatorStore(t)
 	tokens := api.Tokens{"tester": "bearer-secret"}
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, tokens, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, tokens, nil, nil))
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 	result, err := session.ListTools(context.Background(), nil)
@@ -310,7 +310,7 @@ func TestOperatorToolsOverHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	tokens := api.Tokens{"tester": "bearer-secret"}
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, tokens, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, tokens, nil, nil))
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 
@@ -432,7 +432,7 @@ func TestTaskSearchFiltersBeforeLimit(t *testing.T) {
 		}
 	}
 	tokens := api.Tokens{"tester": "bearer-secret"}
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, tokens, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, tokens, nil, nil))
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 	out := callTool[searchOut](t, session, "task_search", map[string]any{"query": "ranking filter", "state": "unstarted", "limit": 1})
@@ -472,7 +472,7 @@ func TestTaskSearchCutWindowStaysTruncated(t *testing.T) {
 		create(fmt.Sprintf("window cutoff noise %d", i))
 	}
 	tokens := api.Tokens{"tester": "bearer-secret"}
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, tokens, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, tokens, nil, nil))
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 	out := callTool[searchOut](t, session, "task_search", map[string]any{"query": "window cutoff", "state": "unstarted", "limit": 1})
@@ -499,7 +499,7 @@ func TestAccessIdentityWritesRecordOperator(t *testing.T) {
 	}
 	fixture := newAccessFixture(t)
 	tokens := api.Tokens{"tester": "bearer-secret"}
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, tokens, fixture.verifier))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, tokens, fixture.verifier, fixture.services))
 	defer srv.Close()
 	assertion := fixture.token(t, jwt.MapClaims{"email": "operator@example.com"})
 	session := connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": assertion})
@@ -550,7 +550,7 @@ func TestDecisionsPendingTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil, nil))
 	defer srv.Close()
 	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
 	out := callTool[struct {

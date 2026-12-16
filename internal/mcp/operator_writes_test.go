@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -37,7 +38,7 @@ func TestAccessAndBearerActorMCPWrites(t *testing.T) {
 		MaxBytes: 50 << 20, StorageCap: 1 << 30, PutCap: 1000, GetCap: 1000, Allow: allow,
 	}}
 	fixture := newAccessFixtureWithAllowedEmails(t, "someone@example.com")
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st, Attachments: manager}, api.Tokens{"bearer-client": "bearer-secret"}, fixture.verifier))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st, Attachments: manager}, api.Tokens{"bearer-client": "bearer-secret"}, fixture.verifier, fixture.services))
 	t.Cleanup(srv.Close)
 	accessSession := connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": fixture.token(t, jwt.MapClaims{"email": "someone@example.com"})})
 	bearerSession := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
@@ -91,7 +92,7 @@ type mcpDecisionAskOut struct {
 func writesSession(t *testing.T, st *store.Store) *gmcp.ClientSession {
 	t.Helper()
 	fixture := newAccessFixture(t)
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier, fixture.services))
 	t.Cleanup(srv.Close)
 	assertion := fixture.token(t, jwt.MapClaims{"email": "operator@example.com"})
 	return connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": assertion})
@@ -440,7 +441,7 @@ func TestTaskOrderMCP(t *testing.T) {
 	ctx := context.Background()
 	task := newOperatorTask(t, st, "order over mcp")
 	fixture := newAccessFixture(t)
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"lane-session": "lane-secret", "operator": "operator-secret"}, fixture.verifier))
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"lane-session": "lane-secret", "operator": "operator-secret"}, fixture.verifier, fixture.services))
 	t.Cleanup(srv.Close)
 	dots := connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": fixture.token(t, jwt.MapClaims{"email": "operator@example.com"})})
 	lane := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer lane-secret"})
@@ -492,5 +493,64 @@ func TestTaskOrderMCP(t *testing.T) {
 	}](t, lane, "task_get", map[string]any{"id": task.ID})
 	if len(view.OpenOrders) != 0 {
 		t.Fatalf("open_orders after ack: %+v", view.OpenOrders)
+	}
+}
+
+func TestAccessServiceCommentNotes(t *testing.T) {
+	st, pool := operatorStoreAndPool(t)
+	task := newOperatorTask(t, st, "service note fixture")
+	fixture := newAccessFixtureForServices(t, "operator", map[string]string{testDuetAUD: store.MCPServiceDuet})
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier, fixture.services))
+	t.Cleanup(srv.Close)
+
+	for _, tc := range []struct {
+		author, aud, channel string
+	}{
+		{store.MCPServiceDots, testAccessAUD, ChannelChatGPT},
+		{store.MCPServiceDuet, testDuetAUD, ChannelChatGPT},
+		{"tester", "", ChannelBearer},
+	} {
+		t.Run(tc.author, func(t *testing.T) {
+			headers := map[string]string{}
+			if tc.aud == "" {
+				headers["Authorization"] = "Bearer bearer-secret"
+			} else {
+				headers["Cf-Access-Jwt-Assertion"] = fixture.token(t, jwt.MapClaims{"email": fixture.email, "aud": tc.aud})
+			}
+			session := connectMCP(t, srv.URL, headers)
+			const body = "first line of the note"
+			args := map[string]any{"id": task.ID, "body": body, "idempotency_key": "service-" + tc.author}
+			first := callTool[commentOut](t, session, "task_comment", args)
+			if first.Comment.Author != tc.author || first.Channel != tc.channel {
+				t.Fatalf("comment=%+v channel=%q", first.Comment, first.Channel)
+			}
+			wantNote := ""
+			if tc.aud != "" {
+				wantNote = fmt.Sprintf(`[hk] %s note on hk %d "%s" (%s) comment #%d: %s | a %s opinion for the design session to sort, not an order | read: handoffkeep tasks comments %d --after-id %d`,
+					tc.author, task.ID, task.Title, task.State, first.Comment.ID, body, tc.author, task.ID, first.Comment.ID-1)
+			}
+			checkNote := func() {
+				t.Helper()
+				var count int
+				var note string
+				if err := pool.QueryRow(t.Context(), `SELECT count(*), COALESCE(min(text), '') FROM notification_outbox WHERE kind=$1 AND event_id=$2`,
+					store.OutboxKindDotsNote, fmt.Sprintf("dots-comment-%d", first.Comment.ID)).Scan(&count, &note); err != nil {
+					t.Fatal(err)
+				}
+				wantCount := 0
+				if wantNote != "" {
+					wantCount = 1
+				}
+				if count != wantCount || note != wantNote {
+					t.Fatalf("notes=%d text=%q, want %d %q", count, note, wantCount, wantNote)
+				}
+			}
+			checkNote()
+			replay := callTool[commentOut](t, session, "task_comment", args)
+			if replay.Comment.ID != first.Comment.ID {
+				t.Fatalf("replay comment ID=%d, want %d", replay.Comment.ID, first.Comment.ID)
+			}
+			checkNote()
+		})
 	}
 }
