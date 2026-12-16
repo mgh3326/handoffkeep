@@ -37,6 +37,32 @@ func relaneServer(t *testing.T, status int, response string) (*httptest.Server, 
 
 const relaneOKBody = `{"results":[{"id":42,"ok":true,"changed":true,"task":{"id":42,"lane":"director-1"}}],"moved":1,"unchanged":0,"failed":0}`
 
+const relaneAllRefusedBody = `{"results":[{"id":33,"ok":false,"error":"service_request_conflict"},{"id":37,"ok":false,"error":"service_request_conflict"}],"moved":0,"unchanged":0,"failed":2,"error":"service_request_conflict"}`
+
+func TestTasksRelaneCLIAllRefused409PrintsResultForArgsAndStdin(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		stdin string
+	}{
+		{name: "args", args: []string{"tasks", "relane", "--ids", "33,37", "--to", "director-1", "--note", "n"}},
+		{name: "stdin", args: []string{"tasks", "relane", "--ids", "-", "--to", "director-1", "--note", "n"}, stdin: "33 37\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, _ := relaneServer(t, http.StatusConflict, relaneAllRefusedBody)
+			args := append(append([]string{}, tc.args...), "--url", h.URL, "--token", "tok")
+			var out bytes.Buffer
+			err := taskRelaneCmd(args[1:], strings.NewReader(tc.stdin), &out)
+			if err == nil || err.Error() != "service_request_conflict" {
+				t.Fatalf("err=%v, want service_request_conflict", err)
+			}
+			if got, want := strings.TrimSpace(out.String()), relaneAllRefusedBody; got != want {
+				t.Fatalf("stdout=%s, want %s", got, want)
+			}
+		})
+	}
+}
+
 // Single-id form: positional id, flags anywhere.
 func TestTasksRelaneCLISingleID(t *testing.T) {
 	h, seen := relaneServer(t, 200, relaneOKBody)
