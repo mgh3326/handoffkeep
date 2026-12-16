@@ -352,7 +352,7 @@ func TestExactURLHopFailureKeepsGoError(t *testing.T) {
 	}
 }
 
-// forgedParseErrors are caller-transport rewrites of a real dial error into
+// forgedParseErrors are caller-transport rewrites of a fixture dial error into
 // text imitating Go's Location parse error, with no response behind it.
 // "canonical" is byte-identical to Go's rendering for an unparseable
 // Location; the other quotings name the same Location in forms fmt %q never
@@ -378,7 +378,6 @@ func forgedParseErrors() map[string]func(error) error {
 // returned chain carries that very error, and the request it was asked to
 // send so the test can replay it through a plain client.
 type forgeTransport struct {
-	next    http.RoundTripper
 	rewrite func(error) error
 	mu      sync.Mutex
 	forged  []error
@@ -386,18 +385,16 @@ type forgeTransport struct {
 }
 
 func (t *forgeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		_ = r.Body.Close()
+	}
+	// Inject a stable cause without dialing a port another listener could claim.
+	e := t.rewrite(errors.New("fixture dial failure"))
 	t.mu.Lock()
 	t.last = r.Clone(r.Context())
+	t.forged = append(t.forged, e)
 	t.mu.Unlock()
-	resp, e := t.next.RoundTrip(r)
-	if e != nil {
-		e = t.rewrite(e)
-		t.mu.Lock()
-		t.forged = append(t.forged, e)
-		t.mu.Unlock()
-		return nil, e
-	}
-	return resp, nil
+	return nil, e
 }
 
 // directError sends the request the forging transport saw through a plain
@@ -419,27 +416,23 @@ func directError(t *testing.T, ft *forgeTransport, timeout time.Duration) error 
 	r.Header = last.Header.Clone()
 	_, de := (&http.Client{Transport: ft, Timeout: timeout}).Do(r)
 	if de == nil {
-		t.Fatal("direct baseline against a closed listener unexpectedly succeeded")
+		t.Fatal("direct baseline with the forging transport unexpectedly succeeded")
 	}
 	return de
 }
 
-// runForged sends one request form to a closed listener through a forging
+// runForged sends one request form to a fixture URL through a forging
 // caller transport and returns the error, the error the transport forged and
 // the text a direct http.Client reports for the same request.
 func runForged(t *testing.T, form string, rewrite func(error) error, timeout time.Duration, userinfo bool) (error, error, error) {
 	t.Helper()
-	closed := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	base := closed.URL
-	closed.Close()
+	base := "http://127.0.0.1:12345"
 	if userinfo {
 		u, _ := url.Parse(base)
 		u.User = url.UserPassword("fixture-user", "userinfo-password.fixture")
 		base = u.String()
 	}
-	tr := &http.Transport{}
-	defer tr.CloseIdleConnections()
-	ft := &forgeTransport{next: tr, rewrite: rewrite}
+	ft := &forgeTransport{rewrite: rewrite}
 	c := Client{URL: base, Token: "fixture-token", CFAccessClientID: cfFixtureID, CFAccessClientSecret: cfFixtureSecret, HTTP: &http.Client{Transport: ft, Timeout: timeout}}
 	e := allRequestForms(c)[form](context.Background())
 	ft.mu.Lock()
