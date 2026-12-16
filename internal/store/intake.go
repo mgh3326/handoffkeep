@@ -258,18 +258,21 @@ func CheckIntake(in IntakeInput) error {
 // returns the task already recorded for it with created=false and changes
 // nothing. Kind may be left unset; the triage gate requires it on the way out.
 func (s *Store) IntakeTask(ctx context.Context, in IntakeInput) (Task, bool, error) {
-	return s.intakeTask(ctx, in, false)
+	return s.intakeTask(ctx, in, "")
 }
 
-// IntakeDotsTask is IntakeTask for an intake dots filed through the MCP path
+// IntakeServiceTask is IntakeTask for an intake filed by an MCP service
 // (hk 6307). When it creates the task, the same transaction also queues one
 // dots note to the project's design lane, so the task and its note commit
 // together. A repeated intake finds the task and queues nothing.
-func (s *Store) IntakeDotsTask(ctx context.Context, in IntakeInput) (Task, bool, error) {
-	return s.intakeTask(ctx, in, true)
+func (s *Store) IntakeServiceTask(ctx context.Context, service string, in IntakeInput) (Task, bool, error) {
+	if !ValidMCPService(service) {
+		return Task{}, false, fmt.Errorf("invalid MCP service %q", service)
+	}
+	return s.intakeTask(ctx, in, service)
 }
 
-func (s *Store) intakeTask(ctx context.Context, in IntakeInput, dotsNote bool) (Task, bool, error) {
+func (s *Store) intakeTask(ctx context.Context, in IntakeInput, service string) (Task, bool, error) {
 	if err := CheckIntake(in); err != nil {
 		return Task{}, false, err
 	}
@@ -310,8 +313,8 @@ func (s *Store) intakeTask(ctx context.Context, in IntakeInput, dotsNote bool) (
 		if err := s.intakeEnqueueYTIssueTx(ctx, tx, x); err != nil {
 			return err
 		}
-		if dotsNote {
-			if err := queueDotsIntakeNoteTx(ctx, tx, x, in.Client, now); err != nil {
+		if service != "" {
+			if err := queueDotsIntakeNoteTx(ctx, tx, x, service, in.Client, now); err != nil {
 				return err
 			}
 		}

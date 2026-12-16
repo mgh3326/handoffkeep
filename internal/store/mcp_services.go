@@ -5,7 +5,7 @@ import "slices"
 const (
 	// MCPServiceDots is the ChatGPT connector's service label.
 	MCPServiceDots = "dots"
-	// MCPServiceDuet is the Claude app / claude.ai connector's service label.
+	// MCPServiceDuet is the Claude app connector's service label.
 	MCPServiceDuet = "duet"
 	// MCPServiceMuse is the Muse connector service label.
 	MCPServiceMuse = "muse"

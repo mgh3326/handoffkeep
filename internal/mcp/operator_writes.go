@@ -13,8 +13,8 @@ import (
 )
 
 // The MCP write contract for dots (hk 3465). Every write records an audit row
-// with the actor, the channel and the author label; a ChatGPT-channel write is
-// labelled dots, so it reads differently from the operator's own writes. A
+// with the actor, the channel and the author label. Access writes use the
+// service label as author. A
 // keyed write replays its first result when the same key comes back.
 
 const (
@@ -26,12 +26,11 @@ const (
 	toolTaskIntake     = "task_intake"
 )
 
-// writeAuthor is the author label a write records. The ChatGPT channel is dots,
-// so its writes show as dots; every other write keeps the principal's name.
-// The actor (operator:<email>) stays in the audit row.
+// writeAuthor records the service label when present and the actor otherwise.
+// The audit row also records the actor.
 func writeAuthor(p principal) string {
-	if p.Channel == ChannelChatGPT {
-		return store.DotsLabel
+	if p.Service != "" {
+		return p.Service
 	}
 	return p.Actor
 }

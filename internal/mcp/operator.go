@@ -976,10 +976,10 @@ func (o operatorTools) taskIntake(ctx context.Context, _ *gmcp.CallToolRequest, 
 	}
 	var task store.Task
 	var created bool
-	if write.Author == store.DotsLabel {
-		// dots' intake also queues its design-lane note, in the same transaction
+	if store.ValidMCPService(write.Author) {
+		// A service intake queues its design-lane note in the same transaction
 		// as the task (hk 6307); a repeat queues nothing.
-		task, created, err = o.service.Store.IntakeDotsTask(ctx, intake)
+		task, created, err = o.service.Store.IntakeServiceTask(ctx, write.Author, intake)
 	} else {
 		task, created, err = o.service.IntakeTask(ctx, intakeActor(principal{Actor: write.Author}), intake)
 	}
