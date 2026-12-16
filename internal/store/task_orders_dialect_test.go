@@ -25,6 +25,7 @@ func init() {
 	registerTaskAreaCase("orders/list_and_get", ordersCaseListGet)
 	registerTaskAreaCase("orders/issue_request", ordersCaseIssueRequest)
 	registerTaskAreaCase("orders/issue_states", ordersCaseIssueStates)
+	registerTaskAreaCase("orders/issue_request_provenance", ordersCaseIssueRequestProvenance)
 }
 
 type ordersFixture struct {
@@ -605,4 +606,45 @@ func ordersAckWithBody(t *testing.T, s *Store, order TaskOrder, suffix string) {
 		}
 	}
 	t.Fatalf("ack comment = %+v, want %q", comments, want)
+}
+
+func ordersCaseIssueRequestProvenance(t *testing.T, s *Store) {
+	ctx := t.Context()
+	f := ordersTask(t, s, "request provenance")
+	in := ordersInput(f, "k-provenance")
+	in.TargetService = "duet"
+	created, err := s.CreateTaskOrder(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.Order.ID
+	hash := sha256.Sum256([]byte("\x00task-order/" + id))
+	sourceRef := fmt.Sprintf("hk-%x", hash)
+
+	// Seed a row with the expected target and key but no request source
+	// event, bypassing intake's reservation check.
+	tx, release, err := s.begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	defer tx.Rollback(ctx)
+	row, err := insertTriageTaskTx(ctx, tx, triageItem{Title: "Unrelated task", Kind: "verify"},
+		"dots", sourceRef, "service-requests", nil, "tester", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, s.q("UPDATE tasks SET target_service=$1 WHERE id=$2",
+		"UPDATE tasks SET target_service=? WHERE id=?"), "duet", row.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	ordersAckWithBody(t, s, created.Order, "")
+	_, _, err = s.IssueTaskOrderRequest(ctx, id, "issuer", DotsRequestInput{Title: "Review", Body: "Review the plan"})
+	if !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != "invalid_context: idempotency key was already used with different input" {
+		t.Fatalf("issue with unrelated row: %v", err)
+	}
 }

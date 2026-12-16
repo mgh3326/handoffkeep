@@ -457,8 +457,14 @@ func (s *Store) AckTaskOrder(ctx context.Context, orderID, actor, comment string
 				if err != nil {
 					return err
 				}
-				if found {
-					body += fmt.Sprintf(" | 요청: hk %d", request.ID)
+				if found && deref(request.TargetService) == *o.TargetService {
+					_, issued, err := dotsRequestDigestTx(ctx, tx, request)
+					if err != nil {
+						return err
+					}
+					if issued {
+						body += fmt.Sprintf(" | 요청: hk %d", request.ID)
+					}
 				}
 			}
 			// The comment is a savepoint: when it cannot be written (a

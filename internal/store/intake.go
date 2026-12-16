@@ -244,6 +244,9 @@ func CheckIntake(in IntakeInput) error {
 	if err := checkIntakeHeader(in.Source, in.SourceRef, in.Lane, in.CreatedBy); err != nil {
 		return err
 	}
+	if in.Source == "dots" && strings.HasPrefix(in.SourceRef, "hk-") {
+		return dotsRequestInvalid("source ref reserved for dots requests")
+	}
 	item := triageItem{Title: in.Title, Body: in.Body, Kind: in.Kind, Project: in.Project, Priority: in.Priority}
 	if err := checkTriageItem(item); err != nil {
 		return err

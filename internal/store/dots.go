@@ -245,6 +245,19 @@ func prepareDotsRequest(by, keyScope string, in DotsRequestInput) (preparedDotsR
 	}, nil
 }
 
+// dotsRequestDigestTx checks for the source event written at request creation.
+func dotsRequestDigestTx(ctx context.Context, tx transaction, task Task) (string, bool, error) {
+	var digest string
+	err := tx.QueryRow(ctx, sqlFor(tx,
+		`SELECT note FROM task_events WHERE task_id=$1 AND kind='source_event' AND source='dots-request' AND source_ref=$2`,
+		`SELECT note FROM task_events WHERE task_id=? AND kind='source_event' AND source='dots-request' AND source_ref=?`),
+		task.ID, task.SourceRef).Scan(&digest)
+	if errors.Is(err, ErrNoRows) {
+		return "", false, nil
+	}
+	return digest, err == nil, err
+}
+
 // createDotsRequestTx requires the task-mutation lock.
 func (s *Store) createDotsRequestTx(ctx context.Context, tx transaction, by string, request preparedDotsRequest) (Task, bool, error) {
 	in, sourceRef := request.input, request.sourceRef
@@ -254,11 +267,11 @@ func (s *Store) createDotsRequestTx(ctx context.Context, tx transaction, by stri
 			return Task{}, false, err
 		}
 		if found {
-			var original string
-			if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT note FROM task_events WHERE task_id=$1 AND source='dots-request' AND source_ref=$2`, `SELECT note FROM task_events WHERE task_id=? AND source='dots-request' AND source_ref=?`), existing.ID, sourceRef).Scan(&original); err != nil {
+			original, issued, err := dotsRequestDigestTx(ctx, tx, existing)
+			if err != nil {
 				return Task{}, false, err
 			}
-			if original != request.digest || deref(existing.TargetService) != in.TargetService {
+			if !issued || original != request.digest || deref(existing.TargetService) != in.TargetService {
 				return Task{}, false, dotsRequestInvalid("idempotency key was already used with different input")
 			}
 			return existing, true, nil

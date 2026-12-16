@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -40,5 +41,21 @@ func TestSearchRefusesNULBeforeTheDatabase(t *testing.T) {
 	long := strings.Repeat("a", 513)
 	if _, err := s.Search(context.Background(), long, "tasks", "", 5); err == nil {
 		t.Fatal("Search accepted a query over 512 bytes")
+	}
+}
+
+func TestIntakeTaskRefusesReservedDotsSourceRef(t *testing.T) {
+	in := IntakeInput{Source: "dots", SourceRef: "hk-reserved", Title: "Reserved reference", CreatedBy: "tester"}
+	const want = "invalid_context: source ref reserved for dots requests"
+	if err := CheckIntake(in); !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != want {
+		t.Fatalf("CheckIntake error = %v, want %q", err, want)
+	}
+	var s Store
+	if _, _, err := s.IntakeTask(t.Context(), in); !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != want {
+		t.Fatalf("IntakeTask error = %v, want %q", err, want)
+	}
+	in.SourceRef = "external-ref"
+	if err := CheckIntake(in); err != nil {
+		t.Fatalf("external dots reference refused: %v", err)
 	}
 }
