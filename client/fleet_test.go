@@ -697,7 +697,7 @@ func TestDotsRequestTargetService(t *testing.T) {
 		task, err := c.CreateDotsRequest(t.Context(), client.DotsRequestInput{
 			Title: "검토", Body: "계획을 검토해 주세요.", TargetService: target,
 		})
-		if err != nil || task.ID != 42 || task.TargetService != "duet" {
+		if err != nil || task.ID != 42 || task.TargetService == nil || *task.TargetService != "duet" {
 			t.Fatalf("task=%+v err=%v", task, err)
 		}
 	}

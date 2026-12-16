@@ -36,7 +36,7 @@ type Task struct {
 	// was recorded.
 	Spawn *TaskSpawn `json:"spawn,omitempty"`
 	// TargetService is the receiving service on a targeted request.
-	TargetService string `json:"target_service,omitempty"`
+	TargetService *string `json:"target_service,omitempty"`
 }
 
 // TaskSpawn is a task's spawn request record: where panewire's request for it
