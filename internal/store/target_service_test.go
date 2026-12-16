@@ -1,0 +1,150 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestTargetServiceCheckLabels(t *testing.T) {
+	for name, check := range map[string]string{
+		"tasks":       tasksTargetServiceCheck,
+		"task_orders": taskOrdersTargetServiceCheck,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, rest, found := strings.Cut(check, "target_service IN (")
+			list, _, closed := strings.Cut(rest, ")")
+			if !found || !closed {
+				t.Fatalf("missing service list in %q", check)
+			}
+			labels := strings.Split(list, ",")
+			for i, label := range labels {
+				labels[i] = strings.Trim(strings.TrimSpace(label), "'")
+			}
+			slices.Sort(labels)
+			if want := MCPServices(); !slices.Equal(labels, want) {
+				t.Fatalf("CHECK labels = %q, MCPServices() = %q", labels, want)
+			}
+		})
+	}
+}
+
+func init() {
+	registerTaskAreaCase("TargetService", targetServiceCase)
+}
+
+func targetServiceCase(t *testing.T, s *Store) {
+	ctx := t.Context()
+	parent := ordersTask(t, s, "Order target service fixture")
+	request := DotsRequestInput{Title: "Research", Body: "Investigate", IdempotencyKey: "request"}
+	order := ordersInput(parent, "order")
+
+	for _, invalid := range []string{"Dots", "claude"} {
+		request.TargetService, order.TargetService = invalid, invalid
+		if _, err := s.CreateDotsRequest(ctx, "caller", request); !errors.Is(err, ErrDotsRequestInvalid) {
+			t.Fatalf("request with %q: %v", invalid, err)
+		}
+		if _, err := s.CreateTaskOrder(ctx, order); !errors.Is(err, ErrOrderInvalid) {
+			t.Fatalf("order with %q: %v", invalid, err)
+		}
+	}
+	var tasks, orders int
+	if err := s.db().QueryRow(ctx, `SELECT (SELECT COUNT(*) FROM tasks), (SELECT COUNT(*) FROM task_orders)`).Scan(&tasks, &orders); err != nil {
+		t.Fatal(err)
+	}
+	if tasks != 1 || orders != 0 {
+		t.Fatalf("invalid writes left %d tasks and %d orders", tasks, orders)
+	}
+
+	for _, tc := range []struct{ target, lane, other string }{
+		{"", "dots", "dots"},
+		{"dots", "dots", ""},
+		{"duet", "service-requests", "muse"},
+	} {
+		t.Run(tc.lane+"/"+tc.target, func(t *testing.T) {
+			request.IdempotencyKey, request.TargetService = "request-"+tc.target, tc.target
+			order.Key, order.TargetService = "order-"+tc.target, tc.target
+
+			task, err := s.CreateDotsRequest(ctx, "caller", request)
+			if err != nil || task.Lane != tc.lane {
+				t.Fatalf("create request: lane = %q, want %q, err = %v", task.Lane, tc.lane, err)
+			}
+			checkTargetServiceJSON(t, task, task.TargetService, tc.target)
+			stored, found, err := s.GetTask(ctx, task.ID)
+			if err != nil || !found {
+				t.Fatalf("read request: found = %v, err = %v", found, err)
+			}
+			checkTargetServiceJSON(t, stored, stored.TargetService, tc.target)
+			replayed, err := s.CreateDotsRequest(ctx, "caller", request)
+			if err != nil || replayed.ID != task.ID {
+				t.Fatalf("replay request: id = %d, want %d, err = %v", replayed.ID, task.ID, err)
+			}
+			request.TargetService = tc.other
+			if _, err := s.CreateDotsRequest(ctx, "caller", request); !errors.Is(err, ErrDotsRequestInvalid) || !strings.Contains(err.Error(), "idempotency key was already used") {
+				t.Fatalf("request target conflict: %v", err)
+			}
+
+			first, err := s.CreateTaskOrder(ctx, order)
+			if err != nil || first.Duplicate {
+				t.Fatalf("create order: duplicate = %v, err = %v", first.Duplicate, err)
+			}
+			checkTargetServiceJSON(t, first.Order, first.Order.TargetService, tc.target)
+			read, found, err := s.GetTaskOrder(ctx, first.Order.ID)
+			if err != nil || !found {
+				t.Fatalf("read order: found = %v, err = %v", found, err)
+			}
+			checkTargetServiceJSON(t, read, read.TargetService, tc.target)
+			again, err := s.CreateTaskOrder(ctx, order)
+			if err != nil || !again.Duplicate || again.Order.ID != first.Order.ID {
+				t.Fatalf("replay order: duplicate = %v, id = %q, want %q, err = %v", again.Duplicate, again.Order.ID, first.Order.ID, err)
+			}
+			order.TargetService = tc.other
+			if _, err := s.CreateTaskOrder(ctx, order); !errors.Is(err, ErrOrderKeyConflict) {
+				t.Fatalf("order target conflict: %v", err)
+			}
+		})
+	}
+
+	insertTask := s.q(
+		`INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at,source,source_ref,target_service) VALUES($1,'Research','verify','backlog','caller',$2,$2,$2,'dots','hk-constraint',$3)`,
+		`INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at,source,source_ref,target_service) VALUES(?,'Research','verify','backlog','caller',?,?,?,'dots','hk-constraint',?)`)
+	now := time.Now().UTC()
+	for _, tc := range []struct{ lane, target string }{{"dots", "duet"}, {"dots", "Dots"}, {"service-requests", "duet "}} {
+		args := []any{tc.lane, now, tc.target}
+		if s.dialect == mysqlDialect {
+			args = []any{tc.lane, now, now, now, tc.target}
+		}
+		_, err := s.db().Exec(ctx, insertTask, args...)
+		if !errors.Is(err, errCheckViolation) || !strings.Contains(err.Error(), "tasks_target_service_check") {
+			t.Errorf("insert task with lane %q and target %q: %v", tc.lane, tc.target, err)
+		}
+	}
+
+	_, err := s.db().Exec(ctx, s.orderSQL(`INSERT INTO task_orders(id,task_id,words,channel,actor,verified,idempotency_key,created_at,target_lane,target_service)
+		VALUES('ord-abcdefghij',$1,'Investigate','cli','operator',true,'constraint',$2,'test','Dots')`), parent.task.ID, now)
+	if !errors.Is(err, errCheckViolation) || !strings.Contains(err.Error(), "task_orders_target_service_check") {
+		t.Errorf("insert order with target Dots: %v", err)
+	}
+}
+
+func checkTargetServiceJSON(t *testing.T, value any, field *string, want string) {
+	t.Helper()
+	if want == "" && field != nil || want != "" && (field == nil || *field != want) {
+		t.Fatalf("TargetService = %v, want %q (empty means nil)", field, want)
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &object); err != nil {
+		t.Fatal(err)
+	}
+	got, exists := object["target_service"]
+	if want == "" && exists || want != "" && string(got) != `"`+want+`"` {
+		t.Fatalf("target_service JSON = %s, want %q (empty means omitted)", got, want)
+	}
+}

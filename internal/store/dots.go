@@ -78,6 +78,8 @@ type DotsRequestInput struct {
 	// task references in the same transaction as the request; the request's
 	// binding is unchanged. Each key must name a stored document.
 	DocKeys []string `json:"docs,omitempty"`
+	// TargetService is supplied only by store callers.
+	TargetService string `json:"-"`
 }
 
 // ErrDotsRequestInvalid refuses a dots request the store cannot accept. Its
@@ -92,6 +94,15 @@ func dotsRequestInvalid(reason string) error {
 
 // CreateDotsRequest creates a standalone request and its body in one transaction.
 func (s *Store) CreateDotsRequest(ctx context.Context, by string, in DotsRequestInput) (Task, error) {
+	taskLane := "dots"
+	if in.TargetService != "" {
+		if !ValidMCPService(in.TargetService) {
+			return Task{}, dotsRequestInvalid("invalid target service")
+		}
+		if in.TargetService != "dots" {
+			taskLane = "service-requests"
+		}
+	}
 	lane := in.RequesterLane
 	if lane == "" {
 		lane = by
@@ -208,14 +219,14 @@ func (s *Store) CreateDotsRequest(ctx context.Context, by string, in DotsRequest
 				if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT note FROM task_events WHERE task_id=$1 AND source='dots-request' AND source_ref=$2`, `SELECT note FROM task_events WHERE task_id=? AND source='dots-request' AND source_ref=?`), existing.ID, sourceRef).Scan(&original); err != nil {
 					return err
 				}
-				if original != requestDigest {
+				if original != requestDigest || deref(existing.TargetService) != in.TargetService {
 					return dotsRequestInvalid("idempotency key was already used with different input")
 				}
 				out = existing
 				return nil
 			}
 		}
-		x, err := insertTriageTaskTx(ctx, tx, item, "dots", sourceRef, "dots", nil, by, time.Now().UTC())
+		x, err := insertTriageTaskTx(ctx, tx, item, "dots", sourceRef, taskLane, nil, by, time.Now().UTC())
 		if err != nil {
 			return err
 		}
@@ -233,8 +244,8 @@ func (s *Store) CreateDotsRequest(ctx context.Context, by string, in DotsRequest
 		if err := s.enqueueYTIssueTx(ctx, tx, x); err != nil {
 			return err
 		}
-		if err = s.updateTaskReturningCore(ctx, tx, &x, x.ID, `UPDATE tasks SET state=$2,parent_lane=$3,started_triage_at=NULL WHERE id=$1 RETURNING `, []any{x.ID, StateBacklog, lane},
-			`UPDATE tasks SET state=?,parent_lane=?,started_triage_at=NULL WHERE id=?`, []any{StateBacklog, lane, x.ID}); err != nil {
+		if err = s.updateTaskReturningCore(ctx, tx, &x, x.ID, `UPDATE tasks SET state=$2,parent_lane=$3,started_triage_at=NULL,target_service=$4 WHERE id=$1 RETURNING `, []any{x.ID, StateBacklog, lane, nullIfEmpty(in.TargetService)},
+			`UPDATE tasks SET state=?,parent_lane=?,started_triage_at=NULL,target_service=? WHERE id=?`, []any{StateBacklog, lane, nullIfEmpty(in.TargetService), x.ID}); err != nil {
 			return err
 		}
 		if len(in.Options) > 0 {
