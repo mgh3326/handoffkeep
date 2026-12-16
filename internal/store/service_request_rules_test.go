@@ -12,6 +12,7 @@ func init() {
 	registerTaskAreaCase("dots/service_inbox_and_general_mutations", serviceRequestInboxAndMutations)
 	registerTaskAreaCase("dots/service_replies", serviceRequestReplies)
 	registerTaskAreaCase("dots/relaned_run", serviceRequestRelanedRun)
+	registerTaskAreaCase("dots/legacy_relane_refused", serviceRequestLegacyRelaneRefused)
 }
 
 func serviceRequestFixture(t *testing.T, s *Store, service, key string) (Task, DotsRequestInput) {
@@ -110,9 +111,10 @@ func serviceRequestInboxAndMutations(t *testing.T, s *Store) {
 	if err != nil || claimed.ClaimedBy != "worker" {
 		t.Fatalf("legacy claim: %+v err=%v", claimed, err)
 	}
-	moved, changed, err := s.RelaneTask(ctx, legacy.ID, "other", "worker", "move", true)
-	if err != nil || !changed || moved.Lane != "other" {
-		t.Fatalf("legacy relane: %+v changed=%v err=%v", moved, changed, err)
+	moveLegacyServiceRequestFixture(t, s, legacy.ID)
+	moved, found, err := s.GetTask(ctx, legacy.ID)
+	if err != nil || !found || moved.Lane != "other" {
+		t.Fatalf("legacy fixture: %+v found=%v err=%v", moved, found, err)
 	}
 	body, err := json.Marshal(moved)
 	if err != nil || strings.Contains(string(body), `"target_service"`) {
@@ -225,9 +227,7 @@ func serviceRequestRelanedRun(t *testing.T, s *Store) {
 	if _, err := s.ReplyDots(ctx, "operator", "chatgpt", "dots", progress); err != nil {
 		t.Fatal(err)
 	}
-	if _, changed, err := s.RelaneTask(ctx, x.ID, "other", "operator", "move", true); err != nil || !changed {
-		t.Fatalf("relane changed=%v err=%v", changed, err)
-	}
+	moveLegacyServiceRequestFixture(t, s, x.ID)
 	if out, err := s.ReplyDots(ctx, "operator", "chatgpt", "dots", start); err != nil || !out.Duplicate || out.RunToken != run.RunToken {
 		t.Fatalf("relaned legacy START replay=%+v err=%v", out, err)
 	}
@@ -255,5 +255,42 @@ func serviceRequestRelanedRun(t *testing.T, s *Store) {
 	}
 	if _, err := s.ReplyDots(ctx, "operator", "chatgpt", "dots", progress); !errors.Is(err, ErrDotsRunTokenMismatch) {
 		t.Fatalf("old run after reopening and reclaim: %v", err)
+	}
+}
+
+// moveLegacyServiceRequestFixture represents a row moved before relane refused legacy requests.
+func moveLegacyServiceRequestFixture(t *testing.T, s *Store, id int64) {
+	t.Helper()
+	if _, err := s.db().Exec(t.Context(), s.q(
+		`UPDATE tasks SET lane='other' WHERE id=$1`,
+		`UPDATE tasks SET lane='other' WHERE id=?`), id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func serviceRequestLegacyRelaneRefused(t *testing.T, s *Store) {
+	ctx := t.Context()
+	task, _ := serviceRequestFixture(t, s, "", "legacy")
+	before, found, err := s.GetTask(ctx, task.ID)
+	if err != nil || !found {
+		t.Fatalf("legacy task found=%v err=%v", found, err)
+	}
+	events, err := s.ListTaskEvents(ctx, task.ID, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, changed, err := s.RelaneTask(ctx, task.ID, "other", "operator", "move", true); changed || !errors.Is(err, ErrServiceRequestConflict) {
+		t.Fatalf("legacy relane changed=%v err=%v, want %v", changed, err, ErrServiceRequestConflict)
+	}
+
+	after, found, err := s.GetTask(ctx, task.ID)
+	if err != nil || !found || after.Lane != before.Lane || !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Fatalf("legacy task changed: before lane=%q updated_at=%v, after lane=%q updated_at=%v found=%v err=%v",
+			before.Lane, before.UpdatedAt, after.Lane, after.UpdatedAt, found, err)
+	}
+	afterEvents, err := s.ListTaskEvents(ctx, task.ID, 0, 100)
+	if err != nil || len(afterEvents) != len(events) {
+		t.Fatalf("events before=%d after=%d err=%v", len(events), len(afterEvents), err)
 	}
 }
