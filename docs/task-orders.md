@@ -26,11 +26,35 @@ settles, briefs and spawns as before. Design: `design/2026-11-18/hk5112-track-b`
 | 13 | **Fixed target service.** The optional target service is fixed when the order is written. A key replay with a different target conflicts. | - | order creation | `CreateTaskOrder` key replay comparison | target change under the same key returns `order_key_conflict` |
 | 14 | **One request per order.** The receiving lane issues explicitly, using `task-order/<order-id>` as the key. | any authenticated client | issue request and related task reference in one transaction | `IssueTaskOrderRequest` | same input replays the request; changed input conflicts |
 
-Surfaces over the one store method set: `POST /v1/tasks/{id}/orders`,
-`POST /v1/task-orders/{order}/ack`, `POST /v1/task-orders/{order}/withdraw`,
-`GET /v1/tasks/{id}/orders`, MCP `task_order` / `task_order_ack`, CLI
-`tasks order`, `tasks order-ack`, `tasks order-withdraw`, and the console
-action 진행시키기 on a backlog task.
+`POST /v1/tasks/{id}/orders`와 MCP `task_order`에서 `target_service`를
+지정할 수 있습니다. CLI `tasks order`에서는 `--target-service`, 콘솔의
+**진행시키기**에서는 **실행 서비스**를 사용합니다. 서비스를 생략하면 기존처럼
+진행 지시만 보냅니다. 지시 목록은 `GET /v1/tasks/{id}/orders`로 조회합니다.
+
+요청 발행은 `POST /v1/task-orders/{order}/request` 또는 `tasks order-request`로
+합니다. API 본문에는 `title`과 `body`를 보내고, 필요하면 `options`와 `docs`를
+추가합니다. 첫 발행은 201, 같은 내용으로 재시도하면 200과 `duplicate: true`를
+반환합니다. 접수 확인은 `POST /v1/task-orders/{order}/ack`, MCP `task_order_ack`,
+또는 `tasks order-ack`로 합니다. 철회는 `POST /v1/task-orders/{order}/withdraw`
+또는 `tasks order-withdraw`로 합니다.
+
+예를 들어 운영자가 `duet`에 검토를 맡기려면 다음과 같이 지시합니다.
+
+```sh
+handoffkeep tasks order 42 --words '계획 검토를 진행시켜' --idempotency-key review-42 --target-service duet
+```
+
+담당 레인은 알림에서 지시 ID와 발행 명령을 확인한 뒤 요청을 발행하고 접수합니다.
+
+```sh
+handoffkeep tasks order-request ord-aaaaaaaaaa --title '계획 검토' --body '작업 42의 계획을 검토해 주세요.'
+handoffkeep tasks order-ack ord-aaaaaaaaaa --comment '접수했습니다.'
+```
+
+발행된 요청이 43번이면 접수 댓글에 `요청: hk 43`이 붙습니다. 아직 접수하지
+않은 지시를 철회하면 담당 레인에 철회가 전달되고 새 요청 발행이 막힙니다.
+이미 발행한 요청은 별도로 남으므로, 취소하려면 요청을 발행한 레인에서
+`handoffkeep dots cancel 43 --reason '검토가 필요 없어졌습니다.'`를 실행합니다.
 
 ## Shape notes
 

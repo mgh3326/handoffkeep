@@ -27,8 +27,9 @@ func (h *Handler) taskOrder(w http.ResponseWriter, r *http.Request, identity cfa
 		h.audit(apiIdentity(identity), outcome.action, outcome.target, outcome.eventID, outcome.result)
 	}()
 	var input struct {
-		Words    string `json:"words"`
-		EventKey string `json:"event_key"`
+		Words         string `json:"words"`
+		EventKey      string `json:"event_key"`
+		TargetService string `json:"target_service,omitempty"`
 	}
 	if !h.decodeOperatorWrite(w, r, identity, &outcome, &input, &input.EventKey) {
 		return
@@ -41,6 +42,7 @@ func (h *Handler) taskOrder(w http.ResponseWriter, r *http.Request, identity cfa
 	outcome.target = strconv.FormatInt(id, 10)
 	result, err := h.store.CreateTaskOrder(r.Context(), store.CreateTaskOrderInput{
 		TaskID: id, Words: input.Words, Actor: apiIdentity(identity), Channel: store.TaskOrderChannelConsole, Verified: true, Key: input.EventKey,
+		TargetService: input.TargetService,
 	})
 	if err != nil {
 		switch {
