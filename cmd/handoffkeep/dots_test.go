@@ -256,3 +256,22 @@ func TestDotsCancelCommand(t *testing.T) {
 		t.Fatalf("missing task id error = %v", err)
 	}
 }
+
+func TestDotsRequestTargetServiceCLI(t *testing.T) {
+	var calls []orderCall
+	h := orderServer(t, &calls, func(string) (int, any) {
+		return http.StatusCreated, map[string]any{"task": map[string]any{"id": 42}}
+	})
+	args := []string{"dots", "request", "--title", "검토", "--body", "계획을 검토해 주세요.", "--project", "p", "--requester-lane", "lane", "--url", h.URL, "--token", "tok"}
+	for _, target := range []string{"", "duet"} {
+		if err := run(append(args, "--target-service", target), io.Discard, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(calls) != 2 {
+		t.Fatalf("calls=%+v", calls)
+	}
+	if _, present := calls[0].body["target_service"]; present || calls[1].body["target_service"] != "duet" {
+		t.Fatalf("calls=%+v", calls)
+	}
+}

@@ -35,6 +35,8 @@ type Task struct {
 	// Spawn is where the task's panewire spawn request stands; nil when none
 	// was recorded.
 	Spawn *TaskSpawn `json:"spawn,omitempty"`
+	// TargetService is the receiving service on a targeted request.
+	TargetService string `json:"target_service,omitempty"`
 }
 
 // TaskSpawn is a task's spawn request record: where panewire's request for it
@@ -314,4 +316,26 @@ func activeTaskState(state string) bool {
 		return true
 	}
 	return false
+}
+
+// DotsRequestInput is the body sent when filing a service request.
+type DotsRequestInput struct {
+	Title          string           `json:"title"`
+	Body           string           `json:"body"`
+	RequesterLane  string           `json:"requester_lane,omitempty"`
+	Project        string           `json:"project,omitempty"`
+	IdempotencyKey string           `json:"idempotency_key,omitempty"`
+	Type           string           `json:"type,omitempty"`
+	Options        []DecisionOption `json:"options,omitempty"`
+	DocKeys        []string         `json:"docs,omitempty"`
+	TargetService  string           `json:"target_service,omitempty"`
+}
+
+// CreateDotsRequest files a request for the selected service, defaulting to dots.
+func (c Client) CreateDotsRequest(ctx context.Context, in DotsRequestInput) (Task, error) {
+	var out struct {
+		Task Task `json:"task"`
+	}
+	err := c.transport().Call(ctx, http.MethodPost, "/v1/dots/requests", in, &out)
+	return out.Task, err
 }

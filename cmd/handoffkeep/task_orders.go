@@ -15,7 +15,8 @@ import (
 )
 
 const (
-	taskOrderUsage         = "usage: tasks order <task-id> --words <the operator's words> --idempotency-key <key>"
+	taskOrderUsage         = "usage: tasks order <task-id> --words <the operator's words> --idempotency-key <key> [--target-service <s>]"
+	taskOrderRequestUsage  = "사용법: handoffkeep tasks order-request <order-id> --title <t> --body <b>"
 	taskOrderAckUsage      = "usage: tasks order-ack <order-id> --comment <text>"
 	taskOrderWithdrawUsage = "usage: tasks order-withdraw <order-id> --reason <text>"
 )
@@ -28,7 +29,8 @@ func taskOrderCmd(args []string, out io.Writer) error {
 	c := remoteClient(fs)
 	words := fs.String("words", "", "the operator's words, verbatim")
 	key := fs.String("idempotency-key", "", "idempotency key; the same key and words replay the first order")
-	ordered, err := splitArgs(args[1:], "words", "idempotency-key")
+	targetService := fs.String("target-service", "", "요청을 받을 서비스")
+	ordered, err := splitArgs(args[1:], "words", "idempotency-key", "target-service")
 	if err != nil {
 		return err
 	}
@@ -47,7 +49,35 @@ func taskOrderCmd(args []string, out io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	res, err := c.CreateTaskOrder(ctx, id, *words, *key)
+	res, err := c.CreateTaskOrder(ctx, id, *words, *key, *targetService)
+	if err != nil {
+		return err
+	}
+	return printJSON(out, res)
+}
+
+func taskOrderRequestCmd(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("tasks order-request", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	c := remoteClient(fs)
+	title := fs.String("title", "", "요청 제목")
+	body := fs.String("body", "", "요청 본문")
+	ordered, err := splitArgs(args[1:], "title", "body")
+	if err != nil {
+		return err
+	}
+	if err := fs.Parse(ordered); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 || *title == "" || *body == "" {
+		return errors.New(taskOrderRequestUsage)
+	}
+	if err := mustClient(c); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := c.IssueTaskOrderRequest(ctx, fs.Arg(0), *title, *body)
 	if err != nil {
 		return err
 	}

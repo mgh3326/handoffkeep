@@ -16,6 +16,7 @@ import (
 type taskOrderInput struct {
 	Words          string `json:"words"`
 	IdempotencyKey string `json:"idempotency_key"`
+	TargetService  string `json:"target_service,omitempty"`
 }
 
 type taskOrderAckInput struct {
@@ -56,6 +57,7 @@ func (s Server) taskOrderCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.Service.Store.CreateTaskOrder(r.Context(), store.CreateTaskOrderInput{
 		TaskID: id, Words: input.Words, Actor: client, Channel: store.TaskOrderChannelCLI, Verified: true, Key: input.IdempotencyKey,
+		TargetService: input.TargetService,
 	})
 	if err != nil {
 		appErr(w, r, err)
@@ -103,6 +105,36 @@ func (s Server) taskOrderAck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOut(w, http.StatusOK, out)
+}
+
+func (s Server) taskOrderRequest(w http.ResponseWriter, r *http.Request) {
+	client, ok := s.auth(w, r)
+	if !ok {
+		return
+	}
+	defer r.Body.Close()
+	var input struct {
+		Title   string                 `json:"title"`
+		Body    string                 `json:"body"`
+		Options []store.DecisionOption `json:"options,omitempty"`
+		Docs    []string               `json:"docs,omitempty"`
+	}
+	if err := decode(r, &input, bodyLarge); err != nil {
+		appErr(w, r, err)
+		return
+	}
+	task, duplicate, err := s.Service.Store.IssueTaskOrderRequest(r.Context(), r.PathValue("order"), client, store.DotsRequestInput{
+		Title: input.Title, Body: input.Body, Options: input.Options, DocKeys: input.Docs,
+	})
+	if err != nil {
+		appErr(w, r, err)
+		return
+	}
+	status := http.StatusCreated
+	if duplicate {
+		status = http.StatusOK
+	}
+	jsonOut(w, status, map[string]any{"task": task, "duplicate": duplicate})
 }
 
 func (s Server) taskOrderWithdraw(w http.ResponseWriter, r *http.Request) {

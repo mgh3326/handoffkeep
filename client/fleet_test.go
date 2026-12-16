@@ -688,3 +688,30 @@ func TestFleetStoreOutcomeCodes(t *testing.T) {
 		})
 	}
 }
+
+func TestDotsRequestTargetService(t *testing.T) {
+	hk := newFakeHK(t)
+	hk.on(http.MethodPost, "/v1/dots/requests", http.StatusCreated, `{"task":{"id":42,"target_service":"duet"}}`, nil)
+	c := client.Client{URL: hk.URL, Token: fixtureToken}
+	for _, target := range []string{"", "duet"} {
+		task, err := c.CreateDotsRequest(t.Context(), client.DotsRequestInput{
+			Title: "검토", Body: "계획을 검토해 주세요.", TargetService: target,
+		})
+		if err != nil || task.ID != 42 || task.TargetService != "duet" {
+			t.Fatalf("task=%+v err=%v", task, err)
+		}
+	}
+	requests := hk.requests()
+	if len(requests) != 2 {
+		t.Fatalf("requests=%d", len(requests))
+	}
+	for i, want := range []map[string]string{
+		{"title": "검토", "body": "계획을 검토해 주세요."},
+		{"title": "검토", "body": "계획을 검토해 주세요.", "target_service": "duet"},
+	} {
+		var got map[string]string
+		if err := json.Unmarshal(requests[i].body, &got); err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("request %d: body=%v err=%v want=%v", i, got, err, want)
+		}
+	}
+}
