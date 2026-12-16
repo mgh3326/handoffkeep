@@ -187,6 +187,7 @@ var errorRules = []errorRule{
 	{store.ErrOrderNoTarget, http.StatusConflict, "order_no_target", false},
 	{store.ErrOrderNotFound, http.StatusNotFound, "not_found", false},
 	{store.ErrOrderInvalid, http.StatusBadRequest, "order_invalid", true},
+	{store.ErrOrderAckInvalid, http.StatusBadRequest, "invalid_context", true},
 }
 
 // appErr writes the response for an error returned by the store or a
