@@ -62,7 +62,7 @@ var (
 	// id or reason the store refuses before it opens a transaction.
 	ErrOrderInvalid = errors.New("order_invalid")
 	// ErrOrderAckInvalid refuses an ack whose comment cannot fit the issued
-	// request reference.
+	// request reference once rendered for YouTrack.
 	ErrOrderAckInvalid = errors.New("invalid_context")
 )
 
@@ -468,8 +468,8 @@ func (s *Store) AckTaskOrder(ctx context.Context, orderID, actor, comment string
 					}
 					if issued {
 						body += fmt.Sprintf(" | 요청: hk %d", request.ID)
-						if !ytwrite.WithinTextMax(body) {
-							return fmt.Errorf("%w: ack comment too long to add the request reference; limit %d", ErrOrderAckInvalid, ytwrite.TextMaxChars)
+						if !ytwrite.CommentFitsAnyOpID(YTCommentPrincipal, body) {
+							return fmt.Errorf("%w: ack comment too long to add the request reference once rendered for YouTrack", ErrOrderAckInvalid)
 						}
 					}
 				}

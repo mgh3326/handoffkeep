@@ -172,7 +172,7 @@ func CheckCommentContent(actor, body string) error {
 // bound under some op id. The body alone may be within the bound: the
 // provenance line and the marker are added to it when the text is rendered.
 func checkCommentFits(actor, body string) error {
-	if !commentFitsAnyOpID(actor, body) {
+	if !CommentFitsAnyOpID(actor, body) {
 		return fmt.Errorf("%w: rendered comment is over %d characters (YouTrack's text bound)", ErrInvalid, TextMaxChars)
 	}
 	return nil

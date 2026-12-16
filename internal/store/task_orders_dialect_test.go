@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -564,16 +565,31 @@ func ordersCaseAckRequestCommentLimit(t *testing.T, s *Store) {
 	}
 	prefix := fmt.Sprintf("[hk] 진행 지시 %s 확인 by %s: ", id, actor)
 	suffix := fmt.Sprintf(" | 요청: hk %d", request.ID)
-	comment := strings.Repeat("x", ytwrite.TextMaxChars-utf8.RuneCountInString(prefix+suffix))
+	renderedOverhead := utf8.RuneCountInString(ytwrite.ProvenanceLine(YTCommentPrincipal, time.Time{}, math.MaxInt64) + "\n\n\n\n" + ytwrite.OpMarker(math.MaxInt64))
+	renderedBodyMax := ytwrite.TextMaxChars - renderedOverhead
+	renderedComment := strings.Repeat("x", renderedBodyMax-utf8.RuneCountInString(prefix+suffix))
+	rawOnlyComment := strings.Repeat("x", ytwrite.TextMaxChars-utf8.RuneCountInString(prefix+suffix))
+	if len(rawOnlyComment) <= len(renderedComment) {
+		t.Fatalf("test boundary did not separate the raw and rendered limits: raw input %d, rendered input %d", len(rawOnlyComment), len(renderedComment))
+	}
+	if !ytwrite.WithinTextMax(prefix + rawOnlyComment + suffix) {
+		t.Fatal("raw-only ack body does not fit the raw bound")
+	}
+	if ytwrite.CommentFitsAnyOpID(YTCommentPrincipal, prefix+rawOnlyComment+suffix) {
+		t.Fatal("raw-only ack body fits the rendered bound")
+	}
+	if !ytwrite.CommentFitsAnyOpID(YTCommentPrincipal, prefix+renderedComment+suffix) {
+		t.Fatal("rendered-boundary ack body does not fit the rendered bound")
+	}
 
 	before := ordersCount(t, s, f.task.ID)
 	comments, err := s.ListTaskComments(ctx, f.task.ID, 0, 50)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := fmt.Sprintf("invalid_context: ack comment too long to add the request reference; limit %d", ytwrite.TextMaxChars)
-	if _, err := s.AckTaskOrder(ctx, id, actor, comment+"x"); !errors.Is(err, ErrOrderAckInvalid) || err.Error() != want {
-		t.Errorf("one byte over: err=%v, want %q", err, want)
+	want := "invalid_context: ack comment too long to add the request reference once rendered for YouTrack"
+	if _, err := s.AckTaskOrder(ctx, id, actor, rawOnlyComment); !errors.Is(err, ErrOrderAckInvalid) || err.Error() != want {
+		t.Errorf("raw fit, rendered over: err=%v, want %q", err, want)
 	}
 	order, found, err := s.GetTaskOrder(ctx, id)
 	if err != nil || !found || !order.Open || order.WaitsOnLane != created.Order.WaitsOnLane ||
@@ -588,7 +604,7 @@ func ordersCaseAckRequestCommentLimit(t *testing.T, s *Store) {
 		t.Fatalf("comments after refused ack: count=%d, want %d, err=%v", len(after), len(comments), err)
 	}
 
-	acked, err := s.AckTaskOrder(ctx, id, actor, comment)
+	acked, err := s.AckTaskOrder(ctx, id, actor, renderedComment)
 	if err != nil || acked.Duplicate || acked.Order.AckedAt == nil || acked.Order.AckCommentID == nil || acked.Order.WaitsOnLane != "" {
 		t.Fatalf("ack at rendered limit: %+v err=%v", acked, err)
 	}
@@ -597,7 +613,7 @@ func ordersCaseAckRequestCommentLimit(t *testing.T, s *Store) {
 		t.Fatalf("comments after ack at rendered limit: count=%d, want %d, err=%v", len(after), len(comments)+1, err)
 	}
 	got := after[len(after)-1]
-	if got.ID != *acked.Order.AckCommentID || got.Body != prefix+comment+suffix {
+	if got.ID != *acked.Order.AckCommentID || got.Body != prefix+renderedComment+suffix {
 		t.Fatalf("stored ack comment id=%d length=%d, want id=%d and full body including the request reference",
 			got.ID, utf8.RuneCountInString(got.Body), *acked.Order.AckCommentID)
 	}

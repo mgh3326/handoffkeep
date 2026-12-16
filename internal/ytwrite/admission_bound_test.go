@@ -6,7 +6,42 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
+
+// CommentFitsAnyOpID is the exact rendered bound: at the largest body that
+// renders inside YouTrack's text bound rendering succeeds, and one character
+// more is refused both by admission and by render.
+func TestCommentFitsAnyOpIDAgreesWithRenderAtTheBoundary(t *testing.T) {
+	const actor = "worker"
+	overhead := utf8.RuneCountInString(ProvenanceLine(actor, time.Time{}, worstOpID) + "\n\n\n\n" + OpMarker(worstOpID))
+	boundary := TextMaxChars - overhead
+	if boundary < 2 {
+		t.Fatalf("test boundary is %d, want room for boundary-1", boundary)
+	}
+	render := func(n int) error {
+		payload, err := json.Marshal(CommentPayload{Body: strings.Repeat("x", n)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = RenderComment(Op{ID: worstOpID, Actor: actor, CreatedAt: time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC), Payload: payload})
+		return err
+	}
+	for _, n := range []int{boundary - 1, boundary} {
+		if !CommentFitsAnyOpID(actor, strings.Repeat("x", n)) {
+			t.Fatalf("CommentFitsAnyOpID refused body length %d at or under the boundary", n)
+		}
+		if err := render(n); err != nil {
+			t.Fatalf("RenderComment refused body length %d at or under the boundary: %v", n, err)
+		}
+	}
+	if CommentFitsAnyOpID(actor, strings.Repeat("x", boundary+1)) {
+		t.Fatalf("CommentFitsAnyOpID admitted body length %d over the boundary", boundary+1)
+	}
+	if err := render(boundary + 1); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("RenderComment accepted body length %d over the boundary: %v", boundary+1, err)
+	}
+}
 
 // Admission refuses what rendering would refuse. A comment or issue whose body
 // fits the bound alone, but not with its provenance line and marker, is refused

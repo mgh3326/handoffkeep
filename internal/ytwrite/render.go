@@ -115,9 +115,9 @@ func renderCommentText(actor string, at time.Time, opID int64, body string) stri
 // so admission measures with this id; a text that fits with it fits with any.
 const worstOpID = math.MaxInt64
 
-// commentFitsAnyOpID reports whether a comment by actor with body is sendable
+// CommentFitsAnyOpID reports whether a comment by actor with body is sendable
 // under every op id, so admission refuses what Render would refuse later.
-func commentFitsAnyOpID(actor, body string) bool {
+func CommentFitsAnyOpID(actor, body string) bool {
 	return WithinTextMax(renderCommentText(actor, time.Time{}, worstOpID, body))
 }
 
