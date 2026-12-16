@@ -14,7 +14,8 @@ is `POST /v1/dots/requests` with `title`, `body`, `requester_lane`, and
 `project`. Pass `--idempotency-key` to retry a request without creating a
 second task. The API accepts the same value as `idempotency_key`. Each request
 is a task in the `dots` lane; its body is an hk
-document and its `parent_lane` identifies the requester.
+document and its `parent_lane` identifies the requester. A dots or service
+request cannot be moved to another lane.
 
 A design request is filed with `--type CREATE_MOCKUP`, `CREATE_ASSET` or
 `REVIEW_IMPLEMENTATION`. Its body must carry the policy template sections

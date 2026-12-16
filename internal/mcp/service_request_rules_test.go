@@ -125,8 +125,8 @@ func TestServiceRequestMCP(t *testing.T) {
 			if _, err := st.ReopenTask(ctx, task.ID, "operator", "new work"); err != nil {
 				t.Fatal(err)
 			}
-			if _, changed, err := st.RelaneTask(ctx, task.ID, "other", "operator", "move", true); err != nil || !changed {
-				t.Fatalf("relane changed=%v err=%v", changed, err)
+			if _, err := pool.Exec(ctx, `UPDATE tasks SET lane='other' WHERE id=$1`, task.ID); err != nil {
+				t.Fatal(err)
 			}
 			next, err := st.RecordDecisionRequest(ctx, task.ID, "operator", store.DecisionRequestInput{
 				Question: "Continue?", DefaultAction: "hold", Doc: completed.Refs.DecisionRequest.Doc,
