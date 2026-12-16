@@ -340,12 +340,52 @@ func IsHKDotsRequest(task Task) bool {
 	return task.Source == "dots" && strings.HasPrefix(task.SourceRef, "hk-")
 }
 
-// DotsInbox lists open hk requests in creation order after a task cursor.
-func (s *Store) DotsInbox(ctx context.Context, after int64, limit int) ([]Task, error) {
+// serviceRequestTarget classifies targeted and legacy service requests.
+func serviceRequestTarget(x Task) (string, bool) {
+	if IsHKDotsRequest(x) {
+		if x.TargetService != nil {
+			return *x.TargetService, true
+		}
+		if x.Lane == "dots" {
+			return "dots", true
+		}
+	}
+	return "", false
+}
+
+var (
+	ErrServiceRequired        = errors.New("service_required")
+	ErrServiceRequestConflict = errors.New("service_request_conflict")
+)
+
+// DotsInbox lists one service's open hk requests in creation order.
+func (s *Store) DotsInbox(ctx context.Context, service string, after int64, limit int) ([]Task, error) {
 	if after < 0 || limit < 1 || limit > 100 {
 		return nil, errors.New("invalid dots inbox cursor or limit")
 	}
-	rows, err := s.db().Query(ctx, s.q(`SELECT `+taskColumns+` FROM tasks WHERE lane='dots' AND source='dots' AND source_ref LIKE 'hk-%' AND state NOT IN (`+settledStatesSQL+`) AND ($1::bigint=0 OR (created_at,id) > (SELECT created_at,id FROM tasks WHERE id=$2)) ORDER BY created_at,id LIMIT $3`, `SELECT `+taskColumns+` FROM tasks WHERE lane='dots' AND source='dots' AND source_ref LIKE 'hk-%' AND state NOT IN (`+settledStatesSQL+`) AND (?=0 OR (created_at,id) > (SELECT created_at,id FROM tasks WHERE id=?)) ORDER BY created_at,id LIMIT ?`), after, after, limit)
+	var query string
+	var args []any
+	const requests = `SELECT ` + taskColumns + ` FROM tasks
+		WHERE source='dots' AND source_ref LIKE 'hk-%' AND state NOT IN (` + settledStatesSQL + `)
+		AND (target_service=$1 OR ($2='dots' AND target_service IS NULL AND lane='dots'))`
+	if after == 0 {
+		query = requests + ` ORDER BY created_at,id LIMIT $3`
+		args = []any{service, service, limit}
+	} else {
+		// Legacy dots pagination accepts a NULL anchor even after it is relaned.
+		var created time.Time
+		err := s.db().QueryRow(ctx, s.orderSQL(`SELECT created_at FROM tasks WHERE id=$1
+			AND (target_service=$2 OR ($3='dots' AND target_service IS NULL))`), after, service, service).Scan(&created)
+		if errors.Is(err, ErrNoRows) {
+			return nil, errors.New("invalid dots inbox cursor or limit")
+		}
+		if err != nil {
+			return nil, err
+		}
+		query = requests + ` AND (created_at,id)>($3,$4) ORDER BY created_at,id LIMIT $5`
+		args = []any{service, service, created, after, limit}
+	}
+	rows, err := s.db().Query(ctx, s.orderSQL(query), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -463,7 +503,7 @@ func (s *Store) ListDotsReplies(ctx context.Context, taskID int64) ([]DotsReply,
 
 // ReplyDots writes the reply, its state change, and its recorded outputs together.
 // Every reply but START must carry the run token START issued (dots_run_token.go).
-func (s *Store) ReplyDots(ctx context.Context, actor, channel string, in DotsReplyInput) (DotsReplyResult, error) {
+func (s *Store) ReplyDots(ctx context.Context, actor, channel, service string, in DotsReplyInput) (DotsReplyResult, error) {
 	if in.TaskID < 1 || !validText(actor, 128) || actor == "" || channel != "chatgpt" || !validSourceRef(in.IdempotencyKey) || (in.AskOperator && in.Kind != "QUESTION") || (in.Takeover && in.Kind != "START") {
 		return DotsReplyResult{}, errors.New("invalid dots reply")
 	}
@@ -531,7 +571,7 @@ func (s *Store) ReplyDots(ctx context.Context, actor, channel string, in DotsRep
 		if err = s.lockTx(ctx, tx, taskCommentInsertLock); err != nil {
 			return err
 		}
-		res, afterCommit, err := s.replyDotsTx(ctx, tx, actor, channel, in, commentID, payload, annotated)
+		res, afterCommit, err := s.replyDotsTx(ctx, tx, actor, channel, service, in, commentID, payload, annotated)
 		if err != nil {
 			return err
 		}
@@ -555,7 +595,7 @@ func (s *Store) ReplyDots(ctx context.Context, actor, channel string, in DotsRep
 // replyDotsTx records one reply inside the caller's transaction, which holds
 // the mutation and comment locks. The returned function is the work that
 // follows a commit; it is nil for a replay, which writes nothing.
-func (s *Store) replyDotsTx(ctx context.Context, tx transaction, actor, channel string, in DotsReplyInput, commentID, payload string, annotated bool) (DotsReplyResult, func(), error) {
+func (s *Store) replyDotsTx(ctx context.Context, tx transaction, actor, channel, service string, in DotsReplyInput, commentID, payload string, annotated bool) (DotsReplyResult, func(), error) {
 	var err error
 	var task Task
 	if err = scanTask(tx.QueryRow(ctx, sqlFor(tx, `SELECT `+taskColumns+` FROM tasks WHERE id=$1 FOR UPDATE`, `SELECT `+taskColumns+` FROM tasks WHERE id=? FOR UPDATE`), in.TaskID), &task); err != nil {
@@ -563,6 +603,13 @@ func (s *Store) replyDotsTx(ctx context.Context, tx transaction, actor, channel 
 			return DotsReplyResult{}, nil, ErrTaskNotFound
 		}
 		return DotsReplyResult{}, nil, err
+	}
+	target, request := serviceRequestTarget(task)
+	// Only dots can replay a reply recorded on a legacy request before
+	// it was relaned. New writes still require current inbox eligibility.
+	legacyReplay := !request && task.TargetService == nil && IsHKDotsRequest(task) && service == "dots"
+	if !legacyReplay && (!request || target != service) {
+		return DotsReplyResult{}, nil, errors.New("invalid dots request task")
 	}
 	// The token is checked before the replay lookup: a replay returns the first
 	// result, so a caller without the run must not learn it.
@@ -598,7 +645,7 @@ func (s *Store) replyDotsTx(ctx context.Context, tx transaction, actor, channel 
 	if !errors.Is(err, ErrNoRows) {
 		return DotsReplyResult{}, nil, err
 	}
-	if task.Lane != "dots" || !IsHKDotsRequest(task) {
+	if !request {
 		return DotsReplyResult{}, nil, errors.New("invalid dots request task")
 	}
 	if in.Kind == "START" && !task.UpdatedAt.Equal(*in.ExpectedUpdatedAt) {
@@ -668,7 +715,7 @@ func (s *Store) replyDotsTx(ctx context.Context, tx transaction, actor, channel 
 			runToken, err = issueDotsRunTokenTx(ctx, tx, task.ID, commentID, actor, true, now)
 			break
 		}
-		task, err = s.claimTaskTx(ctx, tx, task.ID, "dots", "", "dots request")
+		task, err = s.claimTaskTx(ctx, tx, task.ID, service, "", "dots request", service)
 		if err == nil {
 			runToken, err = issueDotsRunTokenTx(ctx, tx, task.ID, commentID, actor, false, now)
 		}
@@ -846,7 +893,7 @@ func (s *Store) answerDotsQuestionTx(ctx context.Context, tx transaction, taskID
 		return DotsAnswerResult{}, nil, err
 	}
 
-	if x.Lane != "dots" || !IsHKDotsRequest(x) {
+	if _, request := serviceRequestTarget(x); !request {
 		return DotsAnswerResult{}, nil, errors.New("invalid dots request task")
 	}
 	if x.Refs.Disposition != nil {

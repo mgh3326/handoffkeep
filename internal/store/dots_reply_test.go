@@ -24,7 +24,7 @@ func TestDotsReplyAtomicAndIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "The answer", IdempotencyKey: "reply-1", RunToken: started.RunToken}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", in); err == nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in); err == nil {
 		t.Fatal("triage completion unexpectedly succeeded")
 	}
 	comments, err := s.ListTaskComments(ctx, task.ID, 0, 10)
@@ -46,12 +46,12 @@ func TestDotsReplyAtomicAndIdempotent(t *testing.T) {
 	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET state='backlog' WHERE id=$1`, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	first, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", in)
+	first, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in)
 	closed, found, getErr := s.GetTask(ctx, task.ID)
 	if err != nil || first.Duplicate || first.State != StateCompleted || getErr != nil || !found || closed.Refs.Closure == nil || closed.Refs.Closure.Evidence != "hk:doc "+first.DocumentKey {
 		t.Fatalf("first=%+v err=%v", first, err)
 	}
-	again, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", in)
+	again, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in)
 	if err != nil || !again.Duplicate || again.DocumentKey != first.DocumentKey {
 		t.Fatalf("repeat=%+v err=%v", again, err)
 	}
@@ -70,7 +70,7 @@ func TestDotsReplyAtomicAndIdempotent(t *testing.T) {
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE target_lane='requester'`).Scan(&notifications); err != nil || notifications != 1 {
 		t.Fatalf("notifications=%d err=%v", notifications, err)
 	}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Too late?", IdempotencyKey: "new-question", RunToken: started.RunToken}); !errors.Is(err, ErrTaskConflict) {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Too late?", IdempotencyKey: "new-question", RunToken: started.RunToken}); !errors.Is(err, ErrTaskConflict) {
 		t.Fatalf("question on completed task: %v", err)
 	}
 	comments, err = s.ListTaskComments(ctx, task.ID, 0, 10)
@@ -78,7 +78,7 @@ func TestDotsReplyAtomicAndIdempotent(t *testing.T) {
 		t.Fatalf("comments after refusal=%v err=%v", comments, err)
 	}
 	in.Body = "Different answer"
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", in); !errors.Is(err, ErrDotsReplyKeyConflict) {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in); !errors.Is(err, ErrDotsReplyKeyConflict) {
 		t.Fatalf("changed payload error=%v", err)
 	}
 }
@@ -99,7 +99,7 @@ func TestDotsReplyRejectsDocumentCollision(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, err = s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "A different result", IdempotencyKey: key, RunToken: started.RunToken})
+	_, err = s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "A different result", IdempotencyKey: key, RunToken: started.RunToken})
 	if err == nil || !strings.Contains(err.Error(), "document key collision") {
 		t.Fatalf("collision error=%v", err)
 	}
@@ -131,7 +131,7 @@ func TestDotsStartConcurrentClaim(t *testing.T) {
 		in := DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Starting", IdempotencyKey: fmt.Sprintf("key-%d", i), ExpectedUpdatedAt: &task.UpdatedAt}
 		go func() {
 			<-start
-			result, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", in)
+			result, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in)
 			results <- outcome{in, result, err}
 		}()
 	}
@@ -143,10 +143,10 @@ func TestDotsStartConcurrentClaim(t *testing.T) {
 	if a.err != nil || !errors.Is(b.err, ErrTaskConflict) || a.result.State != StateResearching || a.result.RunToken == "" {
 		t.Fatalf("first=%+v second=%+v", a, b)
 	}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "finish", RunToken: a.result.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "finish", RunToken: a.result.RunToken}); err != nil {
 		t.Fatal(err)
 	}
-	replay, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", a.input)
+	replay, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", a.input)
 	if err != nil || !replay.Duplicate || replay.State != a.result.State || replay.RunToken != a.result.RunToken {
 		t.Fatalf("replay=%+v err=%v", replay, err)
 	}
@@ -175,7 +175,7 @@ func TestDotsOperatorQuestionRollsBackAndRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Which option?", AskOperator: true, IdempotencyKey: "question-1", RunToken: started.RunToken}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", in); err == nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in); err == nil {
 		t.Fatal("injected failure did not fail the reply")
 	}
 	current, found, err := s.GetTask(ctx, task.ID)
@@ -201,12 +201,12 @@ func TestDotsOperatorQuestionRollsBackAndRetries(t *testing.T) {
 	if _, err := s.pool.Exec(ctx, `DROP TRIGGER reject_dots_event ON task_events`); err != nil {
 		t.Fatal(err)
 	}
-	first, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", in)
+	first, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in)
 	current, found, getErr := s.GetTask(ctx, task.ID)
 	if err != nil || first.Duplicate || getErr != nil || !found || !current.AwaitingDecision || current.Refs.DecisionRequest == nil {
 		t.Fatalf("first=%+v err=%v", first, err)
 	}
-	again, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", in)
+	again, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in)
 	if err != nil || !again.Duplicate {
 		t.Fatalf("repeat=%+v err=%v", again, err)
 	}
@@ -247,7 +247,7 @@ func TestDotsReplyStates(t *testing.T) {
 			if want == "" {
 				want = started.State
 			}
-			got, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: tc.kind, Body: "Need an answer", AskOperator: tc.ask, IdempotencyKey: "key", RunToken: started.RunToken})
+			got, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: tc.kind, Body: "Need an answer", AskOperator: tc.ask, IdempotencyKey: "key", RunToken: started.RunToken})
 			current, found, getErr := s.GetTask(t.Context(), task.ID)
 			if err != nil || got.State != want || getErr != nil || !found || current.AwaitingDecision != tc.awaiting {
 				t.Fatalf("reply=%+v err=%v", got, err)
@@ -275,7 +275,7 @@ func TestDotsProgressRecordsPartialResult(t *testing.T) {
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
 	in := DotsReplyInput{TaskID: task.ID, Kind: "PROGRESS", Body: "Found a lead", IdempotencyKey: "progress", RunToken: started.RunToken}
-	first, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", in)
+	first, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in)
 	if err != nil || first.State != started.State || first.DocumentKey == "" {
 		t.Fatalf("reply=%+v err=%v", first, err)
 	}
@@ -283,7 +283,7 @@ func TestDotsProgressRecordsPartialResult(t *testing.T) {
 	// needs to send.
 	newRevision := task.UpdatedAt.Add(time.Second)
 	in.ExpectedUpdatedAt = &newRevision
-	replay, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", in)
+	replay, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in)
 	if err != nil || !replay.Duplicate || replay.DocumentKey != first.DocumentKey {
 		t.Fatalf("replay=%+v err=%v", replay, err)
 	}
@@ -319,7 +319,7 @@ func TestDotsOperatorAnswerLetsResultComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Which option?", AskOperator: true, IdempotencyKey: "question", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Which option?", AskOperator: true, IdempotencyKey: "question", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	asked, _, _ := s.GetTask(ctx, task.ID)
@@ -333,7 +333,7 @@ func TestDotsOperatorAnswerLetsResultComplete(t *testing.T) {
 	if answered.AwaitingDecision || answered.State != asked.State {
 		t.Fatalf("after answer: awaiting=%v state=%s, want cleared and %s", answered.AwaitingDecision, answered.State, asked.State)
 	}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "done", IdempotencyKey: "result", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "done", IdempotencyKey: "result", RunToken: started.RunToken}); err != nil {
 		t.Fatalf("RESULT after the answer: %v", err)
 	}
 	done, _, _ := s.GetTask(ctx, task.ID)
@@ -357,7 +357,7 @@ func TestAnswerDotsQuestion(t *testing.T) {
 
 	// 2. Open dots QUESTION
 	started, _ := startDotsRun(t, s, task.ID, "start")
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{
 		TaskID:         task.ID,
 		Kind:           "QUESTION",
 		Body:           "Which option?",
@@ -426,7 +426,7 @@ func TestAnswerDotsQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	opStarted, _ := startDotsRun(t, s, opTask.ID, "start-op")
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{
 		TaskID:         opTask.ID,
 		Kind:           "QUESTION",
 		Body:           "Needs operator?",
@@ -468,7 +468,7 @@ func TestAnswerDotsPlainQuestion(t *testing.T) {
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
 	const question = "Which of the three should I make first?"
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: question, IdempotencyKey: "question", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: question, IdempotencyKey: "question", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -536,7 +536,7 @@ func TestAnswerDotsMultipleOpenQuestions(t *testing.T) {
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
 	for _, q := range []struct{ key, body string }{{"q1", "Which first?"}, {"q2", "Which second?"}} {
-		if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: q.body, IdempotencyKey: q.key, RunToken: started.RunToken}); err != nil {
+		if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: q.body, IdempotencyKey: q.key, RunToken: started.RunToken}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -571,7 +571,7 @@ func TestDotsQuestionAnswerBackfill(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Which option?", AskOperator: true, IdempotencyKey: "question", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Which option?", AskOperator: true, IdempotencyKey: "question", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	asked, _, _ := s.GetTask(ctx, task.ID)
@@ -630,7 +630,7 @@ func TestDotsDecisionClosesItsExactQuestion(t *testing.T) {
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
 	const body = "Which one?"
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: body, AskOperator: true, IdempotencyKey: "asked", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: body, AskOperator: true, IdempotencyKey: "asked", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	asked, _, _ := s.GetTask(ctx, task.ID)
@@ -639,7 +639,7 @@ func TestDotsDecisionClosesItsExactQuestion(t *testing.T) {
 		t.Fatalf("no question link: %+v", request)
 	}
 	// A later plain question repeats the same text while the decision is open.
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: body, IdempotencyKey: "repeat", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: body, IdempotencyKey: "repeat", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ResolveDecisionRequest(ctx, task.ID, "operator:test@example.com", DecisionResolveInput{RequestID: request.ID, Kind: DecisionRequestWithdrawn, Text: "not needed", Responder: "operator"}); err != nil {
@@ -672,10 +672,10 @@ func TestAnswerDotsTargetsPlainQuestionBesideDecision(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Decision question?", AskOperator: true, IdempotencyKey: "asked", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Decision question?", AskOperator: true, IdempotencyKey: "asked", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Plain question?", IdempotencyKey: "plain", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Plain question?", IdempotencyKey: "plain", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	replies, err := s.ListDotsReplies(ctx, task.ID)
@@ -719,7 +719,7 @@ func TestDotsQuestionAnswerBackfillKeepsLaterRepeat(t *testing.T) {
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
 	const body = "Same question?"
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: body, AskOperator: true, IdempotencyKey: "asked", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: body, AskOperator: true, IdempotencyKey: "asked", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	asked, _, _ := s.GetTask(ctx, task.ID)
@@ -735,7 +735,7 @@ func TestDotsQuestionAnswerBackfillKeepsLaterRepeat(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A later plain question repeats the text after the decision was requested.
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: body, IdempotencyKey: "repeat", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: body, IdempotencyKey: "repeat", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -780,7 +780,7 @@ func TestDotsQuestionAnswerBackfillEarlierCycle(t *testing.T) {
 	started, _ := startDotsRun(t, s, task.ID, "start")
 	for i, q := range []string{"first decision?", "second decision?"} {
 		key := fmt.Sprintf("asked-%d", i)
-		if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: q, AskOperator: true, IdempotencyKey: key, RunToken: started.RunToken}); err != nil {
+		if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: q, AskOperator: true, IdempotencyKey: key, RunToken: started.RunToken}); err != nil {
 			t.Fatal(err)
 		}
 		current, _, _ := s.GetTask(ctx, task.ID)
@@ -827,10 +827,10 @@ func TestDotsQuestionAnswerBackfillClassifiesOwners(t *testing.T) {
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
 	const body = "Same question?"
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: body, AskOperator: true, IdempotencyKey: "asked", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: body, AskOperator: true, IdempotencyKey: "asked", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: body, IdempotencyKey: "plain", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: body, IdempotencyKey: "plain", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.pool.Exec(ctx, `UPDATE dots_results SET answered_at=NULL,answered_by=NULL,answer_comment_id=NULL,answer_text=NULL,ask_operator=NULL WHERE task_id=$1 AND kind='QUESTION'`, task.ID); err != nil {
@@ -881,7 +881,7 @@ func TestDotsSupersedeClosesTheOldQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Which first?", AskOperator: true, IdempotencyKey: "asked", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Which first?", AskOperator: true, IdempotencyKey: "asked", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	asked, _, _ := s.GetTask(ctx, task.ID)
@@ -891,7 +891,7 @@ func TestDotsSupersedeClosesTheOldQuestion(t *testing.T) {
 	}
 	// The declaring RESULT supersedes the open question with the operator's
 	// choice request.
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Use the first option", Recommended: "A", IdempotencyKey: "result", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Use the first option", Recommended: "A", IdempotencyKey: "result", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	replies, err := s.ListDotsReplies(ctx, task.ID)
@@ -926,7 +926,7 @@ func TestDotsQuestionClassifiedAtAnswerTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	plainStart, _ := startDotsRun(t, s, plainTask.ID, "start")
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: plainTask.ID, Kind: "QUESTION", Body: "Which first?", IdempotencyKey: "plain", RunToken: plainStart.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: plainTask.ID, Kind: "QUESTION", Body: "Which first?", IdempotencyKey: "plain", RunToken: plainStart.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.pool.Exec(ctx, `UPDATE dots_results SET ask_operator=NULL WHERE task_id=$1 AND kind='QUESTION'`, plainTask.ID); err != nil {
@@ -944,7 +944,7 @@ func TestDotsQuestionClassifiedAtAnswerTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	askStart, _ := startDotsRun(t, s, askTask.ID, "start")
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: askTask.ID, Kind: "QUESTION", Body: "Needs the operator?", AskOperator: true, IdempotencyKey: "asked", RunToken: askStart.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: askTask.ID, Kind: "QUESTION", Body: "Needs the operator?", AskOperator: true, IdempotencyKey: "asked", RunToken: askStart.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.pool.Exec(ctx, `UPDATE dots_results SET ask_operator=NULL WHERE task_id=$1 AND kind='QUESTION'`, askTask.ID); err != nil {
@@ -965,7 +965,7 @@ func TestDotsQuestionClassifiedAtAnswerTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	resolveStart, _ := startDotsRun(t, s, resolveTask.ID, "start")
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: resolveTask.ID, Kind: "QUESTION", Body: "Needs the operator?", AskOperator: true, IdempotencyKey: "asked", RunToken: resolveStart.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: resolveTask.ID, Kind: "QUESTION", Body: "Needs the operator?", AskOperator: true, IdempotencyKey: "asked", RunToken: resolveStart.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.pool.Exec(ctx, `UPDATE dots_results SET ask_operator=NULL WHERE task_id=$1 AND kind='QUESTION'`, resolveTask.ID); err != nil {

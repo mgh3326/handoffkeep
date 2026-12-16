@@ -33,7 +33,7 @@ func TestDotsCancelAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	revision := task.UpdatedAt
-	start, err := st.ReplyDots(ctx, "operator:test@example.com", "chatgpt", store.DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Starting", IdempotencyKey: "start", ExpectedUpdatedAt: &revision})
+	start, err := st.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", store.DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Starting", IdempotencyKey: "start", ExpectedUpdatedAt: &revision})
 	if err != nil || start.RunToken == "" {
 		t.Fatalf("start=%+v err=%v", start, err)
 	}
@@ -41,7 +41,7 @@ func TestDotsCancelAPI(t *testing.T) {
 	if err != nil || !found || claimed.State != store.StateResearching || claimed.ClaimedBy != "dots" {
 		t.Fatalf("claimed=%+v found=%v err=%v", claimed, found, err)
 	}
-	if inbox, err := st.DotsInbox(ctx, 0, 100); err != nil || len(inbox) != 1 || inbox[0].ID != task.ID {
+	if inbox, err := st.DotsInbox(ctx, "dots", 0, 100); err != nil || len(inbox) != 1 || inbox[0].ID != task.ID {
 		t.Fatalf("inbox before cancel=%+v err=%v", inbox, err)
 	}
 
@@ -98,7 +98,7 @@ func TestDotsCancelAPI(t *testing.T) {
 	if issued, err := st.DotsRunIssuedAt(ctx, task.ID); err != nil || issued != nil {
 		t.Fatalf("run token still active after cancel: issued=%v err=%v", issued, err)
 	}
-	_, err = st.ReplyDots(ctx, "operator:test@example.com", "chatgpt", store.DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "result", RunToken: start.RunToken})
+	_, err = st.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", store.DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "result", RunToken: start.RunToken})
 	if !errors.Is(err, store.ErrDotsRunTokenMismatch) {
 		t.Fatalf("dots reply after cancel: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestDotsCancelAPI(t *testing.T) {
 	}
 
 	// The request left dots_inbox.
-	if inbox, err := st.DotsInbox(ctx, 0, 100); err != nil || len(inbox) != 0 {
+	if inbox, err := st.DotsInbox(ctx, "dots", 0, 100); err != nil || len(inbox) != 0 {
 		t.Fatalf("inbox after cancel=%+v err=%v", inbox, err)
 	}
 

@@ -2857,7 +2857,7 @@ func (s *Store) ClaimTask(ctx context.Context, id int64, by, jobID, noJob string
 			return err
 		}
 
-		x, err = s.claimTaskTx(ctx, tx, id, by, jobID, noJob)
+		x, err = s.claimTaskTx(ctx, tx, id, by, jobID, noJob, "")
 		if err != nil {
 			return err
 		}
@@ -3040,6 +3040,9 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 		return Task{}, false, err
 	}
 
+	if x.TargetService != nil {
+		return Task{}, false, ErrServiceRequestConflict
+	}
 	if IsSettledState(x.State) {
 		return Task{}, false, ErrTaskTerminal
 	}
@@ -4724,6 +4727,18 @@ func (s *Store) AttachmentsBySHA(ctx context.Context, shas []string) (map[string
 // query that page makes. Rows carry RefKind "task" and RefID as the canonical
 // task id.
 func (s *Store) ListTaskAttachmentsByRefs(ctx context.Context, ids []int64, perRef int) ([]Attachment, error) {
+	return s.listTaskAttachmentsByRefs(ctx, ids, perRef, "")
+}
+
+// ListDotsInboxAttachments excludes attachments on other services' requests.
+func (s *Store) ListDotsInboxAttachments(ctx context.Context, service string, ids []int64, perRef int) ([]Attachment, error) {
+	if service == "" {
+		return nil, ErrServiceRequired
+	}
+	return s.listTaskAttachmentsByRefs(ctx, ids, perRef, service)
+}
+
+func (s *Store) listTaskAttachmentsByRefs(ctx context.Context, ids []int64, perRef int, service string) ([]Attachment, error) {
 	out := []Attachment{}
 	if len(ids) == 0 {
 		return out, nil
@@ -4740,16 +4755,31 @@ func (s *Store) ListTaskAttachmentsByRefs(ctx context.Context, ids []int64, perR
 	}
 	// ref_id is a canonical decimal of a requested id, so the bigint sort key
 	// is always valid; the rank bounds the rows one task can contribute.
-	query := `SELECT sha256,size_bytes,mime,original_name,created_by,created_at,ref_id FROM (SELECT a.sha256,a.size_bytes,a.mime,a.original_name,a.created_by,a.created_at,r.ref_id,ROW_NUMBER() OVER (PARTITION BY r.ref_id ORDER BY a.created_at,a.sha256) AS rn FROM attachments a JOIN attachment_refs r ON r.sha256=a.sha256 WHERE r.ref_kind='task' AND r.ref_id = ANY($1::text[])) ranked WHERE rn <= $2 ORDER BY created_at,ref_id::bigint,sha256`
-	args := []any{refs, perRef}
+	const ranked = `SELECT sha256,size_bytes,mime,original_name,created_by,created_at,ref_id FROM (
+		SELECT a.sha256,a.size_bytes,a.mime,a.original_name,a.created_by,a.created_at,r.ref_id,
+			ROW_NUMBER() OVER (PARTITION BY r.ref_id ORDER BY a.created_at,a.sha256) AS rn
+		FROM attachments a JOIN attachment_refs r ON r.sha256=a.sha256 WHERE r.ref_kind='task' AND `
+	const excludeOtherServices = ` AND NOT EXISTS (SELECT 1 FROM tasks t
+		WHERE t.id=%s AND t.source='dots' AND t.source_ref LIKE 'hk-%%'
+		AND (t.target_service IS NOT NULL OR t.lane='dots') AND COALESCE(t.target_service,'dots')<>%s)`
+	filter := "r.ref_id = ANY($1::text[])"
+	maxRows, sortRef := "$2", "ref_id::bigint"
+	args := []any{refs}
 	if s.dialect == mysqlDialect {
-		query = `SELECT sha256,size_bytes,mime,original_name,created_by,created_at,ref_id FROM (SELECT a.sha256,a.size_bytes,a.mime,a.original_name,a.created_by,a.created_at,r.ref_id,ROW_NUMBER() OVER (PARTITION BY r.ref_id ORDER BY a.created_at,a.sha256) AS rn FROM attachments a JOIN attachment_refs r ON r.sha256=a.sha256 WHERE r.ref_kind='task' AND r.ref_id IN (` + placeholders(len(refs)) + `)) ranked WHERE rn <= ? ORDER BY created_at,CAST(ref_id AS UNSIGNED),sha256`
-		args = make([]any, 0, len(refs)+1)
+		filter = "r.ref_id IN (" + placeholders(len(refs)) + ")"
+		maxRows, sortRef = "?", "CAST(ref_id AS UNSIGNED)"
+		args = make([]any, 0, len(refs)+2)
 		for _, ref := range refs {
 			args = append(args, ref)
 		}
-		args = append(args, perRef)
 	}
+	if service != "" {
+		filter += fmt.Sprintf(excludeOtherServices, s.q("CASE WHEN r.ref_kind='task' THEN r.ref_id::bigint END", "CAST(r.ref_id AS UNSIGNED)"), s.q("$2", "?"))
+		maxRows = s.q("$3", "?")
+		args = append(args, service)
+	}
+	query := ranked + filter + ") ranked WHERE rn <= " + maxRows + " ORDER BY created_at," + sortRef + ",sha256"
+	args = append(args, perRef)
 	rows, e := s.db().Query(ctx, query, args...)
 	if e != nil {
 		return nil, e

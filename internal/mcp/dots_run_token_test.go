@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
@@ -38,13 +39,14 @@ func TestDotsInboxShowsStartedWithoutToken(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("task found=%v err=%v", found, err)
 	}
-	started, err := st.ReplyDots(ctx, "operator:test@example.com", "chatgpt", store.DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Starting", IdempotencyKey: "start", ExpectedUpdatedAt: &current.UpdatedAt})
+	started, err := st.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", store.DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "Starting", IdempotencyKey: "start", ExpectedUpdatedAt: &current.UpdatedAt})
 	if err != nil || started.RunToken == "" {
 		t.Fatalf("start=%+v err=%v", started, err)
 	}
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil, nil))
+	access := newAccessFixture(t)
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, nil, access.verifier, access.services))
 	defer srv.Close()
-	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
+	session := connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": access.token(t, jwt.MapClaims{"email": access.email})})
 	text, failed := toolText(t, session, "dots_inbox", map[string]any{})
 	if failed || !strings.Contains(text, `"started":true`) || !strings.Contains(text, `"run_started_at"`) {
 		t.Fatalf("inbox failed=%v text=%s", failed, text)

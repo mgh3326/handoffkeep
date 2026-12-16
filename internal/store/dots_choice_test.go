@@ -54,7 +54,7 @@ func TestDotsChoiceResultOpensDecision(t *testing.T) {
 	if first == nil || len(first.Options) != 2 || first.Options[0].Key != "A" || first.Options[1].Attachments[0].Caption != "두 번째 카드" {
 		t.Fatalf("declaration not stored: %+v", first)
 	}
-	result, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{
+	result, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{
 		TaskID: task.ID, Kind: "RESULT", Body: "두 시안을 만들었습니다", IdempotencyKey: "result", RunToken: started.RunToken,
 		Recommended:          "B",
 		RecommendationReason: "B가 대비가 좋습니다",
@@ -111,7 +111,7 @@ func TestDotsChoiceResultOpensDecision(t *testing.T) {
 func dotsChoiceAnsweredRequest(t *testing.T, s *Store, prefix string) (Task, DotsReplyResult) {
 	t.Helper()
 	task, started := dotsChoiceRequest(t, s, "Investigate\n[알릴 레인] lane-a")
-	result, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", DotsReplyInput{
+	result, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{
 		TaskID: task.ID, Kind: "RESULT", Body: "두 시안을 만들었습니다", IdempotencyKey: prefix, RunToken: started.RunToken,
 		Recommended: "A", RecommendationReason: "A가 더 단순합니다",
 	})
@@ -261,7 +261,7 @@ func TestDotsNoDeclarationCompletesOnResult(t *testing.T) {
 		t.Fatalf("undeclared request carries a choice: %+v", task.Refs.DotsChoice)
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
-	result, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "done", IdempotencyKey: "result", RunToken: started.RunToken})
+	result, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "done", IdempotencyKey: "result", RunToken: started.RunToken})
 	if err != nil || result.State != StateCompleted {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
@@ -327,7 +327,7 @@ func TestDotsChoiceAnnotationsRefused(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.in.TaskID = task.ID
 			tc.in.RunToken = started.RunToken
-			if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", tc.in); err == nil {
+			if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", tc.in); err == nil {
 				t.Fatal("annotated reply accepted")
 			}
 		})
@@ -343,7 +343,7 @@ func TestDotsChoiceAnnotationsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	plainRun, _ := startDotsRun(t, s, plain.ID, "plain")
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: plain.ID, Kind: "RESULT", Body: "done", Recommended: "A", IdempotencyKey: "plain-result", RunToken: plainRun.RunToken}); err == nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: plain.ID, Kind: "RESULT", Body: "done", Recommended: "A", IdempotencyKey: "plain-result", RunToken: plainRun.RunToken}); err == nil {
 		t.Fatal("annotation on a request with no declaration accepted")
 	}
 }
@@ -415,11 +415,11 @@ func TestDotsChoiceAnswerClosesParkedRequest(t *testing.T) {
 	s := schemaStore(t, "dots_choice_parked")
 	ctx := context.Background()
 	task, started := dotsChoiceRequest(t, s, "Investigate")
-	blocked, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "BLOCKED", Body: "waiting on a tool", IdempotencyKey: "blocked", RunToken: started.RunToken})
+	blocked, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "BLOCKED", Body: "waiting on a tool", IdempotencyKey: "blocked", RunToken: started.RunToken})
 	if err != nil || blocked.State != StateIcebox {
 		t.Fatalf("blocked=%+v err=%v", blocked, err)
 	}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{
 		TaskID: task.ID, Kind: "RESULT", Body: "두 시안 완성", IdempotencyKey: "result", RunToken: started.RunToken,
 		Recommended: "A",
 	}); err != nil {
@@ -452,10 +452,10 @@ func TestDotsChoiceAnswerWaitsForAnotherDecision(t *testing.T) {
 	s := schemaStore(t, "dots_choice_second")
 	ctx := context.Background()
 	task, started := dotsChoiceRequest(t, s, "Investigate")
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "BLOCKED", Body: "waiting", IdempotencyKey: "blocked", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "BLOCKED", Body: "waiting", IdempotencyKey: "blocked", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "두 시안 완성", IdempotencyKey: "result", RunToken: started.RunToken, Recommended: "A"}); err != nil {
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "두 시안 완성", IdempotencyKey: "result", RunToken: started.RunToken, Recommended: "A"}); err != nil {
 		t.Fatal(err)
 	}
 	parked, _, err := s.GetTask(ctx, task.ID)

@@ -34,7 +34,7 @@ func TestDotsReplyNotifiesRequesterByKind(t *testing.T) {
 				t.Fatal(err)
 			}
 			started, _ := startDotsRun(t, s, task.ID, "start")
-			if _, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: tc.kind, Body: "Need an answer", IdempotencyKey: "key", RunToken: started.RunToken}); err != nil {
+			if _, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: tc.kind, Body: "Need an answer", IdempotencyKey: "key", RunToken: started.RunToken}); err != nil {
 				t.Fatal(err)
 			}
 			if tc.outbox == "" {
@@ -62,7 +62,7 @@ func TestDotsResultNotifiesNamedLanes(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
-	if _, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "key", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "key", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	for _, lane := range []string{"requester", "lane-a", "lane-b"} {
@@ -101,7 +101,7 @@ func TestDotsResultNotifiesNamedLanesWithBodySection(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
-	if _, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "key", RunToken: started.RunToken}); err != nil {
+	if _, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "key", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
 	if n := notifyRows(t, s, "lane-a", OutboxKindDotsReport); n != 1 {
@@ -122,7 +122,7 @@ func TestDotsResultSurvivesInvalidLaneEditedAfterCreation(t *testing.T) {
 		t.Fatal(err)
 	}
 	started, _ := startDotsRun(t, s, task.ID, "start")
-	got, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "key", RunToken: started.RunToken})
+	got, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "key", RunToken: started.RunToken})
 	if err != nil {
 		t.Fatalf("RESULT refused: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestDotsResultSurvivesInvalidLaneEditedAfterCreation(t *testing.T) {
 		t.Fatalf("lane-a got %d ready events, want 1", n)
 	}
 	// A retry of the same RESULT (its response was lost) reports the same skipped lanes.
-	replay, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "key", RunToken: started.RunToken})
+	replay, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "key", RunToken: started.RunToken})
 	if err != nil || !replay.Duplicate {
 		t.Fatalf("replay=%+v err=%v", replay, err)
 	}

@@ -271,6 +271,8 @@ func lifecycleError(w http.ResponseWriter, err error) string {
 		writeJSONError(w, http.StatusNotFound, "not_found")
 	case errors.Is(err, store.ErrTaskMergePath):
 		writeJSONError(w, http.StatusConflict, "task_merge_path")
+	case errors.Is(err, store.ErrServiceRequestConflict):
+		writeJSONError(w, http.StatusConflict, "service_request_conflict")
 	case errors.Is(err, store.ErrTaskConflict):
 		writeJSONError(w, http.StatusConflict, "task_conflict")
 	case errors.Is(err, store.ErrTaskTerminal):

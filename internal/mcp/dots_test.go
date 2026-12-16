@@ -79,9 +79,10 @@ func TestDotsInboxAvailableWhenWritesOff(t *testing.T) {
 	if _, err := st.CreateDotsRequest(context.Background(), "caller", store.DotsRequestInput{Title: "Research", Body: "Investigate"}); err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil, nil))
+	access := newAccessFixture(t)
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, nil, access.verifier, access.services))
 	defer srv.Close()
-	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
+	session := connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": access.token(t, jwt.MapClaims{"email": access.email})})
 	text, failed := toolText(t, session, "dots_inbox", map[string]any{})
 	if failed || !strings.Contains(text, "Investigate") {
 		t.Fatalf("inbox failed=%v text=%s", failed, text)
@@ -99,7 +100,7 @@ func TestDotsReplyExplainsMissingYouTrackIssue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	started, err := st.ReplyDots(context.Background(), "operator:test@example.com", "chatgpt", store.DotsReplyInput{
+	started, err := st.ReplyDots(context.Background(), "operator:test@example.com", "chatgpt", "dots", store.DotsReplyInput{
 		TaskID: task.ID, Kind: "START", Body: "Starting", IdempotencyKey: "start", ExpectedUpdatedAt: &task.UpdatedAt,
 	})
 	if err != nil {
@@ -225,7 +226,7 @@ func TestDotsInboxListsRequestAndNamedTaskAttachments(t *testing.T) {
 	first := dotsAttachment(t, pool, 2, request.ID, base, "first.png")
 	packaged := dotsAttachment(t, pool, 3, packageTask.ID, base.Add(time.Second), "package.png")
 
-	o := operatorTools{service: api.Service{Store: st}}
+	o := operatorTools{service: api.Service{Store: st}, principal: principal{Service: "dots"}}
 	out := decodeDotsInbox(t, dotsInboxText(t, o, ctx, dotsInboxInput{}))
 	if len(out.Requests) != 2 || out.Requests[0].Task.ID != request.ID || out.Requests[1].Task.ID != empty.ID {
 		t.Fatalf("requests = %+v", out.Requests)
@@ -267,7 +268,7 @@ func TestDotsInboxCapsAttachmentLists(t *testing.T) {
 		dotsAttachment(t, pool, 100+i, request.ID, base.Add(time.Duration(i)*time.Second), fmt.Sprintf("own-%02d.png", i))
 		dotsAttachment(t, pool, 200+i, packageTask.ID, base.Add(time.Duration(i)*time.Second), fmt.Sprintf("package-%02d.png", i))
 	}
-	o := operatorTools{service: api.Service{Store: st}}
+	o := operatorTools{service: api.Service{Store: st}, principal: principal{Service: "dots"}}
 	got := decodeDotsInbox(t, dotsInboxText(t, o, ctx, dotsInboxInput{})).Requests[0]
 	if len(got.Attachments) != dotsInboxAttachmentLimit || !got.AttachmentsTruncated {
 		t.Fatalf("own attachments = %d truncated=%v", len(got.Attachments), got.AttachmentsTruncated)
@@ -295,7 +296,7 @@ func TestDotsInboxReadsAtMostFiveNamedTasks(t *testing.T) {
 	if _, err := st.CreateDotsRequest(ctx, "caller", store.DotsRequestInput{Title: "Review", Body: body + "."}); err != nil {
 		t.Fatal(err)
 	}
-	o := operatorTools{service: api.Service{Store: st}}
+	o := operatorTools{service: api.Service{Store: st}, principal: principal{Service: "dots"}}
 	got := decodeDotsInbox(t, dotsInboxText(t, o, ctx, dotsInboxInput{})).Requests[0]
 	if len(got.ReferencedAttachments) != dotsInboxNamedTaskLimit {
 		t.Fatalf("referenced attachments = %d, want %d", len(got.ReferencedAttachments), dotsInboxNamedTaskLimit)
@@ -325,7 +326,7 @@ func TestDotsInboxReadsAttachmentsInOneQuery(t *testing.T) {
 	exporter := tracetest.NewInMemoryExporter()
 	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
 	ctx, span := provider.Tracer("dots-test").Start(context.Background(), "dots_inbox")
-	o := operatorTools{service: api.Service{Store: st}}
+	o := operatorTools{service: api.Service{Store: st}, principal: principal{Service: "dots"}}
 	decodeDotsInbox(t, dotsInboxText(t, o, ctx, dotsInboxInput{}))
 	span.End()
 	queries := 0
@@ -357,7 +358,7 @@ func TestDotsInboxListsDeclaredOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	o := operatorTools{service: api.Service{Store: st}}
+	o := operatorTools{service: api.Service{Store: st}, principal: principal{Service: "dots"}}
 	out := decodeDotsInbox(t, dotsInboxText(t, o, ctx, dotsInboxInput{}))
 	if len(out.Requests) != 2 || out.Requests[0].Task.ID != declared.ID || out.Requests[1].Task.ID != plain.ID {
 		t.Fatalf("requests = %+v", out.Requests)
@@ -384,7 +385,7 @@ func TestDotsReplyResultAnnotations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	started, err := st.ReplyDots(ctx, "operator:test@example.com", "chatgpt", store.DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "starting", IdempotencyKey: "start", ExpectedUpdatedAt: &task.UpdatedAt})
+	started, err := st.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", store.DotsReplyInput{TaskID: task.ID, Kind: "START", Body: "starting", IdempotencyKey: "start", ExpectedUpdatedAt: &task.UpdatedAt})
 	if err != nil {
 		t.Fatal(err)
 	}
