@@ -112,7 +112,11 @@ export type TaskRelation = {
 
 export type ActiveJob = { role: string; model: string; profile: string; host: string; harness: string | null; effort: string | null };
 
+// Keep these labels in sync with store.MCPServices().
+export const MCP_SERVICES = ["dots", "duet", "muse", "pickle"] as const;
+
 export type BoardTask = {
+  target_service?: string;
   active_job?: ActiveJob;
   /** Console-safe projection of the durable board and recorded placements.
    * Absent on old servers and when no execution/PR data is recorded. */
@@ -235,6 +239,7 @@ export type JobRun = { what: string; why: string; override?: string; others: str
 export type WorkJob = { job_id: string; role: string; state: string; host: string; family: string; model: string; harness: string | null; effort: string | null; profile: string; skills: { name: string; calls: number }[] | null; skills_supported: boolean | null; claimed_at: string | null; spawned_at: string | null; ready_at: string | null; ended_at: string | null; end_reason: string | null; diff_stat: { files: number; insertions: number; deletions: number } | null; report_doc: string; run: JobRun };
 export type WorkDocument = { key: string; kind: string; origin_class: string };
 export type BoardDetail = {
+  orders?: { id: string; words: string; target_service?: string }[];
   documents: WorkDocument[];
   documents_truncated: boolean;
   /** Documents the task cites by reference (hk 6125); optional for older servers. */

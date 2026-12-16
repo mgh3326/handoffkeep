@@ -135,3 +135,41 @@ func TestTasksShowListsOpenOrders(t *testing.T) {
 		t.Fatalf("old server: err=%v out=%s", err, out.String())
 	}
 }
+
+func TestOrderRequestCLI(t *testing.T) {
+	for _, requestArgs := range [][]string{
+		{"ord-aaaaaaaaaa", "--title", "t", "--body", "b"},
+		{"--title", "t", "ord-aaaaaaaaaa", "--body", "b"},
+	} {
+		var calls []orderCall
+		h := orderServer(t, &calls, func(string) (int, any) {
+			return http.StatusCreated, map[string]any{"task": map[string]any{"id": 42}, "duplicate": false}
+		})
+		var out bytes.Buffer
+		args := append([]string{"tasks", "order-request"}, requestArgs...)
+		if err := run(append(args, "--url", h.URL, "--token", "tok"), &out, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != 1 || calls[0].method != http.MethodPost || calls[0].path != "/v1/task-orders/ord-aaaaaaaaaa/request" ||
+			len(calls[0].body) != 2 || calls[0].body["title"] != "t" || calls[0].body["body"] != "b" {
+			t.Fatalf("calls=%+v", calls)
+		}
+		if !strings.Contains(out.String(), `"id":42`) || !strings.Contains(out.String(), `"duplicate":false`) {
+			t.Fatalf("output=%s", out.String())
+		}
+	}
+}
+
+func TestTaskOrderTargetServiceCLI(t *testing.T) {
+	var calls []orderCall
+	h := orderServer(t, &calls, func(string) (int, any) {
+		return http.StatusCreated, map[string]any{"order": map[string]any{"id": "ord-aaaaaaaaaa"}}
+	})
+	args := []string{"tasks", "order", "--target-service", "duet", "42", "--words", "진행시켜", "--idempotency-key", "k", "--url", h.URL, "--token", "tok"}
+	if err := run(args, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 1 || calls[0].body["target_service"] != "duet" {
+		t.Fatalf("calls=%+v", calls)
+	}
+}

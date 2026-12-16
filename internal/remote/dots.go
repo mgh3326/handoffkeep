@@ -11,12 +11,16 @@ import (
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
-// CreateDotsRequest files a request in the dots lane.
+// CreateDotsRequest files a request for the selected service. An empty target uses dots.
 func (c Client) CreateDotsRequest(ctx context.Context, in store.DotsRequestInput) (store.Task, error) {
 	var out struct {
 		Task store.Task `json:"task"`
 	}
-	err := c.call(ctx, "POST", "/v1/dots/requests", in, &out)
+	body := struct {
+		store.DotsRequestInput
+		TargetService string `json:"target_service,omitempty"`
+	}{in, in.TargetService}
+	err := c.call(ctx, "POST", "/v1/dots/requests", body, &out)
 	if err != nil {
 		return store.Task{}, unsupportedRoute(err, "dots_requests_unsupported", "the dots requests route")
 	}

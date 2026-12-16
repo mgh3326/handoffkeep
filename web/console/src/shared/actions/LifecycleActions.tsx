@@ -3,6 +3,7 @@ import {
   closeTaskCompleted, closeTaskMerged, dropTask, fetchLanes, holdTask, newEventKey, orderTask, relaneTask, reopenTask,
   TaskActionError, taskActionMessage,
 } from "../boardApi";
+import { MCP_SERVICES } from "../boardTypes";
 import { stateLabel } from "../states";
 import type { Action, ActionTarget } from "./index";
 import { ActionDialog } from "./dialogs";
@@ -247,13 +248,13 @@ const ORDER_WORDS = "진행시켜";
  * secret or policy change, and hk starts no worker. */
 function OrderDialog({ target, eventKey, close, onApplied }: { target: ActionTarget; eventKey: string; close: () => void; onApplied: () => void }) {
   const [words, setWords] = useState(ORDER_WORDS);
+  const [targetService, setTargetService] = useState("");
   const [pending, setPending] = useState(false);
-  // An edited text is a new intent with a new key; an unchanged retry replays
-  // the recorded order instead of writing a second.
+  // An edited order gets a new key. Retrying the same order keeps its key.
   const [key, setKey] = useState(eventKey);
   const confirm = () => {
     setPending(true);
-    void orderTask(target.id, words, key)
+    void orderTask(target.id, words, key, targetService)
       .then(result => {
         close();
         announce(result.duplicate ? "이미 기록된 지시입니다." : `${result.order.target_lane} 레인에 진행 지시를 보냈습니다.`);
@@ -274,5 +275,9 @@ function OrderDialog({ target, eventKey, close, onApplied }: { target: ActionTar
     <p>{stateLabel(target.state)} 작업을 담당 레인에 진행하라고 지시합니다. 적은 말이 운영자의 지시로 그대로 기록됩니다.</p>
     <p>이 지시에는 머지·배포·비용·시크릿·정책 승인이 포함되지 않으며, hk는 작업자를 시작하지 않습니다.</p>
     <label>지시 <textarea value={words} onChange={e => { setWords(e.target.value); setKey(newEventKey()); }} /></label>
+    <label>실행 서비스 <select value={targetService} onChange={e => { setTargetService(e.target.value); setKey(newEventKey()); }}>
+      <option value="">없음</option>
+      {MCP_SERVICES.map(service => <option key={service} value={service}>{service}</option>)}
+    </select></label>
   </ActionDialog>;
 }

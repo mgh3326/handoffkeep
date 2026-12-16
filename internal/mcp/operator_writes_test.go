@@ -474,6 +474,14 @@ func TestTaskOrderMCP(t *testing.T) {
 		t.Fatalf("bearer order: %+v", bearer)
 	}
 
+	targeted := callTool[mcpTaskOrderOut](t, dots, "task_order", map[string]any{
+		"task_id": other.ID, "words": "진행시켜", "idempotency_key": "targeted", "target_service": "duet",
+	})
+	if targeted.Order.TargetService == nil || *targeted.Order.TargetService != "duet" ||
+		targeted.Order.Verified || targeted.Order.Channel != store.TaskOrderChannelDots {
+		t.Fatalf("targeted dots order: %+v", targeted)
+	}
+
 	// task_get lists the open order; the lane acknowledges it and it closes.
 	view := callTool[struct {
 		OpenOrders []store.TaskOrder `json:"open_orders"`

@@ -272,6 +272,10 @@ that carries the operator's words and the exact request id.
 
 ## Services
 
+요청은 `target_service`로 라우팅되며 각 서비스의 받은편지함에는 해당 서비스에
+배정된 요청만 표시됩니다. `target_service`를 생략한 기존 요청은 `dots`가
+받습니다.
+
 | Service | Connector |
 |---|---|
 | `dots` | ChatGPT connector |
@@ -319,7 +323,7 @@ file tasks, or attach files.
 | `task_update` | write | `id`, `expected_updated_at`, `idempotency_key`, one or more of `state`, `lane`, `priority`, optional `note` | `changed`, the new `revision`, `replayed`, `console_url` and `youtrack_sync`; a stale revision returns `revision_conflict` and writes nothing |
 | `decision_ask` | write | `task_id`, `idempotency_key`, `question`, `options`, `default_action`, optional `answer_policy`, `human_only`, `block` and the other `tasks decision-request` fields | The recorded request id and whether it was a duplicate |
 | `decision_record` | write | `key`, `lane`, `reading`, `quote`, `decided_at`, `grounds` | Verified Cloudflare Access operators only; bearer callers receive `operator_required`. The CLI uses the reserved `operator` credential. Same-key retries replay, changed content is refused |
-| `task_order` | write | `task_id`, `words`, `idempotency_key` | The recorded order and whether it was a duplicate. Only an operator principal: the `operator` bearer, or an Access operator relaying the operator's words through dots (recorded unverified). Any other caller receives `operator_required`; a task past backlog, unstarted or triage is `order_task_started`; the same key with other words is `order_key_conflict`. An order approves nothing and starts no worker |
+| `task_order` | write | `task_id`, `words`, `idempotency_key`, optional `target_service` | The recorded order and whether it was a duplicate. Only an operator principal: the `operator` bearer, or an Access operator relaying the operator's words through dots (recorded unverified). Any other caller receives `operator_required`; a task past backlog, unstarted or triage is `order_task_started`; the same key with different words or target service is `order_key_conflict`. An order approves nothing and starts no worker |
 | `task_order_ack` | write | `order_id`, `comment` | The acknowledged order; records `acked_at`, the acker and a task comment and clears the lane wait. A repeat returns the first acknowledgement; a withdrawn order is `order_not_open` |
 | `attachment_list` | read | optional `ref`, `limit` | Immutable attachment metadata |
 | `attachment_get_url` | read | `sha256` | Private presigned URL valid for ten minutes; an archived attachment answers `archived: true` with its `location` and no URL |

@@ -12,12 +12,16 @@ func (s Server) dotsRequestCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer r.Body.Close()
-	var in store.DotsRequestInput
+	var in struct {
+		store.DotsRequestInput
+		TargetService string `json:"target_service,omitempty"`
+	}
 	if err := decode(r, &in, bodyLarge); err != nil {
 		appErr(w, r, err)
 		return
 	}
-	task, err := s.Service.Store.CreateDotsRequest(r.Context(), client, in)
+	in.DotsRequestInput.TargetService = in.TargetService
+	task, err := s.Service.Store.CreateDotsRequest(r.Context(), client, in.DotsRequestInput)
 	if err != nil {
 		appErr(w, r, err)
 		return

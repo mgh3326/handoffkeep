@@ -225,3 +225,18 @@ it("keeps translated comments and priority events in the timeline", async () => 
   expect(screen.getByText(/우선순위 P3 → P2/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "작업 #101 메뉴" })).toBeTruthy();
 });
+
+it("shows the receiving service on the task and the execution service on its order", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input).endsWith("/attachments")) return json({ attachments: [], truncated: false });
+    if (String(input).endsWith("/comments")) return json({ comments: [], truncated: false });
+    return json({
+      ...detail,
+      task: { ...task, target_service: "duet" },
+      orders: [{ id: "ord-aaaaaaaaaa", words: "진행시켜", target_service: "muse" }],
+    });
+  }));
+  render(<TaskRecord id={101} />);
+  expect(await screen.findByText("수신 서비스: duet")).toBeTruthy();
+  expect(screen.getByText(/실행 서비스: muse/)).toBeTruthy();
+});

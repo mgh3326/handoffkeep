@@ -170,6 +170,8 @@ type boardTask struct {
 	Issue string `json:"youtrack_issue,omitempty"`
 	Grade string `json:"grade,omitempty"`
 	Tier  string `json:"tier,omitempty"`
+
+	TargetService *string `json:"target_service,omitempty"`
 }
 
 type boardTasksResponse struct {
@@ -187,6 +189,7 @@ func projectBoardTask(task store.Task) boardTask {
 		ID:               task.ID,
 		Lane:             task.Lane,
 		ParentLane:       task.ParentLane,
+		TargetService:    task.TargetService,
 		Title:            task.Title,
 		Kind:             task.Kind,
 		State:            task.State,
@@ -492,7 +495,14 @@ type boardDocument struct {
 	OriginClass string `json:"origin_class"`
 }
 
+type boardTaskOrder struct {
+	ID            string  `json:"id"`
+	Words         string  `json:"words"`
+	TargetService *string `json:"target_service,omitempty"`
+}
+
 type boardDetailResponse struct {
+	Orders             []boardTaskOrder   `json:"orders,omitempty"`
 	Documents          []boardDocument    `json:"documents"`
 	DocumentsTruncated bool               `json:"documents_truncated"`
 	DocRefs            []boardDocument    `json:"doc_refs"`
@@ -713,8 +723,19 @@ func (h *Handler) boardTaskDetail(w http.ResponseWriter, r *http.Request) {
 	for _, j := range jobs {
 		projectedJobs = append(projectedJobs, boardJob{j.JobID, j.Role, j.State, j.Host, j.Family, j.Profile, j.Model, j.Harness, j.Effort, j.Skills, j.SkillsSupported, j.ClaimedAt, j.SpawnedAt, j.ReadyAt, j.EndedAt, j.EndReason, j.DiffStat, j.ReportDoc, j.Explain()})
 	}
+	orders, err := h.store.ListTaskOrders(r.Context(), id, false)
+	if err != nil {
+		log.Printf("ui.board_task_orders_failed task_id=%d err=%q", id, err)
+		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	projectedOrders := make([]boardTaskOrder, 0, len(orders))
+	for _, order := range orders {
+		projectedOrders = append(projectedOrders, boardTaskOrder{ID: order.ID, Words: order.Words, TargetService: order.TargetService})
+	}
 	now := time.Now().UTC()
 	response := boardDetailResponse{
+		Orders:    projectedOrders,
 		Spawn:     task.Spawn,
 		Documents: projectedDocuments, DocumentsTruncated: documentsTruncated,
 		DocRefs: projectedDocRefs, DocRefsTruncated: docRefsTruncated,

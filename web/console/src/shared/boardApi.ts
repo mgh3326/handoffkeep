@@ -70,6 +70,10 @@ export async function fetchTaskDetail(id: number): Promise<BoardDetail> {
   if (
     !data ||
     !validBoardTask(data.task) ||
+    (data.orders !== undefined && (!Array.isArray(data.orders) || !data.orders.every(order =>
+      record(order) && typeof order.id === "string" && typeof order.words === "string" &&
+      (order.target_service === undefined || typeof order.target_service === "string")
+    ))) ||
     (data.body !== undefined && typeof data.body !== "string") ||
     (data.body_ko !== undefined && typeof data.body_ko !== "string") ||
     (data.body_ko_stale !== undefined && typeof data.body_ko_stale !== "boolean") ||
@@ -197,6 +201,7 @@ function validBoardTask(value: unknown): value is BoardTask {
     (!("title_ko_stale" in value) || typeof value.title_ko_stale === "boolean") &&
     "lane" in value &&
     typeof value.lane === "string" &&
+    (!("target_service" in value) || typeof value.target_service === "string") &&
     "state" in value &&
     typeof value.state === "string" &&
     "priority" in value &&
@@ -396,8 +401,8 @@ export type OrderResult = { order: { id: string; target_lane: string; channel: s
 /** The operator's "set going" for a task that has not started. words is the
  * operator's own text, recorded verbatim; the order approves nothing and
  * starts no worker (docs/task-orders.md). */
-export function orderTask(id: number, words: string, eventKey: string): Promise<OrderResult> {
-  return postTaskAction<OrderResult>(id, "order", { words }, eventKey);
+export function orderTask(id: number, words: string, eventKey: string, targetService?: string): Promise<OrderResult> {
+  return postTaskAction<OrderResult>(id, "order", { words, target_service: targetService || undefined }, eventKey);
 }
 export type RelaneOutcome = { previous: string; lane: string; changed: boolean; relay: "sent" | "duplicate" | "unconfigured" | "failed" | "none" };
 /** fromKey names the relane this write undoes; the store lets that undo

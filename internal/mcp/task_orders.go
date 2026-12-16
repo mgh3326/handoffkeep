@@ -16,6 +16,7 @@ type taskOrderInput struct {
 	TaskID         int64  `json:"task_id"`
 	Words          string `json:"words"`
 	IdempotencyKey string `json:"idempotency_key"`
+	TargetService  string `json:"target_service,omitempty"`
 }
 
 type taskOrderAckInput struct {
@@ -26,7 +27,7 @@ type taskOrderAckInput struct {
 func registerTaskOrderTools(s *gmcp.Server, o operatorTools) {
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "task_order",
-		Description: "Record the operator's order to set one hk task going. words is the operator's own words, verbatim; the order records them with the channel and the time and queues one order notice to the design lane that owns the task's project (else the task's lane). An order starts work and approves nothing: no merge, deploy, spending, secret or policy change rides on it, and hk starts no worker. Only a task in backlog, unstarted or triage can be ordered (order_task_started otherwise). idempotency_key is required: the same key with the same words returns the first order, other words are refused with order_key_conflict. Only an operator principal may order: the operator bearer, or an Access operator relaying the operator's words through dots (recorded as relayed, verified false). Any other caller receives operator_required.",
+		Description: "Record the operator's order to set one hk task going. words is the operator's own words, verbatim; the order records them with the channel and the time and queues one order notice to the design lane that owns the task's project (else the task's lane). An order starts work and approves nothing: no merge, deploy, spending, secret or policy change rides on it, and hk starts no worker. Only a task in backlog, unstarted or triage can be ordered (order_task_started otherwise). target_service optionally names the service that will receive the lane’s request. idempotency_key is required: the same key with the same words and target returns the first order, changed input is refused with order_key_conflict. Only an operator principal may order: the operator bearer, or an Access operator relaying the operator's words through dots (recorded as relayed, verified false). Any other caller receives operator_required.",
 		Annotations: writeAnnotations(),
 	}, o.taskOrder)
 	gmcp.AddTool(s, &gmcp.Tool{
@@ -58,6 +59,7 @@ func (o operatorTools) taskOrder(ctx context.Context, _ *gmcp.CallToolRequest, i
 	}
 	out, err := o.service.Store.CreateTaskOrder(ctx, store.CreateTaskOrderInput{
 		TaskID: in.TaskID, Words: in.Words, Actor: o.principal.Actor, Channel: channel, Verified: verified, Key: in.IdempotencyKey,
+		TargetService: in.TargetService,
 	})
 	if err != nil {
 		return nil, nil, err

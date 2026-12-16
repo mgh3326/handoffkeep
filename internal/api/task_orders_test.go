@@ -121,3 +121,79 @@ func TestTaskOrderStartedTaskAPI(t *testing.T) {
 		t.Fatalf("withdraw: code=%d body=%v", code, out)
 	}
 }
+
+func TestTaskOrderRequestAPI(t *testing.T) {
+	h, st := orderAPIServer(t)
+	task := relaneAPITask(t, st, relaneLane(t, "order-request"), "issue a request")
+	path := fmt.Sprintf("/v1/tasks/%d/orders", task.ID)
+	for _, target := range []string{"", "duet"} {
+		body := map[string]any{"words": "진행시켜", "idempotency_key": "issue-" + target}
+		if target != "" {
+			body["target_service"] = target
+		}
+		code, out := projectRequest(t, h.URL, http.MethodPost, path, "op-tok", body)
+		order, ok := out["order"].(map[string]any)
+		if code != http.StatusCreated || !ok || (target != "" && order["target_service"] != target) {
+			t.Fatalf("create: status=%d body=%v", code, out)
+		}
+		path := "/v1/task-orders/" + order["id"].(string) + "/request"
+		request := map[string]any{"title": "검토", "body": "계획을 검토해 주세요."}
+		if target == "" {
+			code, out := projectRequest(t, h.URL, http.MethodPost, path, "lane-tok", request)
+			if code != http.StatusConflict || out["error"] != "order_no_target" {
+				t.Fatalf("missing target: status=%d body=%v", code, out)
+			}
+			continue
+		}
+		code, out = projectRequest(t, h.URL, http.MethodPost, path, "lane-tok", map[string]any{
+			"title": request["title"], "body": request["body"], "target_service": "muse",
+		})
+		if code != http.StatusBadRequest || out["error"] != "invalid_context" {
+			t.Fatalf("unexpected field: status=%d body=%v", code, out)
+		}
+		code, out = projectRequest(t, h.URL, http.MethodPost, path, "lane-tok", request)
+		issued, ok := out["task"].(map[string]any)
+		if code != http.StatusCreated || !ok || issued["target_service"] != target || out["duplicate"] != false {
+			t.Fatalf("issue: status=%d body=%v", code, out)
+		}
+		code, out = projectRequest(t, h.URL, http.MethodPost, path, "desk-tok", request)
+		replayed, ok := out["task"].(map[string]any)
+		if code != http.StatusOK || !ok || replayed["id"] != issued["id"] || out["duplicate"] != true {
+			t.Fatalf("replay: status=%d body=%v", code, out)
+		}
+	}
+}
+
+func TestDotsRequestTargetServiceAPI(t *testing.T) {
+	h, _ := orderAPIServer(t)
+	for _, tc := range []struct {
+		name, target, lane string
+		status             int
+	}{
+		{"omitted", "", "dots", http.StatusCreated},
+		{"targeted", "duet", "service-requests", http.StatusCreated},
+		{"invalid", "unknown", "", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := map[string]any{"title": "검토", "body": "계획을 검토해 주세요."}
+			if tc.target != "" {
+				body["target_service"] = tc.target
+			}
+			code, out := projectRequest(t, h.URL, http.MethodPost, "/v1/dots/requests", "lane-tok", body)
+			if code != tc.status {
+				t.Fatalf("status=%d body=%v", code, out)
+			}
+			if code == http.StatusBadRequest {
+				if out["error"] != "invalid_context" {
+					t.Fatalf("body=%v", out)
+				}
+				return
+			}
+			task, ok := out["task"].(map[string]any)
+			target, _ := task["target_service"].(string)
+			if !ok || task["lane"] != tc.lane || target != tc.target {
+				t.Fatalf("body=%v", out)
+			}
+		})
+	}
+}

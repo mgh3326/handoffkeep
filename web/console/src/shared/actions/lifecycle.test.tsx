@@ -288,3 +288,24 @@ it("keeps the dialog and its key when an order is refused, and blocks empty word
   await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
   expect(writeBody(fetcher, 1).event_key).toBe(firstKey);
 });
+
+it.each(["", "duet"])("sends the selected execution service (%s)", async (service) => {
+  const fetcher = mockWrites(new Response(JSON.stringify({
+    order: { id: "ord-aaaaaaaaaa", target_lane: "design-lane", channel: "console", verified: true },
+    duplicate: false,
+  }), { status: 200 }));
+  render(<div data-action-task="7"><TaskActions compact target={{ ...base, state: "backlog" }} onPriority={() => {}} /></div>);
+  openMenu();
+  fireEvent.click(screen.getByRole("menuitem", { name: "진행시키기" }));
+  const select = screen.getByRole<HTMLSelectElement>("combobox", { name: "실행 서비스" });
+  expect(select.value).toBe("");
+  expect(Array.from(select.options, option => option.text)).toEqual(["없음", "dots", "duet", "muse", "pickle"]);
+  if (service) fireEvent.change(select, { target: { value: service } });
+  fireEvent.click(screen.getByRole("button", { name: "진행 지시 보내기" }));
+  await waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+  if (service) {
+    expect(writeBody(fetcher, 0)).toHaveProperty("target_service", service);
+  } else {
+    expect(writeBody(fetcher, 0)).not.toHaveProperty("target_service");
+  }
+});

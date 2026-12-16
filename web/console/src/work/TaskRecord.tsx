@@ -57,7 +57,11 @@ export function TaskRecord({ id }: { id: number }) {
   ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   return <article className="work-record">
     <header data-action-task={task.id}><TaskActions target={task} onPriority={priority => setData(old => old ? { ...old, task: { ...old.task, priority } } : old)} onApplied={() => setAttempt(n => n + 1)} /><h1>#{task.id} <TranslatedText original={task.title} korean={task.title_ko} stale={task.title_ko_stale} /></h1><p>{stateLabel(task.state)} · {task.project || "—"} · {task.lane} · P{task.priority} · {task.kind}</p></header>
+    {task.target_service && <p>수신 서비스: {task.target_service}</p>}
     {data.body && <Section title="본문"><MarkdownBody original={data.body} korean={data.body_ko} stale={data.body_ko_stale} /></Section>}
+    {!!data.orders?.length && <Section title="진행 지시"><ul>{data.orders.map(order =>
+      <li key={order.id}>{order.words}{order.target_service && <span> · 실행 서비스: {order.target_service}</span>}</li>
+    )}</ul></Section>}
     <Section title="종료 근거">{task.refs.closure ? <p>{task.refs.closure.type} · {task.refs.closure.evidence}</p> : ["merged", "deployed", "completed", "dropped", "duplicate", "canceled"].includes(task.state) ? <p>종결 증거 없음</p> : <p>기록 없음</p>}</Section>
     <Section title="출처" truncated={data.origins_truncated}>{origins.length ? origins.map((o, i) => <p key={i}>{o.provider} · {o.namespace} · {o.url ? <a href={o.url}>{o.display_ref || o.url}</a> : o.display_ref || "—"}</p>) : <p>기록 없음</p>}</Section>
     <Section title="문서" truncated={data.documents_truncated || data.doc_refs_truncated}>{documents.length || docRefs.length ? <>{documents.map(d => <p key={d.key}><a href={`/ui/doc/${d.key.split("/").map(encodeURIComponent).join("/")}`}>{d.key}</a> · {d.kind} · {d.origin_class || "미분류"}</p>)}{docRefs.map(d => <p key={`ref:${d.key}`}><a href={`/ui/doc/${d.key.split("/").map(encodeURIComponent).join("/")}`}>{d.key}</a> · {d.kind} · 참조</p>)}</> : <p>기록 없음</p>}</Section>
