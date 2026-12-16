@@ -555,6 +555,7 @@ func TestServiceCommentAndIntakeNotes(t *testing.T) {
 
 			intake := callTool[clientIntakeOut](t, session, "task_intake", map[string]any{
 				"title": "service intake " + tc.channel + " " + tc.author, "project": *task.Project,
+				"body":            "filed through MCP",
 				"idempotency_key": "intake-" + tc.channel + "-" + tc.author,
 			})
 			if !intake.Created || intake.Author != tc.author || intake.Channel != tc.channel {
