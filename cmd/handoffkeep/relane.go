@@ -2,15 +2,18 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/api"
+	"github.com/mgh3326/handoffkeep/internal/remote"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
@@ -110,6 +113,17 @@ func taskRelaneCmd(args []string, in io.Reader, out io.Writer) error {
 	defer cancel()
 	batch, err := c.RelaneTasks(ctx, ids, *to, *note, *allowNewLane)
 	if err != nil {
+		var httpErr *remote.HTTPError
+		if remote.ErrorCode(err) == "service_request_conflict" && errors.As(err, &httpErr) && httpErr.Status == http.StatusConflict {
+			var body map[string]json.RawMessage
+			if json.Unmarshal(httpErr.Body, &body) == nil {
+				if _, hasResults := body["results"]; hasResults {
+					if printErr := printJSON(out, json.RawMessage(httpErr.Body)); printErr != nil {
+						return printErr
+					}
+				}
+			}
+		}
 		return err
 	}
 	// Results print before the summary error so a partial batch still leaves

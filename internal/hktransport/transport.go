@@ -539,6 +539,7 @@ func (c Client) Call(ctx context.Context, method, path string, input, output any
 		return c.RedirectError(resp)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(resp.Body)
 		var x struct {
 			Error, Pattern, Reason, Field, Param string
 			Allowed                              any
@@ -547,8 +548,8 @@ func (c Client) Call(ctx context.Context, method, path string, input, output any
 			MinSyncID                            int64  `json:"min_sync_id"`
 			RequestID                            string `json:"request_id"`
 		}
-		_ = json.NewDecoder(resp.Body).Decode(&x)
-		return &HTTPError{Status: resp.StatusCode, Code: x.Error, Pattern: x.Pattern, Reason: x.Reason, Field: x.Field, Param: x.Param, Allowed: x.Allowed, SimilarTasks: x.SimilarTasks, Reset: x.Reset, MinSyncID: x.MinSyncID, RequestID: x.RequestID}
+		_ = json.Unmarshal(body, &x)
+		return &HTTPError{Status: resp.StatusCode, Code: x.Error, Pattern: x.Pattern, Reason: x.Reason, Field: x.Field, Param: x.Param, Allowed: x.Allowed, SimilarTasks: x.SimilarTasks, Reset: x.Reset, MinSyncID: x.MinSyncID, RequestID: x.RequestID, Body: body}
 	}
 	if e := HTMLBodyError(resp); e != nil {
 		return e
@@ -566,8 +567,11 @@ func (c Client) Call(ctx context.Context, method, path string, input, output any
 // transport failure, timeout, an undecodable 2xx body — means the outcome of
 // a write is unknown: the server may have committed it.
 type HTTPError struct {
-	Status  int
-	Code    string
+	Status int
+	Code   string
+	// Body retains the response bytes for callers that need structured details
+	// alongside the standard error code, without issuing another request.
+	Body    []byte
 	Pattern string
 	Reason  string
 	Field   string

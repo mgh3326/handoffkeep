@@ -41,8 +41,8 @@ const relaneAllRefusedBody = `{"results":[{"id":33,"ok":false,"error":"service_r
 
 func TestTasksRelaneCLIAllRefused409PrintsResultForArgsAndStdin(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		args []string
+		name  string
+		args  []string
 		stdin string
 	}{
 		{name: "args", args: []string{"tasks", "relane", "--ids", "33,37", "--to", "director-1", "--note", "n"}},
@@ -55,6 +55,11 @@ func TestTasksRelaneCLIAllRefused409PrintsResultForArgsAndStdin(t *testing.T) {
 			err := taskRelaneCmd(args[1:], strings.NewReader(tc.stdin), &out)
 			if err == nil || err.Error() != "service_request_conflict" {
 				t.Fatalf("err=%v, want service_request_conflict", err)
+			}
+			var stderr bytes.Buffer
+			reportError(&stderr, err)
+			if got, want := stderr.String(), "handoffkeep: service_request_conflict\n"; got != want {
+				t.Fatalf("stderr=%q, want %q", got, want)
 			}
 			if got, want := strings.TrimSpace(out.String()), relaneAllRefusedBody; got != want {
 				t.Fatalf("stdout=%s, want %s", got, want)
