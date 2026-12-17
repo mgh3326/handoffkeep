@@ -299,7 +299,7 @@ it.each(["", "duet"])("sends the selected execution service (%s)", async (servic
   fireEvent.click(screen.getByRole("menuitem", { name: "진행시키기" }));
   const select = screen.getByRole<HTMLSelectElement>("combobox", { name: "실행 서비스" });
   expect(select.value).toBe("");
-  expect(Array.from(select.options, option => option.text)).toEqual(["없음", "dots", "duet", "muse", "pickle"]);
+  expect(Array.from(select.options, option => option.text)).toEqual(["없음", "dots", "duet", "muse", "pickle", "gemini"]);
   if (service) fireEvent.change(select, { target: { value: service } });
   fireEvent.click(screen.getByRole("button", { name: "진행 지시 보내기" }));
   await waitFor(() => expect(fetcher).toHaveBeenCalledOnce());

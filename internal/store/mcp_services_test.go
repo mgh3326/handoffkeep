@@ -8,8 +8,8 @@ import (
 
 func TestMCPServices(t *testing.T) {
 	got := MCPServices()
-	if !slices.Equal(got, []string{"dots", "duet", "muse", "pickle"}) {
-		t.Fatalf("MCPServices() = %v, want [dots duet muse pickle]", got)
+	if !slices.Equal(got, []string{"dots", "duet", "muse", "pickle", "gemini"}) {
+		t.Fatalf("MCPServices() = %v, want [dots duet muse pickle gemini]", got)
 	}
 	got[0] = "changed"
 	if again := MCPServices(); again[0] != "dots" {
@@ -18,12 +18,12 @@ func TestMCPServices(t *testing.T) {
 }
 
 func TestValidMCPService(t *testing.T) {
-	for _, service := range []string{"dots", "duet", "muse", "pickle"} {
+	for _, service := range []string{"dots", "duet", "muse", "pickle", "gemini"} {
 		if !ValidMCPService(service) {
 			t.Fatalf("ValidMCPService(%q) = false, want true", service)
 		}
 	}
-	for _, service := range []string{"", "Dots", "claude", "operator:x"} {
+	for _, service := range []string{"", "Dots", "Gemini", "claude", "operator:x"} {
 		if ValidMCPService(service) {
 			t.Fatalf("ValidMCPService(%q) = true, want false", service)
 		}

@@ -68,6 +68,7 @@ func TestMySQLStepGuardRoundTrip(t *testing.T) {
 		{mysqlIfNoIndex("tasks", "tasks_parent", "CREATE INDEX tasks_parent ON tasks(parent_id)"), "index", "tasks", "tasks_parent", "CREATE INDEX tasks_parent ON tasks(parent_id)"},
 		{mysqlIfNoConstraint("tasks", "tasks_state_check", "ALTER TABLE tasks ADD CONSTRAINT tasks_state_check CHECK(state<>'')"), "constraint", "tasks", "tasks_state_check", "ALTER TABLE tasks ADD CONSTRAINT tasks_state_check CHECK(state<>'')"},
 		{mysqlIfConstraint("tasks", "old_check", "ALTER TABLE tasks DROP CHECK old_check"), "has_constraint", "tasks", "old_check", "ALTER TABLE tasks DROP CHECK old_check"},
+		{mysqlUnlessCheckLists("tasks_state_check", "done", "ALTER TABLE tasks DROP CHECK tasks_state_check"), "check_lists", "tasks_state_check", "done", "ALTER TABLE tasks DROP CHECK tasks_state_check"},
 	} {
 		kind, table, object, stmt, guarded := parseMySQLGuard(tc.step)
 		if !guarded || kind != tc.kind || table != tc.table || object != tc.object || stmt != tc.stmt {

@@ -35,18 +35,18 @@ func TestMCPAccessFromEnv(t *testing.T) {
 }
 
 func TestMCPAccessServicesFromEnv(t *testing.T) {
-	const primary, duet, muse, pickle = "fixture-primary", "fixture-duet", "fixture-muse", "fixture-pickle"
+	const primary, duet, muse, pickle, gemini = "fixture-primary", "fixture-duet", "fixture-muse", "fixture-pickle", "fixture-gemini"
 	for _, tc := range []struct {
-		name               string
-		duet, muse, pickle string
-		want               map[string]string
-		names              string
-		duplicate          bool
+		name                       string
+		duet, muse, pickle, gemini string
+		want                       map[string]string
+		names                      string
+		duplicate                  bool
 	}{
-		{"primary only", "", "", "", map[string]string{primary: "dots"}, "dots", false},
-		{"four services", duet, muse, pickle, map[string]string{primary: "dots", duet: "duet", muse: "muse", pickle: "pickle"}, "dots,duet,muse,pickle", false},
-		{"extra matches primary", " " + primary + " ", muse, pickle, map[string]string{primary: "dots"}, "dots", true},
-		{"two extras match", duet, muse, duet, map[string]string{primary: "dots"}, "dots", true},
+		{"primary only", "", "", "", "", map[string]string{primary: "dots"}, "dots", false},
+		{"five services", duet, muse, pickle, gemini, map[string]string{primary: "dots", duet: "duet", muse: "muse", pickle: "pickle", gemini: "gemini"}, "dots,duet,muse,pickle,gemini", false},
+		{"extra matches primary", " " + primary + " ", muse, pickle, "", map[string]string{primary: "dots"}, "dots", true},
+		{"two extras match", duet, muse, duet, "", map[string]string{primary: "dots"}, "dots", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HANDOFFKEEP_MCP_CF_TEAM_DOMAIN", "team")
@@ -55,6 +55,7 @@ func TestMCPAccessServicesFromEnv(t *testing.T) {
 			t.Setenv("HANDOFFKEEP_MCP_CF_AUD_DUET", tc.duet)
 			t.Setenv("HANDOFFKEEP_MCP_CF_AUD_MUSE", tc.muse)
 			t.Setenv("HANDOFFKEEP_MCP_CF_AUD_PICKLE", tc.pickle)
+			t.Setenv("HANDOFFKEEP_MCP_CF_AUD_GEMINI", tc.gemini)
 
 			var logs bytes.Buffer
 			previous := log.Writer()
@@ -71,7 +72,7 @@ func TestMCPAccessServicesFromEnv(t *testing.T) {
 			if strings.Contains(output, "mcp.access_services disabled reason=duplicate_aud") != tc.duplicate {
 				t.Fatalf("unexpected duplicate log %q", output)
 			}
-			for _, aud := range []string{primary, duet, muse, pickle} {
+			for _, aud := range []string{primary, duet, muse, pickle, gemini} {
 				if strings.Contains(output, aud) {
 					t.Fatalf("log exposes a configured audience: %q", output)
 				}

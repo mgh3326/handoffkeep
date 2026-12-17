@@ -204,6 +204,13 @@ func mysqlIfConstraint(table, name, stmt string) string {
 	return strings.Join([]string{"", "has_constraint", table, name, stmt}, mysqlGuardSep)
 }
 
+// mysqlUnlessCheckLists skips the step once the named CHECK's definition
+// mentions value, so a step that widens a CHECK's list is restartable. A CHECK
+// name is unique in a MySQL schema, so the guard needs no table.
+func mysqlUnlessCheckLists(name, value, stmt string) string {
+	return strings.Join([]string{"", "check_lists", name, value, stmt}, mysqlGuardSep)
+}
+
 // mysqlRequireEmpty is a refusal, not a conditional: the step fails with the
 // table's name and row count while the table holds any row, and passes when it
 // is empty or absent (requireMySQLEmpty). It has no statement of its own.
@@ -241,6 +248,9 @@ func execMySQLStep(ctx context.Context, conn *sql.Conn, step string) error {
 		query = `SELECT EXISTS(SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=? AND index_name=?)`
 	case "constraint", "has_constraint":
 		query = `SELECT EXISTS(SELECT 1 FROM information_schema.table_constraints WHERE table_schema=DATABASE() AND table_name=? AND constraint_name=?)`
+	case "check_lists":
+		// The guard's two fields are the CHECK's name and the listed value.
+		query = `SELECT EXISTS(SELECT 1 FROM information_schema.check_constraints WHERE constraint_schema=DATABASE() AND constraint_name=? AND LOCATE(?, check_clause)>0)`
 	default:
 		return fmt.Errorf("unknown mysql step guard %q", kind)
 	}

@@ -283,10 +283,14 @@ that carries the operator's words and the exact request id.
 | `duet` | Claude app connector |
 | `muse` | Chat-client connector |
 | `pickle` | Chat-client connector |
+| `gemini` | Gemini connector |
 
 The server identifies the service from the assertion's verified audience.
 An assertion must carry exactly one configured audience.
 `HANDOFFKEEP_MCP_CF_AUD` configures the audience for `dots`.
+`HANDOFFKEEP_MCP_CF_AUD_DUET`, `HANDOFFKEEP_MCP_CF_AUD_MUSE`,
+`HANDOFFKEEP_MCP_CF_AUD_PICKLE` and `HANDOFFKEEP_MCP_CF_AUD_GEMINI` configure
+the other services; an unset variable leaves that service off.
 If two services are configured with the same audience, the server enables
 only the primary audience for `dots`.
 

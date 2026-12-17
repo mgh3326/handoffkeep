@@ -9,10 +9,12 @@ import (
 	"time"
 )
 
+// TestTargetServiceCheckLabels reads the CHECKs of the latest migration that
+// sets them: a migration that replaces them moves this test to its constants.
 func TestTargetServiceCheckLabels(t *testing.T) {
 	for name, check := range map[string]string{
-		"tasks":       tasksTargetServiceCheck,
-		"task_orders": taskOrdersTargetServiceCheck,
+		"tasks":       tasksTargetServiceGeminiCheck,
+		"task_orders": taskOrdersTargetServiceGeminiCheck,
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, rest, found := strings.Cut(check, "target_service IN (")
@@ -25,7 +27,9 @@ func TestTargetServiceCheckLabels(t *testing.T) {
 				labels[i] = strings.Trim(strings.TrimSpace(label), "'")
 			}
 			slices.Sort(labels)
-			if want := MCPServices(); !slices.Equal(labels, want) {
+			want := MCPServices()
+			slices.Sort(want)
+			if !slices.Equal(labels, want) {
 				t.Fatalf("CHECK labels = %q, MCPServices() = %q", labels, want)
 			}
 		})
@@ -42,7 +46,7 @@ func targetServiceCase(t *testing.T, s *Store) {
 	request := DotsRequestInput{Title: "Research", Body: "Investigate", IdempotencyKey: "request"}
 	order := ordersInput(parent, "order")
 
-	for _, invalid := range []string{"Dots", "claude"} {
+	for _, invalid := range []string{"Dots", "Gemini", "claude"} {
 		request.TargetService, order.TargetService = invalid, invalid
 		if _, err := s.CreateDotsRequest(ctx, "caller", request); !errors.Is(err, ErrDotsRequestInvalid) {
 			t.Fatalf("request with %q: %v", invalid, err)
@@ -63,6 +67,7 @@ func targetServiceCase(t *testing.T, s *Store) {
 		{"", "dots", "dots"},
 		{"dots", "dots", ""},
 		{"duet", "service-requests", "muse"},
+		{"gemini", "service-requests", "duet"},
 	} {
 		t.Run(tc.lane+"/"+tc.target, func(t *testing.T) {
 			request.IdempotencyKey, request.TargetService = "request-"+tc.target, tc.target
@@ -108,11 +113,22 @@ func targetServiceCase(t *testing.T, s *Store) {
 		})
 	}
 
+	issued, err := s.CreateDotsRequest(ctx, "duet", DotsRequestInput{Title: "Ask gemini", Body: "Investigate", IdempotencyKey: "duet-gemini", TargetService: "gemini"})
+	if err != nil || issued.Lane != "service-requests" || issued.CreatedBy != "duet" {
+		t.Fatalf("duet request to gemini: task = %+v, err = %v", issued, err)
+	}
+	checkTargetServiceJSON(t, issued, issued.TargetService, "gemini")
+
+	rerunTargetServiceGemini(t, s)
+
 	insertTask := s.q(
 		`INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at,source,source_ref,target_service) VALUES($1,'Research','verify','backlog','caller',$2,$2,$2,'dots','hk-constraint',$3)`,
 		`INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at,source,source_ref,target_service) VALUES(?,'Research','verify','backlog','caller',?,?,?,'dots','hk-constraint',?)`)
 	now := time.Now().UTC()
-	for _, tc := range []struct{ lane, target string }{{"dots", "duet"}, {"dots", "Dots"}, {"service-requests", "duet "}} {
+	for _, tc := range []struct{ lane, target string }{
+		{"dots", "duet"}, {"dots", "Dots"}, {"service-requests", "duet "},
+		{"dots", "gemini"}, {"service-requests", "Gemini"}, {"service-requests", "claude"},
+	} {
 		args := []any{tc.lane, now, tc.target}
 		if s.dialect == mysqlDialect {
 			args = []any{tc.lane, now, now, now, tc.target}
@@ -123,10 +139,51 @@ func targetServiceCase(t *testing.T, s *Store) {
 		}
 	}
 
-	_, err := s.db().Exec(ctx, s.orderSQL(`INSERT INTO task_orders(id,task_id,words,channel,actor,verified,idempotency_key,created_at,target_lane,target_service)
-		VALUES('ord-abcdefghij',$1,'Investigate','cli','operator',true,'constraint',$2,'test','Dots')`), parent.task.ID, now)
-	if !errors.Is(err, errCheckViolation) || !strings.Contains(err.Error(), "task_orders_target_service_check") {
-		t.Errorf("insert order with target Dots: %v", err)
+	for _, target := range []string{"Dots", "Gemini", "claude"} {
+		_, err := s.db().Exec(ctx, s.orderSQL(`INSERT INTO task_orders(id,task_id,words,channel,actor,verified,idempotency_key,created_at,target_lane,target_service)
+			VALUES('ord-abcdefghij',$1,'Investigate','cli','operator',true,'constraint',$2,'test','`+target+`')`), parent.task.ID, now)
+		if !errors.Is(err, errCheckViolation) || !strings.Contains(err.Error(), "task_orders_target_service_check") {
+			t.Errorf("insert order with target %q: %v", target, err)
+		}
+	}
+}
+
+// rerunTargetServiceGemini runs the latest target_service migration again:
+// PostgreSQL skips it by its recorded ID. MySQL can lose that record to an
+// interrupted run, so there each step's guard must skip its ALTER by itself.
+func rerunTargetServiceGemini(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := t.Context()
+	if s.dialect != mysqlDialect {
+		if err := s.migrate(ctx); err != nil {
+			t.Fatalf("re-run: %v", err)
+		}
+		return
+	}
+	conn, err := s.mysqlPool.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	guarded := 0
+	for _, m := range mysqlMigrations {
+		if m.id != targetServiceGeminiMigrationID {
+			continue
+		}
+		for _, step := range m.steps {
+			_, name, value, _, _ := parseMySQLGuard(step)
+			// The statement is invalid, so it fails if the guard lets it run.
+			if err := execMySQLStep(ctx, conn, mysqlUnlessCheckLists(name, value, "INVALID SQL")); err != nil {
+				t.Fatalf("re-run of %s is not skipped: %v", name, err)
+			}
+			if err := execMySQLStep(ctx, conn, mysqlUnlessCheckLists(name, "unlisted", "INVALID SQL")); err == nil {
+				t.Fatalf("guard of %s skips a value its CHECK does not list", name)
+			}
+			guarded++
+		}
+	}
+	if guarded != 2 {
+		t.Fatalf("guarded steps = %d, want 2", guarded)
 	}
 }
 

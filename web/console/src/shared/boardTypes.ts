@@ -113,7 +113,7 @@ export type TaskRelation = {
 export type ActiveJob = { role: string; model: string; profile: string; host: string; harness: string | null; effort: string | null };
 
 // Keep these labels in sync with store.MCPServices().
-export const MCP_SERVICES = ["dots", "duet", "muse", "pickle"] as const;
+export const MCP_SERVICES = ["dots", "duet", "muse", "pickle", "gemini"] as const;
 
 export type BoardTask = {
   target_service?: string;
