@@ -11,19 +11,20 @@ const (
 	MCPServiceMuse = "muse"
 	// MCPServicePickle is the Pickle connector service label.
 	MCPServicePickle = "pickle"
+	// MCPServiceGemini is the Gemini connector service label.
+	MCPServiceGemini = "gemini"
 )
 
 // mcpServices is the closed list of MCP service labels. Registration:
 // 1. Add the constant and the list entry here.
 // 2. Add its identity rule (hk 9218).
 // 3. Add a row to docs/mcp.md.
-var mcpServices = []string{MCPServiceDots, MCPServiceDuet, MCPServiceMuse, MCPServicePickle}
+var mcpServices = []string{MCPServiceDots, MCPServiceDuet, MCPServiceMuse, MCPServicePickle, MCPServiceGemini}
 
-// MCPServices returns the closed list of MCP service labels, sorted.
+// MCPServices returns the closed list of MCP service labels, in registration
+// order.
 func MCPServices() []string {
-	out := slices.Clone(mcpServices)
-	slices.Sort(out)
-	return out
+	return slices.Clone(mcpServices)
 }
 
 // ValidMCPService reports whether s is one registered MCP service label.

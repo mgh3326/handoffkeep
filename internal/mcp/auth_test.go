@@ -22,6 +22,7 @@ const (
 	testAccessKid = "mcp-test-key"
 	testAccessAUD = "mcp-audience"
 	testDuetAUD   = "duet-fixture"
+	testGeminiAUD = "gemini-fixture"
 )
 
 type accessFixture struct {

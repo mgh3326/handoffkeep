@@ -508,7 +508,7 @@ func TestServiceCommentAndIntakeNotes(t *testing.T) {
 	bearer := t.Name()
 	st, pool := operatorStoreAndPool(t)
 	task := newOperatorTask(t, st, "service note fixture")
-	fixture := newAccessFixtureForServices(t, "operator", map[string]string{testDuetAUD: store.MCPServiceDuet})
+	fixture := newAccessFixtureForServices(t, "operator", map[string]string{testDuetAUD: store.MCPServiceDuet, testGeminiAUD: store.MCPServiceGemini})
 	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{store.MCPServiceDots: bearer}, fixture.verifier, fixture.services))
 	t.Cleanup(srv.Close)
 
@@ -517,6 +517,7 @@ func TestServiceCommentAndIntakeNotes(t *testing.T) {
 	}{
 		{store.MCPServiceDots, testAccessAUD, ChannelChatGPT},
 		{store.MCPServiceDuet, testDuetAUD, ChannelChatGPT},
+		{store.MCPServiceGemini, testGeminiAUD, ChannelChatGPT},
 		{store.MCPServiceDots, "", ChannelBearer},
 	} {
 		t.Run(tc.channel+"/"+tc.author, func(t *testing.T) {
