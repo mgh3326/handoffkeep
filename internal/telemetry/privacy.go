@@ -25,7 +25,7 @@ func scrubEvent(event *sentry.Event, _ *sentry.EventHint) *sentry.Event {
 	event.Message = ""
 	event.Fingerprint, event.Threads, event.Attachments = nil, nil, nil
 	event.Logger, event.DebugMeta = "", nil
-	event.Extra = onlyKeys(event.Extra, "http.request.method", "http.response.status_code")
+	event.Extra = onlyKeys(event.Extra, "http.request.method", "http.response.status_code", "sentry.held_back")
 	tags := map[string]string{"request_id": event.Tags["request_id"]}
 	if code := event.Tags["error_code"]; validErrorCode(code) {
 		tags["error_code"] = code

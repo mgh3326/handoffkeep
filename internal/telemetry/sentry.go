@@ -75,6 +75,7 @@ var sampleObserver func(name string, rate float64)
 type Monitor struct {
 	client    *sentry.Client
 	otlp      *otlpExporter
+	bound     errorLimiter
 	closeOnce sync.Once
 }
 
@@ -125,6 +126,7 @@ func monitorFromEnv(release string, transport sentry.Transport, spans sdktrace.S
 		return nil, errors.New("invalid HANDOFFKEEP_SENTRY_DSN")
 	}
 	m.client = client
+	log.Print("telemetry.sentry_error_bound per_issue_per_hour=4")
 	return m, nil
 }
 
@@ -278,7 +280,19 @@ func (m *Monitor) trace(next http.Handler) http.Handler {
 					exception.Stacktrace = sentry.NewStacktrace()
 				}
 				event.Exception = []sentry.Exception{exception}
-				hub.CaptureEvent(event)
+				// One Sentry issue per key (scrubEvent groups by the same
+				// route and status). A held-back event is not sent; its
+				// transaction is still finished below.
+				key := "panic|" + name
+				if panicked == nil {
+					key = "http-5xx|" + name + "|" + strconv.Itoa(status)
+				}
+				if send, heldBack := m.bound.admit(key); send {
+					if heldBack > 0 {
+						event.Extra["sentry.held_back"] = heldBack
+					}
+					hub.CaptureEvent(event)
+				}
 			}
 			tx.Finish()
 			if panicked != nil {
