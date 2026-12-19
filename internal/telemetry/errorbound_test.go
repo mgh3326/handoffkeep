@@ -166,6 +166,159 @@ func TestErrorBoundPanicKeyAndReraise(t *testing.T) {
 	}
 }
 
+func panicAtASite() { panic("site A") }
+func panicAtBSite() { panic("site B") }
+
+func twoSitePanicMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/panics/{id}", func(_ http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("site") == "b" {
+			panicAtBSite()
+		}
+		panicAtASite()
+	})
+	return mux
+}
+
+// panicPattern reports a fixed, slash-free route pattern so a panic key can be
+// checked for paths without the route's own slashes.
+type panicPattern struct{ pattern string }
+
+func (p panicPattern) Handler(*http.Request) (http.Handler, string) {
+	return http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panicAtASite() }), p.pattern
+}
+
+func (p panicPattern) ServeHTTP(_ http.ResponseWriter, r *http.Request) {
+	r.Pattern = p.pattern
+	panicAtASite()
+}
+
+func TestErrorBoundPanicSitesAreIndependent(t *testing.T) {
+	monitor, transport := testMonitor(t)
+	clock := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	monitor.bound.now = func() time.Time { return clock }
+	handler := monitor.Handler(twoSitePanicMux())
+
+	serve := func(request *http.Request, wantPanic string) string {
+		response := httptest.NewRecorder()
+		func() {
+			defer func() {
+				if got := recover(); got != wantPanic {
+					t.Fatalf("panic not re-raised: got %v, want %q", got, wantPanic)
+				}
+			}()
+			handler.ServeHTTP(response, request)
+		}()
+		return response.Header().Get("X-Request-ID")
+	}
+	var aIDs []string
+	for range 10 {
+		aIDs = append(aIDs, serve(httptest.NewRequest(http.MethodGet, "/v1/panics/1", nil), "site A"))
+	}
+	bID := serve(httptest.NewRequest(http.MethodGet, "/v1/panics/1?site=b", nil), "site B")
+
+	errs := errorEvents(transport.events)
+	if len(errs) != 5 {
+		t.Fatalf("panic error events=%d, want 5 (4 at site A and the first at site B)", len(errs))
+	}
+	for i := range 4 {
+		if errs[i].Tags["request_id"] != aIDs[i] {
+			t.Fatalf("site A event %d request_id=%q, want %q", i, errs[i].Tags["request_id"], aIDs[i])
+		}
+	}
+	if errs[4].Tags["request_id"] != bID {
+		t.Fatalf("site B first panic request_id=%q, want %q", errs[4].Tags["request_id"], bID)
+	}
+}
+
+func TestErrorBoundPanicKeyOmitsFilePaths(t *testing.T) {
+	logs := captureLog(t)
+	monitor, transport := testMonitor(t)
+	clock := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	monitor.bound.now = func() time.Time { return clock }
+	handler := monitor.Handler(panicPattern{pattern: "tasks"})
+	for range 5 {
+		func() {
+			defer func() {
+				if got := recover(); got != "site A" {
+					t.Fatalf("panic not re-raised: %v", got)
+				}
+			}()
+			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/tasks", nil))
+		}()
+	}
+	if errs := errorEvents(transport.events); len(errs) != 4 {
+		t.Fatalf("panic error events=%d, want 4", len(errs))
+	}
+	text := logs.String()
+	if got := countLines(text, "telemetry.sentry_events_bounded"); got != 1 {
+		t.Fatalf("bounded lines=%d, want 1; log=%q", got, text)
+	}
+	var key string
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.Contains(line, "telemetry.sentry_events_bounded") {
+			continue
+		}
+		const prefix = `key="`
+		start := strings.Index(line, prefix)
+		if start < 0 {
+			t.Fatalf("bounded line has no key: %q", line)
+		}
+		rest := line[start+len(prefix):]
+		end := strings.IndexByte(rest, '"')
+		if end < 0 {
+			t.Fatalf("bounded line has an unterminated key: %q", line)
+		}
+		key = rest[:end]
+	}
+	if key == "" {
+		t.Fatalf("no panic key was logged: %q", text)
+	}
+	if strings.Contains(key, "/") {
+		t.Fatalf("panic key carries a path: %q", key)
+	}
+	parts := strings.Split(key, "|")
+	if len(parts) != 3 || parts[0] != "panic" || parts[1] != "GET tasks" {
+		t.Fatalf("panic key=%q, want panic|GET tasks|<function>:<line>", key)
+	}
+	function, lineNo, ok := strings.Cut(parts[2], ":")
+	if !ok || function == "" {
+		t.Fatalf("panic key=%q does not carry <function>:<line>", key)
+	}
+	if n, err := strconv.Atoi(lineNo); err != nil || n <= 0 {
+		t.Fatalf("panic key=%q does not carry a line number", key)
+	}
+}
+
+func TestPanicSiteSkipsRuntimeAndRecoverFrames(t *testing.T) {
+	runtimeOnly := &sentry.Stacktrace{Frames: []sentry.Frame{
+		{Module: "runtime", Function: "gopanic", Lineno: 1},
+		{Module: "example/app", Function: "runtime.gopanic", Lineno: 2},
+	}}
+	if got := panicSite(runtimeOnly); got != "" {
+		t.Fatalf("runtime-only panicSite=%q, want empty", got)
+	}
+	if got := panicKey("GET tasks", runtimeOnly); got != "panic|GET tasks|" {
+		t.Fatalf("runtime-only panicKey=%q, want panic|GET tasks|", got)
+	}
+
+	withSite := &sentry.Stacktrace{Frames: []sentry.Frame{
+		{Module: "example/app", Function: "old", Lineno: 1},
+		{Module: "example/app", Function: "handler", Lineno: 42},
+		{Module: telemetryPackagePath, Function: "(*Monitor).trace.func1.5", Lineno: 280},
+		{Module: "runtime", Function: "gopanic", Lineno: 9},
+	}}
+	if got := panicSite(withSite); got != "handler:42" {
+		t.Fatalf("panicSite=%q, want handler:42", got)
+	}
+	if got := panicKey("GET /v1/panics/{id}", withSite); got != "panic|GET /v1/panics/{id}|handler:42" {
+		t.Fatalf("panicKey=%q", got)
+	}
+	if got := panicSite(nil); got != "" {
+		t.Fatalf("nil panicSite=%q, want empty", got)
+	}
+}
+
 func TestErrorBoundLeavesTransactionsUnchanged(t *testing.T) {
 	monitor, transport := testMonitor(t)
 	clock := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)

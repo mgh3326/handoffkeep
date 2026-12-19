@@ -281,9 +281,9 @@ func (m *Monitor) trace(next http.Handler) http.Handler {
 				}
 				event.Exception = []sentry.Exception{exception}
 				// One Sentry issue per key (scrubEvent groups by the same
-				// route and status). A held-back event is not sent; its
-				// transaction is still finished below.
-				key := "panic|" + name
+				// route and status; panic issues group by stack). A held-back
+				// event is not sent; its transaction is still finished below.
+				key := panicKey(name, exception.Stacktrace)
 				if panicked == nil {
 					key = "http-5xx|" + name + "|" + strconv.Itoa(status)
 				}
@@ -301,6 +301,36 @@ func (m *Monitor) trace(next http.Handler) http.Handler {
 		}()
 		next.ServeHTTP(writer, r)
 	})
+}
+
+// telemetryPackagePath is this package's Sentry frame module.
+const telemetryPackagePath = "github.com/mgh3326/handoffkeep/internal/telemetry"
+
+// panicSite is the panicking code location of a panic event: the newest frame
+// outside the Go runtime and this package's own deferred recover, as
+// function:line. Sentry frames are oldest-first, so search from the end. It
+// carries no file path or runtime values: the key appears in logs.
+func panicSite(stack *sentry.Stacktrace) string {
+	if stack == nil {
+		return ""
+	}
+	for i := len(stack.Frames) - 1; i >= 0; i-- {
+		frame := stack.Frames[i]
+		if frame.Module == "runtime" || strings.HasPrefix(frame.Function, "runtime.") {
+			continue
+		}
+		if frame.Module == telemetryPackagePath && strings.HasPrefix(frame.Function, "(*Monitor).trace.func") {
+			continue
+		}
+		return frame.Function + ":" + strconv.Itoa(frame.Lineno)
+	}
+	return ""
+}
+
+// panicKey is the error-bound key for a panic event. Each panic site of a
+// route gets its own bound, matching Sentry's stack-based issue grouping.
+func panicKey(name string, stack *sentry.Stacktrace) string {
+	return "panic|" + name + "|" + panicSite(stack)
 }
 
 // patternResolver is implemented by *http.ServeMux. Its Handler method reports
