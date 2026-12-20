@@ -238,7 +238,8 @@ func (s *Store) LaneChecks(ctx context.Context, now time.Time) ([]LaneCheck, err
 // operator-desk, then adds operator-desk: it owns the triage_stale intakes of
 // projects with no design session (hk 8691). Lanes come back in name order.
 func (s *Store) laneCheckLanes(ctx context.Context) ([]string, error) {
-	rows, err := s.db().Query(ctx, `SELECT DISTINCT design_lane FROM task_projects WHERE design_lane <> '' AND design_lane <> 'operator-desk' ORDER BY design_lane`)
+	query := `SELECT DISTINCT design_lane FROM task_projects WHERE design_lane <> '' AND design_lane <> 'operator-desk' AND design_lane <> $1 ORDER BY design_lane`
+	rows, err := s.db().Query(ctx, s.q(query, mysqlPlaceholders(query)), LaneDiscussion)
 	if err != nil {
 		return nil, err
 	}
@@ -429,7 +430,7 @@ ORDER BY t.priority, t.created_at, t.id`
 // owner from it with effectiveProjectOwner, so the owner rule is written once.
 const laneCheckTriageStaleSQL = `SELECT t.id, COALESCE(p.design_lane,'') FROM tasks t
 LEFT JOIN task_projects p ON p.name=t.project
-WHERE t.state='triage' AND t.created_at < $1
+WHERE t.state='triage' AND t.created_at < $1 AND t.lane <> $2
   AND ` + laneCheckNoOpenWaitSQL + `
   AND NOT EXISTS (SELECT 1 FROM ticket_sets ps JOIN tasks pt ON pt.id=ps.parent_task_id
                   WHERE ps.parent_task_id=t.parent_id AND pt.state='triage')
@@ -438,7 +439,7 @@ ORDER BY t.id`
 // laneCheckTriageStale returns the ids of the stale intakes whose owner is lane.
 // The task's own lane plays no part: the project decides who looks at it.
 func (s *Store) laneCheckTriageStale(ctx context.Context, lane string, now time.Time) ([]int64, error) {
-	rows, err := s.db().Query(ctx, s.q(laneCheckTriageStaleSQL, mysqlPlaceholders(laneCheckTriageStaleSQL)), now.Add(-laneCheckTriageStaleAge))
+	rows, err := s.db().Query(ctx, s.q(laneCheckTriageStaleSQL, mysqlPlaceholders(laneCheckTriageStaleSQL)), now.Add(-laneCheckTriageStaleAge), LaneDiscussion)
 	if err != nil {
 		return nil, err
 	}
