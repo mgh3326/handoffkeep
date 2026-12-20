@@ -98,8 +98,41 @@ describe("Work", () => {
     }));
     render(<TaskRecord id={101} />);
     expect(await screen.findByText("첨부 불러오는 중…")).toBeTruthy();
+    expect(detailsFor("첨부").querySelector(".work-section-count")).toBeNull();
+    expect(within(screen.getByRole("navigation", { name: "구획별 건수" })).getByRole("link", { name: "첨부" })).toBeTruthy();
     await act(async () => { resolveAttachments(json({ attachments: [], truncated: false })); });
     expect(await screen.findByText("첨부 없음")).toBeTruthy();
+  });
+  it("shows no attachment count when the attachment load fails", async () => {
+    let rejectAttachments!: (error: Error) => void;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/attachments")) return new Promise<Response>((_, reject) => { rejectAttachments = reject; });
+      if (url.includes("/comments")) return Promise.resolve(json({ comments: [], truncated: false }));
+      return Promise.resolve(json(detail));
+    }));
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByText("첨부 불러오는 중…")).toBeTruthy();
+    await act(async () => { rejectAttachments(new Error("offline")); });
+    expect(await screen.findByText("첨부를 불러오지 못했습니다.")).toBeTruthy();
+    expect(detailsFor("첨부").querySelector(".work-section-count")).toBeNull();
+    const nav = screen.getByRole("navigation", { name: "구획별 건수" });
+    expect(within(nav).getByRole("link", { name: "첨부" })).toBeTruthy();
+    expect(within(nav).queryByRole("link", { name: /첨부 \d+건/ })).toBeNull();
+  });
+  it("shows the attachment count in the section badge and nav after a successful load", async () => {
+    const attachments = [1, 2].map(n => ({ sha256: String(n).repeat(64), original_name: `notes-${n}.txt`, size_bytes: 12, mime: "text/plain", created_at: "2026-11-05T00:00:00Z", created_by: "operator", archived_at: null, archive_location: "" }));
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/attachments")) return json({ attachments, truncated: false });
+      if (url.includes("/comments")) return json({ comments: [], truncated: false });
+      return json(detail);
+    }));
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByRole("link", { name: "notes-1.txt" })).toBeTruthy();
+    const attachmentsSection = detailsFor("첨부");
+    expect(within(attachmentsSection).getByText("2건")).toBeTruthy();
+    expect(within(screen.getByRole("navigation", { name: "구획별 건수" })).getByRole("link", { name: "첨부 2건" })).toBeTruthy();
   });
   it("W8 shows task and job durations", async () => {
     vi.setSystemTime(new Date("2026-11-05T04:00:00Z"));
