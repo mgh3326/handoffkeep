@@ -372,6 +372,12 @@ func TestAnswerDotsQuestion(t *testing.T) {
 	if !asked.AwaitingDecision || asked.Refs.DecisionRequest == nil {
 		t.Fatalf("question did not flag task: %+v", asked)
 	}
+	prn := 95106
+	linkPRToTask(t, s, task.ID, prn)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET state=$2 WHERE id=$1`, task.ID, StateReviewing); err != nil {
+		t.Fatal(err)
+	}
+	applyClosedState(t, s, prn, time.Now().UTC())
 
 	// 3. Plain comment does NOT resolve it
 	comment, err := s.CreateTaskComment(ctx, task.ID, "caller", "just a comment")
@@ -393,6 +399,9 @@ func TestAnswerDotsQuestion(t *testing.T) {
 	}
 	if answerRes.Task.AwaitingDecision {
 		t.Fatalf("awaiting_decision should be false, got true")
+	}
+	if answerRes.Task.State != StateUnstarted || answerRes.Task.ClaimedBy != "" {
+		t.Fatalf("answer result task snapshot: state=%s claim=%q", answerRes.Task.State, answerRes.Task.ClaimedBy)
 	}
 	if answerRes.Request.Status != DecisionRequestAnswered {
 		t.Fatalf("request status should be answered, got %s", answerRes.Request.Status)

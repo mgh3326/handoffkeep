@@ -307,8 +307,8 @@ func (s *Store) ResolveDecision(ctx context.Context, in ResolveDecisionInput) (R
 		out, err = s.resolveDecisionOnce(ctx, in)
 		return err
 	})
-	if err == nil && out.Result == DecisionResultAnswered && out.Task.ID > 0 {
-		s.returnReviewingTaskFromClosedChangesAfterDecision(ctx, out.Task.ID, in.Actor)
+	if err == nil && out.Result == DecisionResultAnswered && !out.Duplicate && out.Task.ID > 0 {
+		out.Task, _ = s.returnReviewingTaskFromClosedChangesAfterDecision(ctx, out.Task, in.Actor)
 	}
 	return out, err
 }

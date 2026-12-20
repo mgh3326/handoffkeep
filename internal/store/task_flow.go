@@ -536,6 +536,7 @@ func resolveTransitionTarget(x Task, to string) (transitionAction, string, error
 }
 
 func (s *Store) transitionTask(ctx context.Context, id int64, in TransitionInput, reopen bool) (x Task, err error) {
+	clearedFlag := false
 	err = s.retryTx(ctx, func() error {
 		tx, release, err := s.begin(ctx)
 		if err != nil {
@@ -543,7 +544,7 @@ func (s *Store) transitionTask(ctx context.Context, id int64, in TransitionInput
 		}
 		defer release()
 		defer tx.Rollback(ctx)
-		if x, err = s.transitionTaskTx(ctx, tx, id, in, reopen); err != nil {
+		if x, err = s.transitionTaskTx(ctx, tx, id, in, reopen, &clearedFlag); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
@@ -551,8 +552,8 @@ func (s *Store) transitionTask(ctx context.Context, id int64, in TransitionInput
 	if err != nil {
 		return Task{}, err
 	}
-	if !x.AwaitingDecision && x.State == StateReviewing && (in.ClearOnly || in.To == legacyClaimed || in.To == legacyInProgress) {
-		s.returnReviewingTaskFromClosedChangesAfterDecision(ctx, id, in.By)
+	if clearedFlag && x.State == StateReviewing {
+		x, _ = s.returnReviewingTaskFromClosedChangesAfterDecision(ctx, x, in.By)
 	}
 	return x, nil
 }
@@ -560,7 +561,7 @@ func (s *Store) transitionTask(ctx context.Context, id int64, in TransitionInput
 // transitionTaskTx is transitionTask inside a caller's transaction: an
 // operator action that needs an intermediate step (close-as-merged) records
 // both events under one commit. The caller holds tx open and commits.
-func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, in TransitionInput, reopen bool) (Task, error) {
+func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, in TransitionInput, reopen bool, clearedFlags ...*bool) (Task, error) {
 	noJob := taskReasonText(in.NoJob)
 	by, note, refs := in.By, in.Note, in.Refs
 	if in.To == "" || !validText(by, 128) || by == "" || !validText(note, MaxBytes) || !validText(noJob, MaxBytes) || (refs != nil && !validTaskRefs(*refs)) || in.DuplicateOf < 0 {
@@ -898,6 +899,9 @@ func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, 
 		}
 	case actClearFlag:
 		x.AwaitingDecision = false
+		if flagWas && len(clearedFlags) > 0 && clearedFlags[0] != nil {
+			*clearedFlags[0] = true
+		}
 	case actNoop:
 	default:
 		x.AwaitingDecision = false
