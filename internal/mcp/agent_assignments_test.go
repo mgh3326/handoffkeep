@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -148,13 +149,29 @@ func TestAgentAssignmentsGroupsAndFilters(t *testing.T) {
 		}
 	}
 
-	if len(out.Claimed) != 2 {
-		t.Fatalf("claimed groups=%+v", out.Claimed)
+	claimedBy := map[string]agentAssignmentsClaimedGroupOut{}
+	claimedOrder := []string{}
+	for _, g := range out.Claimed {
+		claimedBy[g.ClaimedBy] = g
+		claimedOrder = append(claimedOrder, g.ClaimedBy)
 	}
-	if out.Claimed[0].ClaimedBy != claimA || out.Claimed[1].ClaimedBy != claimB {
-		t.Fatalf("claimed order=%+v want %q then %q", out.Claimed, claimA, claimB)
+	wantClaimedOrder := []string{claimA, claimB, store.MCPServiceDuet}
+	sort.Strings(wantClaimedOrder)
+	if len(claimedBy) != len(wantClaimedOrder) {
+		t.Fatalf("claimed groups=%+v want %v", out.Claimed, wantClaimedOrder)
 	}
-	gA := out.Claimed[0]
+	for i, name := range wantClaimedOrder {
+		if claimedOrder[i] != name {
+			t.Fatalf("claimed order=%v want %v", claimedOrder, wantClaimedOrder)
+		}
+	}
+	// The started duet request is itself a claimed task: ReplyDots START sets
+	// claimed_by to the service.
+	duetClaimed := claimedBy[store.MCPServiceDuet]
+	if duetClaimed.Count != 1 || duetClaimed.Truncated || len(duetClaimed.Tasks) != 1 || duetClaimed.Tasks[0].ID != duetReq.ID || duetClaimed.Tasks[0].JobID != "" {
+		t.Fatalf("claimed service group=%+v", duetClaimed)
+	}
+	gA := claimedBy[claimA]
 	if gA.Count != 2 || gA.Truncated || len(gA.Tasks) != 2 {
 		t.Fatalf("claimer A group=%+v", gA)
 	}
@@ -163,7 +180,7 @@ func TestAgentAssignmentsGroupsAndFilters(t *testing.T) {
 		first.State != taskA.State || first.JobID != taskA.Refs.JobID || !first.UpdatedAt.Equal(taskA.UpdatedAt) {
 		t.Fatalf("claimer A task=%+v want %+v", first, taskA)
 	}
-	gB := out.Claimed[1]
+	gB := claimedBy[claimB]
 	if gB.Count != 1 || gB.Truncated || len(gB.Tasks) != 1 || gB.Tasks[0].ID != taskB.ID || gB.Tasks[0].JobID != taskB.Refs.JobID {
 		t.Fatalf("claimer B group=%+v", gB)
 	}
@@ -172,7 +189,7 @@ func TestAgentAssignmentsGroupsAndFilters(t *testing.T) {
 	if len(byServiceOnly.Services) != 1 || byServiceOnly.Services[0].Service != store.MCPServiceDuet {
 		t.Fatalf("agent=duet services=%+v", byServiceOnly.Services)
 	}
-	if len(byServiceOnly.Claimed) != 2 {
+	if len(byServiceOnly.Claimed) != len(wantClaimedOrder) {
 		t.Fatalf("agent=duet claimed=%+v", byServiceOnly.Claimed)
 	}
 
