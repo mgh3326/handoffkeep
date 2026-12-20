@@ -1017,7 +1017,7 @@ func (s *Store) returnTasksFromClosedChange(ctx context.Context, changeID int64,
 		return
 	}
 	for _, id := range ids {
-		if _, _, err := s.returnTaskFromClosedChanges(ctx, id, "hk", &ref); err != nil {
+		if _, _, err := s.returnTaskFromClosedChanges(ctx, id, "hk", &ref, ""); err != nil {
 			logClosedPRTaskReturnFailed(changeID, id, err)
 		}
 	}

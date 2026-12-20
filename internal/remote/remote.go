@@ -1001,3 +1001,17 @@ func (c Client) ReopenTask(ctx context.Context, id int64, reason string) (store.
 	}{reason}, &out)
 	return out, err
 }
+
+// ReturnTaskFromClosedChanges returns a reviewing task whose implements
+// changes all closed to unstarted, with the reason appended to its transition
+// note. returned is false when the task does not qualify.
+func (c Client) ReturnTaskFromClosedChanges(ctx context.Context, id int64, reason string) (store.Task, bool, error) {
+	var out struct {
+		Task     store.Task `json:"task"`
+		Returned bool       `json:"returned"`
+	}
+	err := c.call(ctx, "POST", fmt.Sprintf("/v1/tasks/%d/return-closed", id), struct {
+		Reason string `json:"reason"`
+	}{reason}, &out)
+	return out.Task, out.Returned, err
+}
