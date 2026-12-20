@@ -8,7 +8,7 @@
 // entry (main.tsx) and linked by the server and deploys page templates, so the
 // stylesheet has one fixed name for every page that renders this component.
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { loadAttention } from "../home/api";
 import { usePoll as poll } from "../shared/usePoll";
 import { Icon } from "../shared/Icon";
@@ -49,7 +49,14 @@ function ThemeChoice() {
 /** current is the destination the page belongs to; a page that is none of
  * them (a document, a task, a moved page) passes null. */
 export function Shell({ current, children }: { current: NavKey | null; children: ReactNode }) {
-  const { data } = poll(loadAttention, 60_000);
+  const [refresh, setRefresh] = useState(0);
+  const load = useCallback(() => loadAttention(), [refresh]);
+  const { data } = poll(load, 60_000);
+  useEffect(() => {
+    const onChange = () => setRefresh((value) => value + 1);
+    window.addEventListener("hk-task-changed", onChange);
+    return () => window.removeEventListener("hk-task-changed", onChange);
+  }, []);
   const [announcement, setAnnouncement] = useState({ sequence: 0, text: "" });
   const lastBadge = useRef("");
   const [moreOpen, setMoreOpen] = useState(false);

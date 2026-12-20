@@ -176,6 +176,24 @@ describe("Shell navigation", () => {
     await waitFor(() => expect(document.querySelector('[aria-live="polite"]')?.textContent).toBe("열린 결정 0건"));
     expect(document.querySelector(".hk-chip")).toBeNull();
   });
+
+  it("reloads the attention badge immediately when hk-task-changed is dispatched", async () => {
+    let open = 3;
+    const fetchMock = vi.fn(async () => attention(open, 0));
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <Shell current="home">
+        <p>page</p>
+      </Shell>,
+    );
+    const link = await screen.findByRole("link", { name: /^결정/ });
+    expect(await within(link).findByText("3")).toBeTruthy();
+    const before = fetchMock.mock.calls.length;
+    open = 1;
+    window.dispatchEvent(new CustomEvent("hk-task-changed"));
+    expect(await within(link).findByText("1")).toBeTruthy();
+    expect(fetchMock.mock.calls.length).toBe(before + 1);
+  });
 });
 
 describe("Shell theme toggle", () => {

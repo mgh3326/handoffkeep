@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { DecisionList } from "./DecisionList";
 const item = {
   id: 42,
@@ -106,6 +106,73 @@ it("A19 mark seen persists the current id and revision", async () => {
     JSON.parse(localStorage.getItem("hk-console:decisions-seen") ?? "{}"),
   ).toEqual({ "42": 0 });
   await waitFor(() => expect(screen.queryByText("새 항목")).toBeNull());
+});
+
+it("reloads the list after a successful answer without advancing the clock", async () => {
+  const meta = document.createElement("meta");
+  meta.name = "hk-csrf";
+  meta.content = "fixture";
+  document.head.append(meta);
+  vi.useFakeTimers();
+  let listLoads = 0;
+  const request = {
+    id: "dr-7-2",
+    revision: 2,
+    state: "open",
+    question: "Ship?",
+    options: [
+      { key: "A", label: "Wait" },
+      { key: "B", label: "Ship", recommended: true },
+    ],
+    allow_free: true,
+    default_action: "Wait",
+    default_option: "A",
+    default_trigger: "deadline",
+    due_at: "2026-11-06T09:00:00Z",
+    human_only: true,
+    answer_policy: "operator_direct",
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, init?: RequestInit) => {
+      if (init?.method === "POST") return response({ result: "answered" });
+      if (path === "/ui/api/decisions/42")
+        return response({
+          generated_at: "now",
+          record: item,
+          task: { id: 7, title: "Task", state: "developing", lane: "example" },
+          request,
+          history: [],
+          attempts: [],
+          answerable: true,
+          disabled_reason: "",
+        });
+      listLoads += 1;
+      return response({
+        generated_at: "now",
+        tab: "overdue",
+        counts: { open: 6, overdue: 2 },
+        truncated: false,
+        items: rows,
+      });
+    }),
+  );
+  history.replaceState(null, "", "/ui/decisions/42?tab=overdue");
+  sessionStorage.setItem("hk-decisions:selected", "42");
+  try {
+    render(<DecisionList />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(listLoads).toBe(1);
+    expect(screen.getByRole("heading", { name: "Ship?" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("radio", { name: /Ship/ }));
+    fireEvent.click(screen.getByRole("button", { name: "답변 확인" }));
+    fireEvent.click(screen.getByRole("button", { name: "답변 보내기" }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(listLoads).toBe(2);
+  } finally {
+    document.querySelector('meta[name="hk-csrf"]')?.remove();
+    vi.useRealTimers();
+  }
 });
 it("A19 a poll keeps seen rows stable and marks new records and revisions", async () => {
   render(<DecisionList />);

@@ -66,8 +66,14 @@ export function DecisionList() {
   );
   const [seen, setSeen] = useState(readSeen);
   const [ordered, setOrdered] = useState<DecisionRecord[]>([]);
-  const load = useCallback(() => loadList(tab), [tab]);
+  const [refresh, setRefresh] = useState(0);
+  const load = useCallback(() => loadList(tab), [tab, refresh]);
   const { data, failed, at } = usePoll(load, 60_000);
+  useEffect(() => {
+    const onChange = () => setRefresh((value) => value + 1);
+    window.addEventListener("hk-task-changed", onChange);
+    return () => window.removeEventListener("hk-task-changed", onChange);
+  }, []);
   useEffect(() => {
     const saved = readStored("hk-decisions:scroll", sessionStorage);
     if (saved !== null && Number.isFinite(Number(saved)))
