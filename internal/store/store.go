@@ -164,6 +164,10 @@ type TaskRefs struct {
 	// CreateDotsRequest and the RESULT that opens the decision, never by a
 	// generic transition; a request without one behaves as before.
 	DotsChoice *DotsChoice `json:"dots_choice,omitempty"`
+	// RequesterService is the verified MCP service that sent a request through
+	// agent_send (hk 9409). Written only by CreateAgentRequest; a request filed
+	// by a session carries nothing here.
+	RequesterService string `json:"requester_service,omitempty"`
 	// Grade and Tier are the task's (grade X, Tn) marker values (hk 4425).
 	// Read them through TaskRefs.GradeTier, which falls back to the legacy
 	// refs.linear copy this release still keeps.
@@ -2382,6 +2386,9 @@ func validTaskRefs(x TaskRefs) bool {
 	if x.DotsChoice != nil && !validDotsChoice(*x.DotsChoice) {
 		return false
 	}
+	if x.RequesterService != "" && !ValidMCPService(x.RequesterService) {
+		return false
+	}
 	if x.Grade != "" && !validTaskGrade(x.Grade) {
 		return false
 	}
@@ -2451,7 +2458,7 @@ func validTaskLinear(x TaskLinear) bool {
 }
 
 func rejectTaskRefs(x TaskRefs) error {
-	values := []string{x.PR, x.HeadSHA, x.ReportPath, x.JobID, x.Grade, x.Tier}
+	values := []string{x.PR, x.HeadSHA, x.ReportPath, x.JobID, x.Grade, x.Tier, x.RequesterService}
 	if x.DecisionOptions != nil {
 		for _, option := range x.DecisionOptions.Options {
 			values = append(values, option.Label)

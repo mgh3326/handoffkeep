@@ -76,6 +76,30 @@ func dotsNoteIntakeEventID(taskID int64) string {
 	return "dots-intake-" + strconv.FormatInt(taskID, 10)
 }
 
+// agentSendNoteEventID names one agent_send owner-lane notice.
+func agentSendNoteEventID(taskID int64) string {
+	return "agent-send-" + strconv.FormatInt(taskID, 10)
+}
+
+// dotsNoteAgentSendText is the text of an agent_send request's note: the
+// sending service, the target service, the request task and its capped title.
+func dotsNoteAgentSendText(service, target string, taskID int64, title string) string {
+	return fmt.Sprintf(`[hk] %s sent a request to %s: hk %d "%s" | %s starts it itself; the design session may look, not an order | read: handoffkeep tasks show %d`,
+		service, target, taskID, dotsNoteCap(title, dotsNoteTitleMax), target, taskID)
+}
+
+// queueAgentSendNoteTx queues the owner-lane note of an agent_send request in
+// the same transaction that created it.
+func queueAgentSendNoteTx(ctx context.Context, tx transaction, x Task, service, target string, at time.Time) error {
+	lane, err := dotsNoteOwnerTx(ctx, tx, x.Project)
+	if err != nil {
+		return err
+	}
+	_, err = insertNotificationOutboxOnce(ctx, tx, OutboxKindDotsNote, lane,
+		agentSendNoteEventID(x.ID), dotsNoteAgentSendText(service, target, x.ID, x.Title), at)
+	return err
+}
+
 // dotsNoteOwnerTx is the lane a project's notes go to: its design lane, or
 // operator-desk when the project has none (effectiveProjectOwner). A task with
 // no project, or a project the vocabulary does not hold, also goes to

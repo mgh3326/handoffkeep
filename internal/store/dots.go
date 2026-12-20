@@ -129,6 +129,10 @@ type preparedDotsRequest struct {
 	input                                      DotsRequestInput
 	item                                       triageItem
 	taskLane, requesterLane, sourceRef, digest string
+	// agentSend is set only by CreateAgentRequest: it records the sending
+	// service in refs.requester_service, enforces the open-request cap, queues
+	// the owner-lane notice and writes the MCP audit row with the task.
+	agentSend *agentSendRecord
 }
 
 func keyedDotsRequestSourceRef(key string) string {
@@ -277,6 +281,13 @@ func (s *Store) createDotsRequestTx(ctx context.Context, tx transaction, by stri
 			return existing, true, nil
 		}
 	}
+	// The cap is checked only for a new request: a replay above already
+	// returned the first task and must neither be refused nor write anything.
+	if request.agentSend != nil {
+		if err := s.checkAgentSendLimitTx(ctx, tx, request.agentSend.service); err != nil {
+			return Task{}, false, err
+		}
+	}
 	x, err := insertTriageTaskTx(ctx, tx, request.item, "dots", sourceRef, request.taskLane, nil, by, time.Now().UTC())
 	if err != nil {
 		return Task{}, false, err
@@ -309,6 +320,13 @@ func (s *Store) createDotsRequestTx(ctx context.Context, tx transaction, by stri
 			return Task{}, false, err
 		}
 	}
+	if request.agentSend != nil {
+		if err := s.updateTaskReturningCore(ctx, tx, &x, x.ID,
+			`UPDATE tasks SET refs=jsonb_set(refs,'{requester_service}',to_jsonb($2::text)) WHERE id=$1 RETURNING `, []any{x.ID, request.agentSend.service},
+			`UPDATE tasks SET refs=JSON_SET(refs,'$.requester_service',?) WHERE id=?`, []any{request.agentSend.service, x.ID}); err != nil {
+			return Task{}, false, err
+		}
+	}
 	if in.IdempotencyKey != "" {
 		if _, _, err := insertEvent(ctx, tx, taskEventInput{TaskID: x.ID, Kind: "source_event", By: by, Note: request.digest, At: x.CreatedAt, Source: "dots-request", SourceRef: sourceRef}); err != nil {
 			return Task{}, false, err
@@ -318,6 +336,15 @@ func (s *Store) createDotsRequestTx(ctx context.Context, tx transaction, by stri
 	// transaction rolls back, so no half-recorded request is left behind.
 	for _, key := range in.DocKeys {
 		if _, err := addTaskDocRefTx(ctx, tx, x.ID, key, by, x.CreatedAt); err != nil {
+			return Task{}, false, err
+		}
+	}
+	if request.agentSend != nil {
+		if err := queueAgentSendNoteTx(ctx, tx, x, request.agentSend.service, in.TargetService, x.CreatedAt); err != nil {
+			return Task{}, false, err
+		}
+		result := map[string]any{"created": true, "task_id": x.ID}
+		if err := insertMCPWriteAudit(ctx, tx, request.agentSend.audit, x.ID, result, x.CreatedAt); err != nil {
 			return Task{}, false, err
 		}
 	}

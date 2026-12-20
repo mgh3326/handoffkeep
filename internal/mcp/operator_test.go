@@ -262,7 +262,7 @@ func TestToolListAnnotations(t *testing.T) {
 			t.Errorf("%s is not marked read-only: %+v", name, a)
 		}
 	}
-	for _, name := range []string{"decision_answer", "task_comment", "task_intake", "task_update", "decision_ask", "decision_record", "agent_reply"} {
+	for _, name := range []string{"decision_answer", "task_comment", "task_intake", "task_update", "decision_ask", "decision_record", "agent_reply", "agent_send"} {
 		a := annotations[name]
 		if a == nil || a.ReadOnlyHint {
 			t.Errorf("%s is not marked as a write: %+v", name, a)

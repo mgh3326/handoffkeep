@@ -47,6 +47,7 @@ func registerDotsTools(s *gmcp.Server, service api.Service, p principal) {
 	gmcp.AddTool(s, &gmcp.Tool{Name: "agent_inbox", Description: agentInboxDescription, Annotations: readOnlyAnnotations()}, o.dotsInbox)
 	gmcp.AddTool(s, &gmcp.Tool{Name: "dots_reply", Description: dotsReplyDescription, Annotations: writeAnnotations()}, o.dotsReply)
 	gmcp.AddTool(s, &gmcp.Tool{Name: "agent_reply", Description: agentReplyDescription, Annotations: writeAnnotations()}, o.dotsReply)
+	gmcp.AddTool(s, &gmcp.Tool{Name: "agent_send", Description: agentSendDescription, Annotations: writeAnnotations()}, o.agentSend)
 }
 
 type dotsReplyInput struct {
