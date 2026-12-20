@@ -914,3 +914,14 @@ not bypass protected enrollment. Reopened tasks appear in the
 queue as `unstarted` and are eligible for claim/next, `researching` or `developing`
 (with normal job linkage or an explicit no-job reason), `icebox`, `dropped` or `duplicate`. Historical merges remain
 in the event log; deploy views use the latest merge of currently merged tasks.
+
+### Returning a task whose PRs closed unmerged
+
+`handoffkeep tasks return-closed <id> --reason "PR closed unmerged"` calls
+`POST /v1/tasks/{id}/return-closed` with `{"reason":"PR closed unmerged"}`.
+A task in `reviewing` whose implements changes are all closed (none open or
+merged) returns to `unstarted`, clearing the claim and per-cycle refs as reopen
+does, with the reason appended to the transition note. The operation requires a
+non-empty reason and records the authenticated caller. A task with an open or
+merged implements change, or not in `reviewing`, is left unchanged and the
+response carries `returned:false` with `task`.

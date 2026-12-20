@@ -350,6 +350,9 @@ func (s Service) ApplyDisposition(ctx context.Context, id int64, client, note st
 func (s Service) ReopenTask(ctx context.Context, id int64, client, reason string) (store.Task, error) {
 	return s.Store.ReopenTask(ctx, id, client, reason)
 }
+func (s Service) ReturnTaskFromClosedChanges(ctx context.Context, id int64, client, reason string) (store.Task, bool, error) {
+	return s.Store.ReturnTaskFromClosedChanges(ctx, id, client, reason)
+}
 func (s Service) TransitionTask(ctx context.Context, id int64, to, client, note string, refs *store.TaskRefs, noJob string) (store.Task, error) {
 	return s.TransitionTaskWith(ctx, id, client, store.TransitionInput{To: to, Note: note, Refs: refs, NoJob: noJob})
 }
@@ -709,6 +712,7 @@ func (s Server) Handler() http.Handler {
 	m.HandleFunc("POST /v1/dots/results/{id}/adoption", s.dotsAdoption)
 	m.HandleFunc("POST /v1/dots/answer", s.dotsAnswer)
 	m.HandleFunc("POST /v1/tasks/{id}/reopen", s.taskReopen)
+	m.HandleFunc("POST /v1/tasks/{id}/return-closed", s.taskReturnClosed)
 	m.HandleFunc("POST /v1/tasks/{id}/project", s.taskProject)
 	m.HandleFunc("POST /v1/tasks/{id}/area", s.taskArea)
 	m.HandleFunc("POST /v1/tasks/{id}/priority", s.taskPriority)
@@ -2722,4 +2726,37 @@ func (s Server) taskReopen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOut(w, http.StatusOK, x)
+}
+
+// taskReturnClosed returns a reviewing task whose implements changes all
+// closed to unstarted; a task that does not qualify stays unchanged.
+func (s Server) taskReturnClosed(w http.ResponseWriter, r *http.Request) {
+	client, ok := s.auth(w, r)
+	if !ok {
+		return
+	}
+	id, err := pathID(r, "id")
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_context")
+		return
+	}
+	defer r.Body.Close()
+	var input struct {
+		Reason string `json:"reason"`
+	}
+	if err := decode(r, &input, bodySmall); err != nil {
+		appErr(w, r, err)
+		return
+	}
+	reason := strings.TrimSpace(input.Reason)
+	if reason == "" {
+		writeError(w, http.StatusBadRequest, "invalid_context")
+		return
+	}
+	x, returned, err := s.Service.ReturnTaskFromClosedChanges(r.Context(), id, client, reason)
+	if err != nil {
+		appErr(w, r, err)
+		return
+	}
+	jsonOut(w, http.StatusOK, map[string]any{"task": x, "returned": returned})
 }
