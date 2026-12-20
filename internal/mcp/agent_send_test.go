@@ -81,6 +81,59 @@ func TestAgentSendRefusesLongKeyBeforeWrite(t *testing.T) {
 	}
 }
 
+func TestAgentSendSameKeyAcrossServices(t *testing.T) {
+	st, pool := operatorStoreAndPool(t)
+	ctx := context.Background()
+	project, design := "agent-send-sharedkey", "agent-send-sharedkey-design"
+	if _, err := st.AddTaskProject(ctx, project, "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetProjectDesignLane(ctx, project, design, "tester", "agent send shared key test"); err != nil {
+		t.Fatal(err)
+	}
+	access := newAccessFixtureForServices(t, "operator@example.com", map[string]string{testDuetAUD: store.MCPServiceDuet})
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, nil, access.verifier, access.services))
+	t.Cleanup(srv.Close)
+	dots := connectMCP(t, srv.URL, map[string]string{
+		"Cf-Access-Jwt-Assertion": access.token(t, jwt.MapClaims{"email": access.email}),
+	})
+	duet := connectMCP(t, srv.URL, map[string]string{
+		"Cf-Access-Jwt-Assertion": access.token(t, jwt.MapClaims{"email": access.email, "aud": testDuetAUD}),
+	})
+	args := func(target string) map[string]any {
+		return map[string]any{
+			"target_service": target, "project": project,
+			"title": "Shared key request", "body": "One raw key used by two services.",
+			"idempotency_key": "shared-key",
+		}
+	}
+	fromDots := callTool[agentSendOut](t, dots, "agent_send", args(store.MCPServiceDuet))
+	fromDuet := callTool[agentSendOut](t, duet, "agent_send", args(store.MCPServiceDots))
+	if fromDots.TaskID == fromDuet.TaskID || fromDots.RequesterService != store.MCPServiceDots || fromDuet.RequesterService != store.MCPServiceDuet {
+		t.Fatalf("same raw key across services: dots=%+v duet=%+v, want two tasks with their own requester service", fromDots, fromDuet)
+	}
+	rows, err := pool.Query(ctx, `SELECT author, idempotency_key FROM mcp_write_audit WHERE tool='agent_send' AND actor='operator:operator@example.com' ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	type keyRow struct{ author, key string }
+	var got []keyRow
+	for rows.Next() {
+		var row keyRow
+		if err := rows.Scan(&row.author, &row.key); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].author != store.MCPServiceDots || got[1].author != store.MCPServiceDuet || got[0].key == got[1].key {
+		t.Fatalf("audit rows = %+v, want two service-scoped audit keys", got)
+	}
+}
+
 func TestAgentSendFilesRequestForTargetService(t *testing.T) {
 	st, pool := operatorStoreAndPool(t)
 	ctx := context.Background()

@@ -2745,6 +2745,9 @@ func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (
 	if x.Refs.DecisionRequest != nil {
 		return x, errors.New("invalid task: decision requests use tasks decision-request")
 	}
+	if x.Refs.RequesterService != "" {
+		return x, errors.New("invalid task: requester_service is written by agent_send only")
+	}
 	if x.Source != "" || x.SourceRef != "" {
 		return x, errors.New("invalid task: source and source_ref are set by intake and ticket sets")
 	}

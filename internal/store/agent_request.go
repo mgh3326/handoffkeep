@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 )
 
@@ -51,17 +53,30 @@ func (s *Store) CreateAgentRequest(ctx context.Context, by, service string, in D
 	if in.IdempotencyKey == "" || audit.Key != in.IdempotencyKey {
 		return Task{}, false, ErrInvalidMCPWrite
 	}
+	// The audit table is unique on (tool, actor, idempotency_key), and one
+	// Access operator email is shared by every service audience. Store a
+	// deterministic service-scoped key so the same raw key used with two
+	// sending services neither collides nor refuses the second request.
+	audit.Key = agentSendAuditKey(service, in.IdempotencyKey)
 	if !ValidMCPService(in.TargetService) {
 		return Task{}, false, dotsRequestInvalid("invalid target service")
 	}
 	if in.TargetService == service {
 		return Task{}, false, dotsRequestInvalid(agentSendSelfReason)
 	}
+	if in.Project == "" || !validName(in.Project) {
+		return Task{}, false, dotsRequestInvalid(agentSendUnknownProjectReason)
+	}
 	// agent_send has no options, requester_lane or type input: the requester
 	// lane is the project's owner lane, and Type stays empty so the body is
-	// stored as given.
+	// stored as given. The owner lane is server-derived and excluded from the
+	// replay digest, so a retry replays even after the project's owner lane
+	// changes; the pre-insert probe uses a placeholder lane only to satisfy
+	// prepareDotsRequest's lane validation.
 	in.Type = ""
 	in.Options = nil
+	input := in
+	input.RequesterLane = OperatorDeskLane
 
 	var out Task
 	var replayed bool
@@ -76,8 +91,23 @@ func (s *Store) CreateAgentRequest(ctx context.Context, by, service string, in D
 		if err := s.lockTx(ctx, tx, flowTaskMutationLockID); err != nil {
 			return err
 		}
-		if !validName(in.Project) {
-			return dotsRequestInvalid(agentSendUnknownProjectReason)
+		request, err := prepareDotsRequest(by, "agent:"+service, input, false)
+		if err != nil {
+			return err
+		}
+		// A replay of the same key and caller input answers the first task
+		// before the project/owner lookup, so a removed or renamed project row
+		// does not turn a replay into agent_send_unknown_project.
+		existing, found, err := taskBySourceTx(ctx, tx, "dots", request.sourceRef)
+		if err != nil {
+			return err
+		}
+		if found {
+			if err := s.checkDotsRequestReplayTx(ctx, tx, existing, request); err != nil {
+				return err
+			}
+			out, replayed = existing, true
+			return nil
 		}
 		var designLane string
 		err = tx.QueryRow(ctx, sqlFor(tx,
@@ -89,12 +119,9 @@ func (s *Store) CreateAgentRequest(ctx context.Context, by, service string, in D
 		if err != nil {
 			return err
 		}
-		input := in
-		input.RequesterLane = effectiveProjectOwner(designLane)
-		request, err := prepareDotsRequest(by, "agent:"+service, input)
-		if err != nil {
-			return err
-		}
+		ownerLane := effectiveProjectOwner(designLane)
+		request.requesterLane = ownerLane
+		request.input.RequesterLane = ownerLane
 		request.agentSend = &agentSendRecord{service: service, audit: audit}
 		x, wasReplay, err := s.createDotsRequestTx(ctx, tx, by, request)
 		if err != nil {
@@ -112,6 +139,14 @@ func (s *Store) CreateAgentRequest(ctx context.Context, by, service string, in D
 	return out, replayed, nil
 }
 
+// agentSendAuditKey is the service-scoped idempotency key stored in
+// mcp_write_audit for an agent_send request: one raw key used by the same
+// Access actor under two service audiences maps to two distinct audit keys.
+func agentSendAuditKey(service, key string) string {
+	sum := sha256.Sum256([]byte(service + "\x00" + key))
+	return hex.EncodeToString(sum[:])
+}
+
 // checkAgentSendLimitTx refuses an insertion once the sending service already
 // holds agentSendOpenLimit open requests. The predicate is the DotsInbox one
 // plus the requester_service refs test, read inside the locked transaction
@@ -121,7 +156,7 @@ func (s *Store) checkAgentSendLimitTx(ctx context.Context, tx transaction, servi
 	var count int
 	err := tx.QueryRow(ctx, sqlFor(tx,
 		`SELECT COUNT(*) FROM tasks WHERE source='dots' AND source_ref LIKE 'hk-%' AND state NOT IN (`+settledStatesSQL+`) AND refs->>'requester_service'=$1`,
-		`SELECT COUNT(*) FROM tasks WHERE source='dots' AND source_ref LIKE 'hk-%' AND state NOT IN (`+settledStatesSQL+`) AND JSON_UNQUOTE(JSON_EXTRACT(refs,'$.requester_service'))=?`), service).Scan(&count)
+		`SELECT COUNT(*) FROM tasks WHERE source='dots' AND source_ref LIKE 'hk-%' AND state NOT IN (`+settledStatesSQL+`) AND JSON_TYPE(JSON_EXTRACT(refs,'$.requester_service')) COLLATE utf8mb4_0900_bin='STRING' AND JSON_UNQUOTE(JSON_EXTRACT(refs,'$.requester_service')) COLLATE utf8mb4_0900_bin=?`), service).Scan(&count)
 	if err != nil {
 		return err
 	}

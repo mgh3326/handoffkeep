@@ -94,7 +94,7 @@ func dotsRequestInvalid(reason string) error {
 
 // CreateDotsRequest creates a standalone request and its body in one transaction.
 func (s *Store) CreateDotsRequest(ctx context.Context, by string, in DotsRequestInput) (Task, error) {
-	request, err := prepareDotsRequest(by, by, in)
+	request, err := prepareDotsRequest(by, by, in, true)
 	if err != nil {
 		return Task{}, err
 	}
@@ -140,7 +140,7 @@ func keyedDotsRequestSourceRef(key string) string {
 	return "hk-" + hex.EncodeToString(sum[:])
 }
 
-func prepareDotsRequest(by, keyScope string, in DotsRequestInput) (preparedDotsRequest, error) {
+func prepareDotsRequest(by, keyScope string, in DotsRequestInput, laneInDigest bool) (preparedDotsRequest, error) {
 	taskLane := "dots"
 	if in.TargetService != "" {
 		if !ValidMCPService(in.TargetService) {
@@ -209,7 +209,13 @@ func prepareDotsRequest(by, keyScope string, in DotsRequestInput) (preparedDotsR
 		}
 		return preparedDotsRequest{}, dotsRequestInvalid(strings.TrimPrefix(err.Error(), "invalid intake: "))
 	}
-	digestParts := []string{in.Title, in.Body, lane, in.Project}
+	digestParts := []string{in.Title, in.Body, in.Project}
+	if laneInDigest {
+		// Session requests keep the lane in the digest; agent_send leaves the
+		// server-derived owner lane out so a retry still replays after the
+		// project's owner lane changes.
+		digestParts = []string{in.Title, in.Body, lane, in.Project}
+	}
 	if in.Type != "" {
 		digestParts = append(digestParts, in.Type)
 	}
@@ -262,6 +268,20 @@ func dotsRequestDigestTx(ctx context.Context, tx transaction, task Task) (string
 	return digest, err == nil, err
 }
 
+// checkDotsRequestReplayTx decides whether existing is the replay of request:
+// the original digest must match, the target service must match, and the
+// source event must carry the digest. A changed input keeps the refusal.
+func (s *Store) checkDotsRequestReplayTx(ctx context.Context, tx transaction, existing Task, request preparedDotsRequest) error {
+	original, issued, err := dotsRequestDigestTx(ctx, tx, existing)
+	if err != nil {
+		return err
+	}
+	if !issued || original != request.digest || deref(existing.TargetService) != request.input.TargetService {
+		return dotsRequestInvalid("idempotency key was already used with different input")
+	}
+	return nil
+}
+
 // createDotsRequestTx requires the task-mutation lock.
 func (s *Store) createDotsRequestTx(ctx context.Context, tx transaction, by string, request preparedDotsRequest) (Task, bool, error) {
 	in, sourceRef := request.input, request.sourceRef
@@ -271,12 +291,8 @@ func (s *Store) createDotsRequestTx(ctx context.Context, tx transaction, by stri
 			return Task{}, false, err
 		}
 		if found {
-			original, issued, err := dotsRequestDigestTx(ctx, tx, existing)
-			if err != nil {
+			if err := s.checkDotsRequestReplayTx(ctx, tx, existing, request); err != nil {
 				return Task{}, false, err
-			}
-			if !issued || original != request.digest || deref(existing.TargetService) != in.TargetService {
-				return Task{}, false, dotsRequestInvalid("idempotency key was already used with different input")
 			}
 			return existing, true, nil
 		}

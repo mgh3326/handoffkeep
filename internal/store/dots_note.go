@@ -89,13 +89,12 @@ func dotsNoteAgentSendText(service, target string, taskID int64, title string) s
 }
 
 // queueAgentSendNoteTx queues the owner-lane note of an agent_send request in
-// the same transaction that created it.
+// the same transaction that created it. The lane is the task's resolved
+// requester lane (x.ParentLane), never a second read of task_projects: a
+// design_lane change committing between the two reads must not send the note
+// to a lane other than the task's parent_lane.
 func queueAgentSendNoteTx(ctx context.Context, tx transaction, x Task, service, target string, at time.Time) error {
-	lane, err := dotsNoteOwnerTx(ctx, tx, x.Project)
-	if err != nil {
-		return err
-	}
-	_, err = insertNotificationOutboxOnce(ctx, tx, OutboxKindDotsNote, lane,
+	_, err := insertNotificationOutboxOnce(ctx, tx, OutboxKindDotsNote, x.ParentLane,
 		agentSendNoteEventID(x.ID), dotsNoteAgentSendText(service, target, x.ID, x.Title), at)
 	return err
 }

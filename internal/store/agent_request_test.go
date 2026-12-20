@@ -63,7 +63,7 @@ func TestAgentRequestRecordsSenderNoticeAndAudit(t *testing.T) {
 	if err := s.db().QueryRow(ctx, `SELECT tool,author,actor,task_id,idempotency_key FROM mcp_write_audit WHERE task_id=$1`, task.ID).Scan(&tool, &author, &actor, &auditTask, &key); err != nil {
 		t.Fatal(err)
 	}
-	if tool != "agent_send" || author != MCPServiceDots || actor != "operator:agentreq@example.com" || auditTask != task.ID || key != in.IdempotencyKey {
+	if tool != "agent_send" || author != MCPServiceDots || actor != "operator:agentreq@example.com" || auditTask != task.ID || key != agentSendAuditKey(MCPServiceDots, in.IdempotencyKey) {
 		t.Fatalf("audit tool=%q author=%q actor=%q task=%d key=%q", tool, author, actor, auditTask, key)
 	}
 
@@ -260,6 +260,117 @@ func TestAgentRequestRefusalsWriteNothing(t *testing.T) {
 				t.Fatalf("refusal wrote tasks=%d notes=%d audits=%d", tasks, notes, audits)
 			}
 		})
+	}
+}
+
+func TestAgentRequestAuditKeyScopedToService(t *testing.T) {
+	s := schemaStore(t, "agent_request_audit_scope")
+	ctx := t.Context()
+	project, design := "agentreq-proj-audit", "agentreq-design-audit"
+	dotsNoteProject(t, s, project, design)
+	dotsIn := agentRequestInput(project, "Dots sends first", "agentreq-shared-key")
+	dotsIn.TargetService = MCPServiceDuet
+	first, _, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, dotsIn, agentRequestWrite(MCPServiceDots, dotsIn.IdempotencyKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	duetIn := agentRequestInput(project, "Duet sends second", "agentreq-shared-key")
+	duetIn.TargetService = MCPServiceDots
+	second, _, err := s.CreateAgentRequest(ctx, MCPServiceDuet, MCPServiceDuet, duetIn, agentRequestWrite(MCPServiceDuet, duetIn.IdempotencyKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ID == second.ID {
+		t.Fatalf("same raw key on two services returned one task %d", first.ID)
+	}
+	rows, err := s.db().Query(ctx, `SELECT author,idempotency_key,task_id FROM mcp_write_audit WHERE actor=$1 ORDER BY id`, "operator:agentreq@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	type auditKeyRow struct {
+		author, key string
+		taskID      int64
+	}
+	var got []auditKeyRow
+	for rows.Next() {
+		var row auditKeyRow
+		if err := rows.Scan(&row.author, &row.key, &row.taskID); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("audit rows = %+v, want 2", got)
+	}
+	wantDots, wantDuet := agentSendAuditKey(MCPServiceDots, "agentreq-shared-key"), agentSendAuditKey(MCPServiceDuet, "agentreq-shared-key")
+	if got[0].author != MCPServiceDots || got[0].taskID != first.ID || got[0].key != wantDots ||
+		got[1].author != MCPServiceDuet || got[1].taskID != second.ID || got[1].key != wantDuet || wantDots == wantDuet {
+		t.Fatalf("audit rows = %+v, want dots key %q then duet key %q", got, wantDots, wantDuet)
+	}
+}
+
+func TestAgentRequestReplayAfterOwnerLaneChange(t *testing.T) {
+	s := schemaStore(t, "agent_request_lane_replay")
+	ctx := t.Context()
+	project, oldLane, newLane := "agentreq-proj-lane", "agentreq-design-old", "agentreq-design-new"
+	dotsNoteProject(t, s, project, oldLane)
+	in := agentRequestInput(project, "Owner lane replay", "agentreq-lane-replay")
+	first, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+	if err != nil || replayed {
+		t.Fatalf("first replayed=%v err=%v", replayed, err)
+	}
+	if _, err := s.SetProjectDesignLane(ctx, project, newLane, "tester", "owner lane changed"); err != nil {
+		t.Fatal(err)
+	}
+	again, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+	if err != nil || !replayed || again.ID != first.ID || again.ParentLane != oldLane {
+		t.Fatalf("replay after owner lane change replayed=%v task=%+v want id %d parent %s err=%v", replayed, again, first.ID, oldLane, err)
+	}
+}
+
+func TestAgentRequestReplayAfterProjectRemoved(t *testing.T) {
+	s := schemaStore(t, "agent_request_project_removed")
+	ctx := t.Context()
+	project := "agentreq-proj-removed"
+	dotsNoteProject(t, s, project, "")
+	in := agentRequestInput(project, "Project removed replay", "agentreq-removed-replay")
+	first, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+	if err != nil || replayed {
+		t.Fatalf("first replayed=%v err=%v", replayed, err)
+	}
+	if _, err := s.db().Exec(ctx, `DELETE FROM task_projects WHERE name=$1`, project); err != nil {
+		t.Fatal(err)
+	}
+	again, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+	if err != nil || !replayed || again.ID != first.ID || again.Refs.RequesterService != MCPServiceDots {
+		t.Fatalf("replay after project removal replayed=%v task=%+v want id %d err=%v", replayed, again, first.ID, err)
+	}
+}
+
+func TestAgentRequestRequesterServiceCannotBeStamped(t *testing.T) {
+	s := schemaStore(t, "agent_request_stamp")
+	ctx := t.Context()
+	project := "agentreq-proj-stamp"
+	dotsNoteProject(t, s, project, "")
+	p := project
+	_, err := s.CreateTask(ctx, Task{
+		Lane: "agentreq-lane-stamp", Title: "Stamped service identity", Kind: "ops",
+		Project: &p, Priority: 3, CreatedBy: "tester",
+		Refs: TaskRefs{RequesterService: MCPServiceDuet},
+	})
+	if err == nil || !strings.Contains(err.Error(), "requester_service") {
+		t.Fatalf("CreateTask with requester_service err=%v, want refusal", err)
+	}
+	var tasks int
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=$1`, project).Scan(&tasks); err != nil {
+		t.Fatal(err)
+	}
+	if tasks != 0 {
+		t.Fatalf("refused create left %d tasks", tasks)
 	}
 }
 
