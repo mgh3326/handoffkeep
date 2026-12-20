@@ -45,7 +45,7 @@ func TestEveryRegisteredToolHasAnnotations(t *testing.T) {
 	readOnly := []string{
 		"search_context", "get_document", "list_documents",
 		"attachment_list", "attachment_get_url", "attachment_read",
-		"waits_list", "agent_assignments",
+		"waits_list", "agent_assignments", "agent_inbox",
 	}
 	for _, name := range readOnly {
 		tool, ok := byName[name]
@@ -61,6 +61,7 @@ func TestEveryRegisteredToolHasAnnotations(t *testing.T) {
 	writes := []string{
 		"put_document", "attachment_put",
 		"attachment_upload_begin", "attachment_upload_complete", "attachment_put_from_path",
+		"agent_reply",
 	}
 	for _, name := range writes {
 		tool, ok := byName[name]
