@@ -62,6 +62,27 @@ it("keeps a task's current priority outside the presets and accepts any typed va
   expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body)).priority).toBe(50);
 });
 
+it("opens the priority picker on mount only for an open task and always marks the request handled", () => {
+  const terminalHandled = vi.fn();
+  const { rerender, unmount } = render(<div data-action-task="9"><TaskActions compact target={null} onPriority={() => {}} openOnMount="priority" onOpenMountHandled={terminalHandled} /></div>);
+  expect(terminalHandled).not.toHaveBeenCalled();
+  rerender(<div data-action-task="9"><TaskActions compact target={{ id: 9, state: "completed", priority: 2 }} onPriority={() => {}} openOnMount="priority" onOpenMountHandled={terminalHandled} /></div>);
+  expect(screen.queryByRole("menu", { name: "우선순위 선택" })).toBeNull();
+  expect(terminalHandled).toHaveBeenCalledOnce();
+  unmount();
+  const openHandled = vi.fn();
+  const second = render(<div data-action-task="11"><TaskActions compact target={null} onPriority={() => {}} openOnMount="priority" onOpenMountHandled={openHandled} /></div>);
+  second.rerender(<div data-action-task="11"><TaskActions compact target={{ id: 11, state: "developing", priority: 2 }} onPriority={() => {}} openOnMount="priority" onOpenMountHandled={openHandled} /></div>);
+  expect(screen.getByRole("menu", { name: "우선순위 선택" })).toBeTruthy();
+  expect(openHandled).toHaveBeenCalledOnce();
+});
+
+it("still opens the action menu on mount", () => {
+  render(<div data-action-task="10"><TaskActions compact target={{ id: 10, state: "developing", priority: 2 }} onPriority={() => {}} openOnMount="menu" /></div>);
+  expect(screen.getByRole("menu", { name: "작업 메뉴" })).toBeTruthy();
+  expect(screen.queryByRole("menu", { name: "우선순위 선택" })).toBeNull();
+});
+
 it("opens only the action belonging to the focused row or detail for the same task", () => {
   const target = { id: 101, state: "developing", priority: 2 };
   render(<><div data-action-task="101"><a href="#row">행</a><TaskActions compact target={target} onPriority={() => {}} /></div><header data-action-task="101"><a href="#detail">상세</a><TaskActions target={target} onPriority={() => {}} /></header></>);
