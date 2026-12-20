@@ -366,15 +366,13 @@ func (s *Store) ReopenTask(ctx context.Context, id int64, by, reason string) (Ta
 // merged. It is the per-task rule a PR state write applies when a PR closes
 // without merging, and the entry point a manual return calls. The claim is
 // cleared as ReopenTask clears it; the change_tasks links stay. changed is
-// false when the task is not reviewing, still has an open or merged
-// implements change, or awaits a decision (its awaiting_decision flag is set
-// or it has an open structured decision request); the task stays reviewing
-// until the decision is answered.
-func (s *Store) ReturnTaskFromClosedChanges(ctx context.Context, taskID int64, by string) (Task, bool, error) {
-	return s.returnTaskFromClosedChanges(ctx, taskID, by, nil)
+// false when the task is not reviewing or still has an open or merged
+// implements change. A non-empty reason is appended to the transition note.
+func (s *Store) ReturnTaskFromClosedChanges(ctx context.Context, taskID int64, by, reason string) (Task, bool, error) {
+	return s.returnTaskFromClosedChanges(ctx, taskID, by, nil, strings.TrimSpace(reason))
 }
 
-func (s *Store) returnTaskFromClosedChanges(ctx context.Context, taskID int64, by string, closed *ChangeRef) (Task, bool, error) {
+func (s *Store) returnTaskFromClosedChanges(ctx context.Context, taskID int64, by string, closed *ChangeRef, reason string) (Task, bool, error) {
 	if taskID < 1 || by == "" || !validText(by, 128) {
 		return Task{}, false, errors.New("invalid task return")
 	}
@@ -435,6 +433,9 @@ func (s *Store) returnTaskFromClosedChanges(ctx context.Context, taskID int64, b
 			previousJob = "none"
 		}
 		note := fmt.Sprintf("PR %s#%d closed without merge; returned from reviewing (previous job %s)", ref.Repo, ref.PR, previousJob)
+		if reason != "" {
+			note += "; reason: " + reason
+		}
 		if !validText(note, MaxBytes) {
 			return errors.New("invalid task return: note is too long")
 		}

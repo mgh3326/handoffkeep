@@ -233,7 +233,7 @@ func TestReturnTaskFromClosedChangesRule(t *testing.T) {
 	if _, err := s.pool.Exec(ctx, `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=$1`, prn); err != nil {
 		t.Fatal(err)
 	}
-	got, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator")
+	got, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator", "")
 	if err != nil || !changed || got.State != StateUnstarted {
 		t.Fatalf("manual return: state=%s changed=%t err=%v", got.State, changed, err)
 	}
@@ -242,7 +242,7 @@ func TestReturnTaskFromClosedChangesRule(t *testing.T) {
 	if last.By != "operator" || last.Note != want {
 		t.Fatalf("manual return event: by=%q note=%q, want %q", last.By, last.Note, want)
 	}
-	again, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator")
+	again, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator", "")
 	if err != nil || changed || again.State != StateUnstarted || len(returnTransitions(stateOf(t, s, x.ID))) != 1 {
 		t.Fatalf("second manual return: state=%s changed=%t err=%v returns=%d", again.State, changed, err, len(returnTransitions(stateOf(t, s, x.ID))))
 	}
@@ -251,7 +251,7 @@ func TestReturnTaskFromClosedChangesRule(t *testing.T) {
 	openPR := 9111
 	linkPRToTask(t, s, y.ID, openPR)
 	before := stateOf(t, s, y.ID)
-	kept, changed, err := s.ReturnTaskFromClosedChanges(ctx, y.ID, "operator")
+	kept, changed, err := s.ReturnTaskFromClosedChanges(ctx, y.ID, "operator", "")
 	if err != nil || changed || kept.State != StateReviewing {
 		t.Fatalf("return with an open change: state=%s changed=%t err=%v", kept.State, changed, err)
 	}

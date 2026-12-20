@@ -249,7 +249,7 @@ func tasksCmd(args []string, out io.Writer) error {
 
 func tasksCmdE(args []string, out, errout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: tasks add|list|search|export|claim|transition|reopen|rebind|relane|project|projects|owner|owners|milestone|set-area|areas|set-priority|close-rule|parent|relate|unrelate|wait|unwait|backfill-hierarchy|order|order-request|order-ack|order-withdraw|doc-ref|decision-request|decision-resolve|show|comment|comments|disposition|event|sweep|drift|settle-merged|hygiene|intake|triage")
+		return errors.New("usage: tasks add|list|search|export|claim|transition|reopen|return-closed|rebind|relane|project|projects|owner|owners|milestone|set-area|areas|set-priority|close-rule|parent|relate|unrelate|wait|unwait|backfill-hierarchy|order|order-request|order-ack|order-withdraw|doc-ref|decision-request|decision-resolve|show|comment|comments|disposition|event|sweep|drift|settle-merged|hygiene|intake|triage")
 	}
 	if args[0] == "disposition" {
 		return dispositionCmd(args[1:], out)
@@ -334,6 +334,9 @@ func tasksCmdE(args []string, out, errout io.Writer) error {
 	}
 	if args[0] == "triage" {
 		return taskTriageCmd(args[1:], out)
+	}
+	if args[0] == "return-closed" {
+		return taskReturnClosedCmd(args, out)
 	}
 	fs := flag.NewFlagSet("tasks "+args[0], flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -757,7 +760,7 @@ func tasksCmdE(args []string, out, errout io.Writer) error {
 		}
 		return printJSON(out, taskShowOutput{Task: x, OpenOrders: orders})
 	default:
-		return errors.New("usage: tasks add|list|search|export|claim|transition|reopen|rebind|relane|project|projects|owner|owners|set-area|areas|set-priority|close-rule|parent|relate|unrelate|order|order-request|order-ack|order-withdraw|doc-ref|decision-request|decision-resolve|show|comment|comments|disposition|intake|triage")
+		return errors.New("usage: tasks add|list|search|export|claim|transition|reopen|return-closed|rebind|relane|project|projects|owner|owners|set-area|areas|set-priority|close-rule|parent|relate|unrelate|order|order-request|order-ack|order-withdraw|doc-ref|decision-request|decision-resolve|show|comment|comments|disposition|intake|triage")
 	}
 }
 
