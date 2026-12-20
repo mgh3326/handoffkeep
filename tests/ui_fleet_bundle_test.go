@@ -47,6 +47,10 @@ var allowedAbsoluteURLs = []string{
 	"http://www.w3.org/2000/xmlns/",
 	"http://www.eclipse.org/",
 	"http:///org/eclipse/emf/ecore/util/ExtendedMetaData",
+	// Vite 8 builds with Rolldown; its shared runtime helper carries this
+	// documentation link in the Error thrown when a CJS require has no
+	// require function. It is a string constant, never requested.
+	"https://rolldown.rs/in-depth/bundling-cjs#require-external-modules",
 	"https://chevrotain.io/docs/",
 	"https://github.com/chevrotain/chevrotain/issues",
 	"https://langium.org/docs/",
