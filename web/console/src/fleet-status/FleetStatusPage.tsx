@@ -2,8 +2,9 @@ import { useCallback, useMemo, useState } from "react";
 import { usePoll } from "../shared/usePoll";
 import { formatAge, formatMinuteKST, formatMinuteUTC } from "../shared/time";
 import { Mono } from "../shared/ui/Mono";
-import { BatterySpawnError, loadFleetStatus, setBatterySpawn } from "./api";
+import { BatterySpawnError, FLEET_ACTIVE_JOBS_MAX, loadFleetStatus, setBatterySpawn } from "./api";
 import type {
+  FleetStatusActiveJob,
   FleetStatusHost,
   FleetStatusParked,
   FleetStatusPlan,
@@ -249,15 +250,46 @@ function AcceptChip({ verdict }: { verdict: AcceptVerdict }) {
   }
 }
 
+function LiveJobList({ jobs, showHost = false }: { jobs: FleetStatusActiveJob[]; showHost?: boolean }) {
+  if (jobs.length === 0) return null;
+  return (
+    <ul className="fs-live-jobs">
+      {jobs.map((job) => (
+        <li key={job.job_id} className="fs-live-job">
+          {showHost ? <Mono className="fs-live-job-host">{job.host || "호스트 없음"}</Mono> : null}
+          <Mono className="fs-live-job-id">{job.job_id}</Mono>
+          {job.task_id > 0 ? (
+            <a className="fs-live-job-task" href={`/ui/tasks/${job.task_id}`}>
+              {job.task_title || `작업 #${job.task_id}`}
+            </a>
+          ) : (
+            <span className="fs-live-job-task">작업 없음</span>
+          )}
+          <span className="fs-live-job-meta">
+            {job.role ? <span className="fs-live-job-role">{job.role}</span> : null}
+            {job.role && job.profile ? " · " : null}
+            {job.profile ? <span className="fs-live-job-profile">{job.profile}</span> : null}
+            {!job.role && !job.profile ? "—" : null}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function HostCard({
   host,
   live,
   parkedCount,
+  jobs,
+  unavailable,
   onChanged,
 }: {
   host: FleetStatusHost;
   live: LivePower;
   parkedCount: number;
+  jobs: FleetStatusActiveJob[];
+  unavailable: boolean;
   onChanged: () => void;
 }) {
   const row = live.state === "live" ? live.row : null;
@@ -291,10 +323,30 @@ function HostCard({
         <span>
           레인 <Mono>{host.lanes_used}</Mono>/<Mono>{host.lanes_cap}</Mono>
         </span>
+        <span title={unavailable ? "활성 작업 수를 알 수 없습니다" : undefined}>
+          활성 작업 <Mono>{unavailable ? "—" : jobs.length}</Mono>
+        </span>
         {host.version ? <span className="fs-host-version">{host.version}</span> : null}
       </div>
       {refusal ? <p className="fs-refusal">{POWER_REFUSAL_LABEL[refusal] ?? "스폰 안 받음"}</p> : null}
       {row?.laptop ? <BatterySwitch machine={host.host} allow={row.allow_on_battery} onChanged={onChanged} /> : null}
+      <LiveJobList jobs={jobs} />
+    </div>
+  );
+}
+
+function OtherHostsCard({ jobs, unavailable }: { jobs: FleetStatusActiveJob[]; unavailable: boolean }) {
+  return (
+    <div className="fs-card fs-host fs-other-hosts">
+      <div className="fs-host-head">
+        <span className="fs-host-name">기타 호스트</span>
+      </div>
+      <div className="fs-host-meta">
+        <span title={unavailable ? "활성 작업 수를 알 수 없습니다" : undefined}>
+          활성 작업 <Mono>{unavailable ? "—" : jobs.length}</Mono>
+        </span>
+      </div>
+      <LiveJobList jobs={jobs} showHost />
     </div>
   );
 }
@@ -303,25 +355,52 @@ function HostsSection({
   snapshot,
   power,
   parkedCounts,
+  jobs,
+  truncated,
+  unavailable,
   onChanged,
 }: {
   snapshot: FleetStatusSnapshot;
   power: FleetStatusPower;
   parkedCounts: Map<string, number>;
+  jobs: FleetStatusActiveJob[];
+  truncated: boolean;
+  unavailable: boolean;
   onChanged: () => void;
 }) {
+  const jobsByHost = useMemo(() => {
+    const groups = new Map<string, FleetStatusActiveJob[]>();
+    for (const job of jobs) {
+      const list = groups.get(job.host) ?? [];
+      list.push(job);
+      groups.set(job.host, list);
+    }
+    return groups;
+  }, [jobs]);
+  const knownHosts = useMemo(() => new Set(snapshot.hosts.map((host) => host.host)), [snapshot.hosts]);
+  const otherJobs = useMemo(() => jobs.filter((job) => !knownHosts.has(job.host)), [jobs, knownHosts]);
   return (
     <section className="fs-section" aria-label="호스트">
       <div className="fs-section-header">
         <h2 className="fs-section-title">호스트</h2>
-        <span className="fs-section-note">연결 · 전원 · 스폰 수락 · 레인 사용량</span>
+        <span className="fs-section-note">연결 · 전원 · 스폰 수락 · 레인 사용량 · 활성 작업</span>
       </div>
+      {unavailable ? (
+        <p className="fs-stale" role="status">
+          활성 작업을 불러오지 못했습니다.
+        </p>
+      ) : null}
+      {truncated ? (
+        <p className="fs-jobs-more" role="status">
+          활성 작업 {FLEET_ACTIVE_JOBS_MAX}+개 — 최대 {FLEET_ACTIVE_JOBS_MAX}개만 표시합니다.
+        </p>
+      ) : null}
       {!power.ok ? (
         <p className="fs-stale" role="status">
           실시간 전원 정보를 읽지 못했습니다 ({power.error ?? "unknown"}). 전원 값은 읽기가 성공할 때까지 표시하지 않습니다.
         </p>
       ) : null}
-      {snapshot.hosts.length === 0 ? (
+      {snapshot.hosts.length === 0 && otherJobs.length === 0 ? (
         <p className="fs-empty">기록된 호스트가 없습니다.</p>
       ) : (
         <div className="fs-host-grid">
@@ -331,9 +410,12 @@ function HostsSection({
               host={host}
               live={livePowerFor(power, host.host)}
               parkedCount={parkedCounts.get(host.host) ?? 0}
+              jobs={jobsByHost.get(host.host) ?? []}
+              unavailable={unavailable}
               onChanged={onChanged}
             />
           ))}
+          {otherJobs.length > 0 ? <OtherHostsCard jobs={otherJobs} unavailable={unavailable} /> : null}
         </div>
       )}
     </section>
@@ -542,6 +624,9 @@ function SnapshotView({
   refreshFailed,
   lastOkAt,
   power,
+  activeJobs,
+  activeJobsTruncated,
+  activeJobsUnavailable,
   onChanged,
 }: {
   snapshot: FleetStatusSnapshot;
@@ -549,6 +634,9 @@ function SnapshotView({
   refreshFailed: boolean;
   lastOkAt: number | null;
   power: FleetStatusPower;
+  activeJobs: FleetStatusActiveJob[];
+  activeJobsTruncated: boolean;
+  activeJobsUnavailable: boolean;
   onChanged: () => void;
 }) {
   const snapAge = snapshotAgeSec(snapshot.at) ?? 0;
@@ -582,6 +670,9 @@ function SnapshotView({
         snapshot={snapshot}
         power={refreshFailed ? { ok: false, error: "refresh_failed", hosts: [] } : power}
         parkedCounts={parkedCounts}
+        jobs={refreshFailed ? [] : activeJobs}
+        truncated={refreshFailed ? false : activeJobsTruncated}
+        unavailable={refreshFailed || activeJobsUnavailable}
         onChanged={onChanged}
       />
       <QuotaSection snapshot={snapshot} snapAge={snapAge} />
@@ -640,6 +731,9 @@ export function FleetStatusPage() {
       refreshFailed={failed}
       lastOkAt={at}
       power={data.power}
+      activeJobs={data.active_jobs}
+      activeJobsTruncated={data.active_jobs_truncated}
+      activeJobsUnavailable={data.active_jobs_unavailable === true}
       onChanged={reload}
     />
   );

@@ -18,7 +18,7 @@ server-rendered pages, no htmx, and no SSE stream.
 | `/ui/deploys` | Deploy status (`/ui/api/deploy-pending`) |
 | `/ui/work-status` | Work status: `/ui/api/work-status` default (no `view`) returns the full document, `view=summary` only `generated_at` and `summary` (Home's open-task count), `view=status` the page read with `backlog` empty and `backlog_total` added; backlog pages come from `/ui/api/work-status/backlog` with `project`, `unassigned=true`, `offset`, `limit` (default 50, max 200) |
 | `/ui/waits` | Waits: the five wait sections and the ordinary backlog (`/ui/api/waits`) |
-| `/ui/fleet-status` | Fleet status: hub snapshot, live power, quotas and placement dry run (`/ui/api/fleet-status`; the battery-spawn switch writes `POST /ui/api/nodes/{machine}/battery-spawn`) |
+| `/ui/fleet-status` | Fleet status: hub snapshot, live power, active jobs, quotas and placement dry run (`/ui/api/fleet-status`; the battery-spawn switch writes `POST /ui/api/nodes/{machine}/battery-spawn`) |
 | `/ui/doc/{key}` | Document viewer (`/ui/api/board/doc`, attachments `/ui/api/board/doc/attachments`) |
 
 Supporting routes outside the views are `/ui/files/{sha}` for attachment
@@ -222,6 +222,18 @@ email-or-service route as noted.
   reported), `allow_on_battery` and `power_refusal` (`""`, `on_battery` or
   `power_unknown`). A failed read is `power: {"ok": false, "error": ...}` with
   no hosts, so the page never shows an earlier power value as current.
+
+  The response carries `active_jobs`, `active_jobs_truncated` and (on failure)
+  `active_jobs_unavailable` in both the snapshot and the no-snapshot response.
+  `active_jobs` lists live jobs (`state` `claimed` or `spawned`) across hosts,
+  at most 200, ordered by `host`, `created_at` and `job_id`; each entry has
+  `job_id`, `task_id` (0 when the job has no task), `task_title` (empty when
+  none), `host`, `role`, `profile`, `model`, `state` and UTC `created_at`.
+  `active_jobs_truncated` is true when more live jobs exist. A failed jobs read
+  still answers 200 with `active_jobs: []` and `active_jobs_unavailable: true`,
+  logged as `ui.fleet_jobs_failed`, while the snapshot and power stay
+  available. The page caps its parsed list at 200 entries and refuses a
+  malformed payload.
 
   The snapshot's `parked` list (hk 7317) has three states. `parked` absent or
   `null` means the hub has not reported parks yet; the page shows "not reported"

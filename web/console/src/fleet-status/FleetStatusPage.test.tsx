@@ -5,6 +5,7 @@ import { parseFleetStatus } from "./api";
 import { FleetStatusPage } from "./FleetStatusPage";
 import { goldenSnapshot } from "./fixture";
 import type {
+  FleetStatusActiveJob,
   FleetStatusParked,
   FleetStatusPower,
   FleetStatusPowerHost,
@@ -19,7 +20,13 @@ function serve(body: unknown, status = 200) {
 const LIVE_OK: FleetStatusPower = { ok: true, hosts: [] };
 
 function withSnapshot(snapshot: FleetStatusSnapshot | null, power: FleetStatusPower = LIVE_OK): FleetStatusResponse {
-  return { snapshot, updated_at: snapshot ? "2026-11-15T12:00:30Z" : undefined, power };
+  return {
+    snapshot,
+    updated_at: snapshot ? "2026-11-15T12:00:30Z" : undefined,
+    power,
+    active_jobs: [],
+    active_jobs_truncated: false,
+  };
 }
 
 function powerOf(hosts: FleetStatusPowerHost[]): FleetStatusPower {
@@ -49,6 +56,21 @@ function parkedEntry(overrides: Partial<FleetStatusParked> = {}): FleetStatusPar
     since: "2026-11-29T05:10:02Z",
     next_check_at: "2026-11-29T05:12:02Z",
     urgent: false,
+    ...overrides,
+  };
+}
+
+function activeJob(overrides: Partial<FleetStatusActiveJob> = {}): FleetStatusActiveJob {
+  return {
+    job_id: "job-live-1",
+    task_id: 7274,
+    task_title: "Live fleet task",
+    host: "node-a",
+    role: "worker",
+    profile: "high",
+    model: "model-x",
+    state: "spawned",
+    created_at: "2026-11-15T11:59:00Z",
     ...overrides,
   };
 }
@@ -420,7 +442,12 @@ describe("FleetStatusPage live power", () => {
 
   it("rejects a power_reported_at or power error that is not a string, null included", () => {
     const row = { machine_id: "node-a", laptop: true, power_source: "battery", allow_on_battery: false, power_refusal: "on_battery" };
-    const wire = (host: object) => ({ snapshot: goldenSnapshot, power: { ok: true, hosts: [{ ...row, ...host }] } });
+    const wire = (host: object) => ({
+      snapshot: goldenSnapshot,
+      power: { ok: true, hosts: [{ ...row, ...host }] },
+      active_jobs: [],
+      active_jobs_truncated: false,
+    });
     expect(() => parseFleetStatus(wire({ power_reported_at: 5 }))).toThrow(/power_reported_at/);
     expect(() => parseFleetStatus(wire({ power_reported_at: null }))).toThrow(/power_reported_at/);
     expect(() => parseFleetStatus({ ...withSnapshot(goldenSnapshot), power: { ok: false, error: null, hosts: [] } })).toThrow(
@@ -567,7 +594,12 @@ describe("FleetStatusPage parked spawn requests", () => {
   });
 
   it("refuses a malformed parked entry instead of rendering it as empty", () => {
-    const wire = (parked: unknown) => ({ snapshot: { ...goldenSnapshot, parked }, power: LIVE_OK });
+    const wire = (parked: unknown) => ({
+      snapshot: { ...goldenSnapshot, parked },
+      power: LIVE_OK,
+      active_jobs: [],
+      active_jobs_truncated: false,
+    });
     expect(() => parseFleetStatus(wire([{ ...parkedEntry(), request_id: undefined }]))).toThrow(/parked\[0\]\.request_id/);
     expect(() => parseFleetStatus(wire([{ ...parkedEntry(), urgent: "yes" }]))).toThrow(/parked\[0\]\.urgent/);
     expect(() => parseFleetStatus(wire({}))).toThrow(/parked is not an array/);
@@ -599,7 +631,12 @@ describe("FleetStatusPage parked list contract", () => {
   });
 
   it("refuses a parked entry with no host or no urgent", () => {
-    const wire = (entry: Record<string, unknown>) => ({ snapshot: { ...goldenSnapshot, parked: [entry] }, power: LIVE_OK });
+    const wire = (entry: Record<string, unknown>) => ({
+      snapshot: { ...goldenSnapshot, parked: [entry] },
+      power: LIVE_OK,
+      active_jobs: [],
+      active_jobs_truncated: false,
+    });
     const { host: _host, ...noHost } = parkedEntry();
     const { urgent: _urgent, ...noUrgent } = parkedEntry();
     expect(() => parseFleetStatus(wire(noHost))).toThrow(/parked\[0\]\.host/);
@@ -610,15 +647,152 @@ describe("FleetStatusPage parked list contract", () => {
 
   it("refuses more than 50 parked entries instead of cutting them", () => {
     const many = Array.from({ length: 51 }, (_, i) => parkedEntry({ request_id: `r${i}` }));
-    expect(() => parseFleetStatus({ snapshot: { ...goldenSnapshot, parked: many }, power: LIVE_OK })).toThrow(/parked has more than 50 entries/);
+    expect(() => parseFleetStatus({ snapshot: { ...goldenSnapshot, parked: many }, power: LIVE_OK, active_jobs: [], active_jobs_truncated: false })).toThrow(/parked has more than 50 entries/);
     const fifty = many.slice(0, 50);
-    expect(parseFleetStatus({ snapshot: { ...goldenSnapshot, parked: fifty }, power: LIVE_OK }).snapshot?.parked).toHaveLength(50);
+    expect(parseFleetStatus({ snapshot: { ...goldenSnapshot, parked: fifty }, power: LIVE_OK, active_jobs: [], active_jobs_truncated: false }).snapshot?.parked).toHaveLength(50);
   });
 
   it("refuses a parked string over 256 code points and accepts exactly 256", () => {
-    const wire = (value: string) => ({ snapshot: { ...goldenSnapshot, parked: [parkedEntry({ reason: value })] }, power: LIVE_OK });
+    const wire = (value: string) => ({
+      snapshot: { ...goldenSnapshot, parked: [parkedEntry({ reason: value })] },
+      power: LIVE_OK,
+      active_jobs: [],
+      active_jobs_truncated: false,
+    });
     expect(parseFleetStatus(wire("가".repeat(256))).snapshot?.parked?.[0].reason).toHaveLength(256);
     expect(() => parseFleetStatus(wire("가".repeat(257)))).toThrow(/parked\[0\]\.reason is longer than 256 code points/);
     expect(() => parseFleetStatus(wire("x".repeat(257)))).toThrow(/parked\[0\]\.reason/);
+  });
+});
+
+describe("FleetStatusPage active jobs", () => {
+  it("lists each host's live jobs with a count, Mono job id, task link, role and profile", async () => {
+    serve({
+      ...withSnapshot(goldenSnapshot),
+      active_jobs: [
+        activeJob(),
+        activeJob({
+          job_id: "job-node-b",
+          task_id: 8,
+          task_title: "Node B task",
+          host: "node-b",
+          role: "reviewer",
+          profile: "medium",
+          state: "claimed",
+        }),
+      ],
+    });
+    render(<FleetStatusPage />);
+
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    const cardA = hostCard(hosts, "node-a");
+    const cardB = hostCard(hosts, "node-b");
+    expect(cardA.textContent).toContain("활성 작업 1");
+    expect(cardB.textContent).toContain("활성 작업 1");
+    const jobID = within(cardA).getByText("job-live-1");
+    expect(jobID.className).toContain("hk-mono");
+    expect(within(cardA).getByRole("link", { name: "Live fleet task" }).getAttribute("href")).toBe("/ui/tasks/7274");
+    expect(within(cardA).getByText("worker")).toBeTruthy();
+    expect(within(cardA).getByText("high")).toBeTruthy();
+    expect(within(cardA).queryByText("job-node-b")).toBeNull();
+    expect(within(cardB).getByText("job-node-b")).toBeTruthy();
+    expect(within(cardB).getByRole("link", { name: "Node B task" }).getAttribute("href")).toBe("/ui/tasks/8");
+    expect(within(cardB).getByText("reviewer")).toBeTruthy();
+    expect(within(cardB).getByText("medium")).toBeTruthy();
+  });
+
+  it("lists jobs from hosts without a card in one 기타 호스트 card", async () => {
+    serve({
+      ...withSnapshot(goldenSnapshot),
+      active_jobs: [
+        activeJob(),
+        activeJob({ job_id: "job-ghost-1", host: "ghost-host", task_id: 9, task_title: "Ghost task one" }),
+        activeJob({ job_id: "job-ghost-2", host: "ghost-two", task_id: 10, task_title: "Ghost task two" }),
+      ],
+    });
+    render(<FleetStatusPage />);
+
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    expect([...hosts.querySelectorAll(".fs-host-name")].map((el) => el.textContent)).toEqual(["node-a", "node-b", "기타 호스트"]);
+    const other = hostCard(hosts, "기타 호스트");
+    expect(other.textContent).toContain("활성 작업 2");
+    expect(within(other).getByText("ghost-host")).toBeTruthy();
+    expect(within(other).getByText("ghost-two")).toBeTruthy();
+    expect(within(other).getByText("job-ghost-1")).toBeTruthy();
+    expect(within(other).getByText("job-ghost-2")).toBeTruthy();
+    expect(within(other).getByRole("link", { name: "Ghost task one" }).getAttribute("href")).toBe("/ui/tasks/9");
+    expect(within(other).getByRole("link", { name: "Ghost task two" }).getAttribute("href")).toBe("/ui/tasks/10");
+    expect(within(hostCard(hosts, "node-a")).queryByText("job-ghost-1")).toBeNull();
+  });
+
+  it("shows a short notice when active_jobs_unavailable is true", async () => {
+    serve({
+      ...withSnapshot(goldenSnapshot),
+      active_jobs: [],
+      active_jobs_unavailable: true,
+    });
+    render(<FleetStatusPage />);
+
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    expect(within(hosts).getByText("활성 작업을 불러오지 못했습니다.")).toBeTruthy();
+    expect(within(hosts).getByText("node-a")).toBeTruthy();
+    const cardA = hostCard(hosts, "node-a");
+    expect(cardA.textContent).toContain("활성 작업 —");
+    expect(cardA.textContent).not.toContain("활성 작업 0");
+  });
+
+  it("hides earlier active jobs and marks their count unknown when a refresh fails", async () => {
+    serve({
+      ...withSnapshot(goldenSnapshot),
+      active_jobs: [activeJob()],
+    });
+    render(<FleetStatusPage />);
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    expect(within(hostCard(hosts, "node-a")).getByText("job-live-1")).toBeTruthy();
+
+    serve({ error: "internal_error" }, 500);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(within(hostCard(hosts, "node-a")).queryByText("job-live-1")).toBeNull());
+    expect(within(hosts).getByText("활성 작업을 불러오지 못했습니다.")).toBeTruthy();
+    const cardA = hostCard(hosts, "node-a");
+    expect(cardA.textContent).toContain("활성 작업 —");
+    expect(cardA.textContent).not.toContain("활성 작업 0");
+  });
+
+  it("shows 200+ when active_jobs_truncated is set", async () => {
+    serve({
+      ...withSnapshot(goldenSnapshot),
+      active_jobs: [],
+      active_jobs_truncated: true,
+    });
+    render(<FleetStatusPage />);
+
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    expect(within(hosts).getByText(/200\+/)).toBeTruthy();
+  });
+
+  it("rejects malformed active_jobs payloads instead of rendering them as empty", () => {
+    const base = withSnapshot(goldenSnapshot);
+    expect(() => parseFleetStatus({ ...base, active_jobs: undefined })).toThrow(/active_jobs is not an array/);
+    expect(() => parseFleetStatus({ ...base, active_jobs: {} })).toThrow(/active_jobs is not an array/);
+    expect(() => parseFleetStatus({ ...base, active_jobs: [{ ...activeJob(), job_id: undefined }] })).toThrow(/active_jobs\[0\]\.job_id/);
+    expect(() => parseFleetStatus({ ...base, active_jobs: [{ ...activeJob(), task_title: 7 }] })).toThrow(/active_jobs\[0\]\.task_title/);
+    expect(() => parseFleetStatus({ ...base, active_jobs: [{ ...activeJob(), task_id: "7274" }] })).toThrow(/active_jobs\[0\]\.task_id/);
+    expect(() => parseFleetStatus({ ...base, active_jobs: [{ ...activeJob(), task_id: -1 }] })).toThrow(/active_jobs\[0\]\.task_id/);
+    expect(() => parseFleetStatus({ ...base, active_jobs: [{ ...activeJob(), state: "completed" }] })).toThrow(/active_jobs\[0\]\.state/);
+    expect(() => parseFleetStatus({ ...base, active_jobs: [{ ...activeJob(), created_at: null }] })).toThrow(/active_jobs\[0\]\.created_at/);
+    expect(() => parseFleetStatus({ ...base, active_jobs_truncated: "yes" })).toThrow(/active_jobs_truncated/);
+    expect(() => parseFleetStatus({ ...base, active_jobs_unavailable: null })).toThrow(/active_jobs_unavailable/);
+    const many = Array.from({ length: 201 }, (_, i) => activeJob({ job_id: `job-${i}` }));
+    expect(() => parseFleetStatus({ ...base, active_jobs: many })).toThrow(/active_jobs has more than 200 entries/);
+    expect(parseFleetStatus({ ...base, active_jobs: many.slice(0, 200) }).active_jobs).toHaveLength(200);
+    const noSnapshot = parseFleetStatus({ ...withSnapshot(null), active_jobs: [activeJob()], active_jobs_truncated: false });
+    expect(noSnapshot.snapshot).toBeNull();
+    expect(noSnapshot.active_jobs).toHaveLength(1);
   });
 });

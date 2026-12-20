@@ -189,12 +189,15 @@ The page polls `/ui/api/fleet-status` every 60 seconds and shows the hub snapsho
 with its assembly time and age, then four sections: 사람이 필요한 대기 스폰 (parked
 spawn requests with host, reason, fix, job and owner lane; not reported, none
 and a non-empty list are distinct, and a capped list says at most 50 are
-shown), 호스트 (connection, live power, spawn acceptance, lane usage, and the
-배터리에서도 스폰 수락 switch on laptops, which writes
+shown), 호스트 (connection, live power, spawn acceptance, lane usage and each
+host's live jobs — job id in `Mono`, task title linked to `/ui/tasks/<id>`,
+role and profile — with a count; jobs whose host has no card sit in one 기타
+호스트 card, a failed jobs read shows a short notice, and a truncated list
+shows 200+; the 배터리에서도 스폰 수락 switch on laptops writes
 `POST /ui/api/nodes/{machine}/battery-spawn`), 호스트별 쿼터 (account, window
 utilization, freshness and selected grade) and 지금 배정된다면 (the current
 dry-run placement per grade, changing nothing). A failed refresh keeps the last
-snapshot with a warning and hides the live power values; until the hub records a
+snapshot with a warning and hides the live power values and live jobs; until the hub records a
 snapshot the page says so.
 
 ## Task record and document viewer
