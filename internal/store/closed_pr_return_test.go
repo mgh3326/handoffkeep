@@ -259,3 +259,108 @@ func TestReturnTaskFromClosedChangesRule(t *testing.T) {
 		t.Fatalf("return with an open change changed the task: state=%s events %d -> %d", after.State, len(before.Events), len(after.Events))
 	}
 }
+
+// TestClosedPRStateWriteLeavesTaskAwaitingDecisionReviewing (hk 9499): a
+// reviewing task whose awaiting flag was set by a blocking decision request
+// stays in reviewing when its only implements change closes; the flag, the
+// open request and its decision_requests row stay, no transition event is
+// added, and the manual return reports changed=false.
+func TestClosedPRStateWriteLeavesTaskAwaitingDecisionReviewing(t *testing.T) {
+	s := schemaStore(t, "closed_pr_decision")
+	ctx := t.Context()
+	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	prn := 9112
+	linkPRToTask(t, s, x.ID, prn)
+	in := decisionInput()
+	in.Block = true
+	req, err := s.RecordDecisionRequest(ctx, x.ID, "director-1", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := stateOf(t, s, x.ID)
+	if !before.AwaitingDecision || before.Refs.DecisionRequest == nil || before.Refs.DecisionRequest.ID != req.Request.ID || before.Refs.DecisionRequest.Status != DecisionRequestOpen {
+		t.Fatalf("setup: awaiting=%t request=%+v", before.AwaitingDecision, before.Refs.DecisionRequest)
+	}
+	res := applyClosedState(t, s, prn, time.Now().UTC())
+	if !res.Sections[SectionState].Applied {
+		t.Fatalf("closed write not applied: %+v", res)
+	}
+	got := stateOf(t, s, x.ID)
+	if got.State != StateReviewing || !got.AwaitingDecision || got.ClaimedBy != before.ClaimedBy || got.Refs.JobID != before.Refs.JobID || got.Refs.PR != before.Refs.PR {
+		t.Fatalf("task awaiting a decision after closed write: state=%s awaiting=%t claim=%q refs=%+v", got.State, got.AwaitingDecision, got.ClaimedBy, got.Refs)
+	}
+	if got.Refs.DecisionRequest == nil || got.Refs.DecisionRequest.ID != req.Request.ID || got.Refs.DecisionRequest.Status != DecisionRequestOpen {
+		t.Fatalf("decision request after closed write: %+v", got.Refs.DecisionRequest)
+	}
+	if len(got.Events) != len(before.Events) || len(returnTransitions(got)) != 0 {
+		t.Fatalf("closed write added events: %d -> %d returns=%d", len(before.Events), len(got.Events), len(returnTransitions(got)))
+	}
+	var status string
+	if err := s.pool.QueryRow(ctx, `SELECT status FROM decision_requests WHERE task_id=$1 AND source=$2 AND source_ref=$3`, x.ID, DecisionSourceTaskRequest, req.Request.ID).Scan(&status); err != nil || status != DecisionStatusOpen {
+		t.Fatalf("decision_requests row status=%q err=%v, want open", status, err)
+	}
+	again, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator", "")
+	if err != nil || changed || again.State != StateReviewing || !again.AwaitingDecision {
+		t.Fatalf("manual return while awaiting: state=%s changed=%t awaiting=%t err=%v", again.State, changed, again.AwaitingDecision, err)
+	}
+	if after := stateOf(t, s, x.ID); after.State != StateReviewing || !after.AwaitingDecision || after.Refs.DecisionRequest == nil || after.Refs.DecisionRequest.Status != DecisionRequestOpen || len(after.Events) != len(before.Events) {
+		t.Fatalf("manual return while awaiting changed the task: state=%s awaiting=%t request=%+v events %d -> %d", after.State, after.AwaitingDecision, after.Refs.DecisionRequest, len(before.Events), len(after.Events))
+	}
+}
+
+// TestReturnTaskFromClosedChangesLeavesOpenDecisionRequestReviewing (hk 9499):
+// an open structured decision request keeps a reviewing task in reviewing even
+// when its awaiting flag is clear; changed is false and nothing changes.
+func TestReturnTaskFromClosedChangesLeavesOpenDecisionRequestReviewing(t *testing.T) {
+	s := schemaStore(t, "closed_pr_open_request")
+	ctx := t.Context()
+	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	prn := 9113
+	linkPRToTask(t, s, x.ID, prn)
+	if _, err := s.pool.Exec(ctx, `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=$1`, prn); err != nil {
+		t.Fatal(err)
+	}
+	req, err := s.RecordDecisionRequest(ctx, x.ID, "director-1", decisionInput())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := stateOf(t, s, x.ID)
+	if before.AwaitingDecision || before.Refs.DecisionRequest == nil || before.Refs.DecisionRequest.ID != req.Request.ID || before.Refs.DecisionRequest.Status != DecisionRequestOpen {
+		t.Fatalf("setup: awaiting=%t request=%+v", before.AwaitingDecision, before.Refs.DecisionRequest)
+	}
+	got, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator", "")
+	if err != nil || changed || got.State != StateReviewing {
+		t.Fatalf("return with an open request: state=%s changed=%t err=%v", got.State, changed, err)
+	}
+	if after := stateOf(t, s, x.ID); after.State != StateReviewing || after.AwaitingDecision || after.Refs.DecisionRequest == nil || after.Refs.DecisionRequest.ID != req.Request.ID || after.Refs.DecisionRequest.Status != DecisionRequestOpen || len(after.Events) != len(before.Events) {
+		t.Fatalf("open-request return changed the task: state=%s awaiting=%t request=%+v events %d -> %d", after.State, after.AwaitingDecision, after.Refs.DecisionRequest, len(before.Events), len(after.Events))
+	}
+}
+
+// TestReturnTaskFromClosedChangesLeavesFlaggedTaskReviewing (hk 9499): an
+// awaiting_decision flag without a structured request also keeps a reviewing
+// task in reviewing when its only implements change is closed.
+func TestReturnTaskFromClosedChangesLeavesFlaggedTaskReviewing(t *testing.T) {
+	s := schemaStore(t, "closed_pr_flag_only")
+	ctx := t.Context()
+	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	prn := 9114
+	linkPRToTask(t, s, x.ID, prn)
+	if _, err := s.pool.Exec(ctx, `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=$1`, prn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.TransitionTask(ctx, x.ID, "needs_decision", "operator", "which way?", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	before := stateOf(t, s, x.ID)
+	if !before.AwaitingDecision || before.Refs.DecisionRequest != nil {
+		t.Fatalf("setup: awaiting=%t request=%+v", before.AwaitingDecision, before.Refs.DecisionRequest)
+	}
+	got, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator", "")
+	if err != nil || changed || got.State != StateReviewing || !got.AwaitingDecision {
+		t.Fatalf("return of a flagged task: state=%s changed=%t awaiting=%t err=%v", got.State, changed, got.AwaitingDecision, err)
+	}
+	if after := stateOf(t, s, x.ID); after.State != StateReviewing || !after.AwaitingDecision || len(after.Events) != len(before.Events) {
+		t.Fatalf("flagged-task return changed the task: state=%s awaiting=%t events %d -> %d", after.State, after.AwaitingDecision, len(before.Events), len(after.Events))
+	}
+}
