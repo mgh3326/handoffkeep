@@ -168,6 +168,9 @@ func TestAgentSendFilesRequestForTargetService(t *testing.T) {
 	if len(targetInbox.Requests) != 1 || targetInbox.Requests[0].Task.ID != out.TaskID {
 		t.Fatalf("target agent_inbox = %+v, want only task %d", targetInbox.Requests, out.TaskID)
 	}
+	if got := targetInbox.Requests[0]; got.Origin != "agent" || got.RequestedBy != "agent:dots" {
+		t.Fatalf("agent request origin=%q requested_by=%q, want agent/agent:dots", got.Origin, got.RequestedBy)
+	}
 	senderInbox := callTool[dotsInboxOut](t, sender, "agent_inbox", map[string]any{})
 	if len(senderInbox.Requests) != 0 {
 		t.Fatalf("sender agent_inbox = %+v, want empty", senderInbox.Requests)

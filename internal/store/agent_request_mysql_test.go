@@ -76,3 +76,78 @@ func TestAgentRequestMySQL(t *testing.T) {
 		t.Fatalf("eleventh request err=%v, want agent_send_limit", err)
 	}
 }
+
+// TestAgentRequestGuardrailsMySQL runs the second-hop and rolling rate-limit
+// branches against MySQL, including the Go-time comparison and a send after
+// the window.
+func TestAgentRequestGuardrailsMySQL(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, testdb.MySQLDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	n := strconv.FormatInt(time.Now().UnixNano(), 10)
+	project, design := "agentreq-guard-mysql-"+n, "agentreq-guard-mysql-design-"+n
+	if _, err := s.AddTaskProject(ctx, project, "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetProjectDesignLane(ctx, project, design, "tester", "agent request guardrails mysql test"); err != nil {
+		t.Fatal(err)
+	}
+	write := func(service, key string) MCPWrite {
+		return MCPWrite{
+			Tool: "agent_send", Actor: "operator:agentreq-mysql-guard@example.com", Channel: "chatgpt",
+			Author: service, Service: service, Key: key,
+		}
+	}
+
+	incomingIn := agentRequestInput(project, "MySQL hop incoming", "mysql-guard-hop-in-"+n)
+	incoming, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, incomingIn, write(MCPServiceDots, incomingIn.IdempotencyKey))
+	if err != nil || replayed {
+		t.Fatalf("incoming replayed=%v err=%v", replayed, err)
+	}
+	agentRequestStart(t, s, MCPServiceDuet, incoming.ID, "mysql-guard-hop-start-"+n)
+	duetIn := agentRequestInput(project, "MySQL duet blocked", "mysql-guard-hop-duet-"+n)
+	duetIn.TargetService = MCPServiceDots
+	_, _, err = s.CreateAgentRequest(ctx, MCPServiceDuet, duetIn, write(MCPServiceDuet, duetIn.IdempotencyKey))
+	if !errors.Is(err, ErrDotsRequestInvalid) || !strings.HasPrefix(err.Error(), ErrDotsRequestInvalid.Error()+": agent_send_hop_limit:") {
+		t.Fatalf("hop refusal err=%v, want agent_send_hop_limit", err)
+	}
+	if _, err := s.TransitionTask(ctx, incoming.ID, StateDropped, "tester", "settled for mysql hop test", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	afterIn := agentRequestInput(project, "MySQL duet after settle", "mysql-guard-hop-after-"+n)
+	afterIn.TargetService = MCPServiceDots
+	if task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDuet, afterIn, write(MCPServiceDuet, afterIn.IdempotencyKey)); err != nil || replayed || task.ID == 0 {
+		t.Fatalf("send after settle replayed=%v task=%+v err=%v", replayed, task, err)
+	}
+
+	for i := range agentSendRateLimit {
+		in := agentRequestInput(project, fmt.Sprintf("MySQL rate request %d", i), fmt.Sprintf("mysql-guard-rate-%s-%d", n, i))
+		in.TargetService = MCPServicePickle
+		task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceMuse, in, write(MCPServiceMuse, in.IdempotencyKey))
+		if err != nil || replayed {
+			t.Fatalf("rate request %d replayed=%v err=%v", i, replayed, err)
+		}
+		if _, err := s.TransitionTask(ctx, task.ID, StateDropped, "tester", "settled for mysql rate test", nil, ""); err != nil {
+			t.Fatalf("settle rate request %d: %v", i, err)
+		}
+	}
+	blockedIn := agentRequestInput(project, "MySQL rate request 20", "mysql-guard-rate-"+n+"-20")
+	blockedIn.TargetService = MCPServicePickle
+	if _, _, err := s.CreateAgentRequest(ctx, MCPServiceMuse, blockedIn, write(MCPServiceMuse, blockedIn.IdempotencyKey)); !errors.Is(err, ErrDotsRequestInvalid) || !strings.HasPrefix(err.Error(), ErrDotsRequestInvalid.Error()+": agent_send_rate_limit:") {
+		t.Fatalf("21st send err=%v, want agent_send_rate_limit", err)
+	}
+	if _, err := s.db().Exec(ctx, s.q(
+		`UPDATE tasks SET created_at=$2 WHERE created_by=$1`,
+		`UPDATE tasks SET created_at=? WHERE created_by=?`),
+		agentSendCreator(MCPServiceMuse), time.Now().UTC().Add(-(agentSendRateWindow + time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	afterRateIn := agentRequestInput(project, "MySQL rate request after window", "mysql-guard-rate-"+n+"-after")
+	afterRateIn.TargetService = MCPServicePickle
+	if task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceMuse, afterRateIn, write(MCPServiceMuse, afterRateIn.IdempotencyKey)); err != nil || replayed || task.ID == 0 {
+		t.Fatalf("send after window replayed=%v task=%+v err=%v", replayed, task, err)
+	}
+}

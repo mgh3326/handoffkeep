@@ -130,10 +130,10 @@ type preparedDotsRequest struct {
 	item                                       triageItem
 	taskLane, requesterLane, sourceRef, digest string
 	// agentSend is set only by CreateAgentRequest: the sending service is
-	// recorded in tasks.created_by as agent:<service>, the open-request cap is
-	// enforced, and the owner-lane notice and MCP audit row commit with the task.
-	// createDotsRequestTx receives by = agent:<service> so created_by and the
-	// source event carry it.
+	// recorded in tasks.created_by as agent:<service>, the second-hop, rate
+	// and open-request limits are enforced, and the owner-lane notice and MCP
+	// audit row commit with the task. createDotsRequestTx receives by =
+	// agent:<service> so created_by and the source event carry it.
 	agentSend *agentSendRecord
 }
 
@@ -299,10 +299,11 @@ func (s *Store) createDotsRequestTx(ctx context.Context, tx transaction, by stri
 			return existing, true, nil
 		}
 	}
-	// The cap is checked only for a new request: a replay above already
-	// returned the first task and must neither be refused nor write anything.
+	// Every agent_send guardrail is checked only for a new request: a replay
+	// above already returned the first task and must neither be refused nor
+	// write anything.
 	if request.agentSend != nil {
-		if err := s.checkAgentSendLimitTx(ctx, tx, request.agentSend.service); err != nil {
+		if err := s.checkAgentSendGuardsTx(ctx, tx, request.agentSend.service); err != nil {
 			return Task{}, false, err
 		}
 	}
