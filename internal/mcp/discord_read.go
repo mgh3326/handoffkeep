@@ -141,7 +141,7 @@ func registerDiscordReadTools(s *gmcp.Server, cfg DiscordReadConfig) {
 				item["truncated"] = true
 			}
 			trial := append(append([]map[string]any{}, messages...), item)
-			b, _ := json.Marshal(map[string]any{"messages": trial, "reference_data": true, "notice": discordReadNotice})
+			b, _ := json.Marshal(map[string]any{"messages": trial, "next_before": m.ID, "truncated": true, "reference_data": true, "notice": discordReadNotice})
 			if len(b) > 256<<10 {
 				truncated = true
 				break

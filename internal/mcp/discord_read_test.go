@@ -103,6 +103,13 @@ func TestDiscordReadMessagesAllowlistPagingAndRedaction(t *testing.T) {
 	if len(msgs) == 0 {
 		t.Fatalf("messages=%d", len(msgs))
 	}
+	if out["next_before"] != msgs[len(msgs)-1].(map[string]any)["id"] || out["truncated"] != true {
+		t.Fatalf("paging and truncation=%#v", out)
+	}
+	encoded, _ := json.Marshal(out)
+	if len(encoded) > 256<<10 {
+		t.Fatalf("response is %d bytes", len(encoded))
+	}
 	m := msgs[0].(map[string]any)
 	if len(m["content"].(string)) != 4000 || m["truncated"] != true {
 		t.Fatalf("content shape=%#v", m)
