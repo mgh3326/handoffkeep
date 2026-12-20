@@ -145,6 +145,74 @@ describe("Work", () => {
     await waitFor(() => expect(screen.getByText(/Example task/)).toBeTruthy());
     expect(detailCalls).toBe(2);
   });
+  it("starts comments and attachments while detail is still pending", async () => {
+    let resolveDetail!: (response: Response) => void;
+    const requested: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      requested.push(url);
+      if (url.includes("/attachments")) return Promise.resolve(json({ attachments: [], truncated: false }));
+      if (url.includes("/comments")) return Promise.resolve(json({ comments: [], truncated: false }));
+      return new Promise<Response>(resolve => { resolveDetail = resolve; });
+    }));
+    render(<TaskRecord id={101} />);
+    await waitFor(() => {
+      expect(requested.some(url => url.includes("/comments"))).toBe(true);
+      expect(requested.some(url => url.includes("/attachments"))).toBe(true);
+    });
+    expect(requested.some(url => url.endsWith("/tasks/101"))).toBe(true);
+    await act(async () => { resolveDetail(json(detail)); });
+    expect(await screen.findByText(/Example task/)).toBeTruthy();
+  });
+  it("keeps comments that settle before detail and requests each once", async () => {
+    let resolveDetail!: (response: Response) => void;
+    let resolveComments!: (response: Response) => void;
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("/attachments")) return Promise.resolve(json({ attachments: [], truncated: false }));
+      if (url.includes("/comments")) return new Promise<Response>(resolve => { resolveComments = resolve; });
+      return new Promise<Response>(resolve => { resolveDetail = resolve; });
+    }));
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByText("Loading…")).toBeTruthy();
+    await act(async () => {
+      resolveComments(json({ comments: [{ id: 2, task_id: 101, body: "먼저 도착한 댓글", author: "worker", created_at: "2026-11-05T02:00:00Z" }], truncated: false }));
+    });
+    expect(screen.queryByText("먼저 도착한 댓글")).toBeNull();
+    await act(async () => { resolveDetail(json(detail)); });
+    expect(await screen.findByText("먼저 도착한 댓글")).toBeTruthy();
+    expect(calls.filter(url => url.includes("/comments"))).toHaveLength(1);
+    expect(calls.filter(url => url.includes("/attachments"))).toHaveLength(1);
+    expect(calls.filter(url => url.endsWith("/tasks/101"))).toHaveLength(1);
+  });
+  it("shows the comments alert beside a good detail when comments fail", async () => {
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/attachments")) return Promise.resolve(json({ attachments: [], truncated: false }));
+      if (url.includes("/comments")) return Promise.reject(new Error("offline"));
+      return Promise.resolve(json(detail));
+    }));
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByText("댓글을 불러오지 못했습니다.")).toBeTruthy();
+    expect(screen.getByText(/Example task/)).toBeTruthy();
+    expect(screen.queryByText("불러오지 못함")).toBeNull();
+  });
+  it("still shows the missing-task message and makes all three requests on detail 404", async () => {
+    const requested: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      requested.push(url);
+      if (url.includes("/attachments")) return Promise.resolve(json({ attachments: [], truncated: false }));
+      if (url.includes("/comments")) return Promise.resolve(json({ comments: [], truncated: false }));
+      return Promise.resolve(new Response("", { status: 404 }));
+    }));
+    render(<TaskRecord id={999} />);
+    expect(await screen.findByText("#999 없음")).toBeTruthy();
+    expect(requested.some(url => url.includes("/comments"))).toBe(true);
+    expect(requested.some(url => url.includes("/attachments"))).toBe(true);
+  });
 });
 
 it("W13 keeps the existing routes available", async () => {
