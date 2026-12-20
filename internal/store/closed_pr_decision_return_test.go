@@ -38,6 +38,16 @@ func TestResolveDecisionReturnsReviewingTaskAfterItsOnlyImplementsPRClosed(t *te
 	if len(returnTransitions(got)) != 1 {
 		t.Fatalf("closed PR return transitions=%d, want 1", len(returnTransitions(got)))
 	}
+	var taskXID, resolutionXID string
+	if err := s.pool.QueryRow(t.Context(), `SELECT xmin::text FROM tasks WHERE id=$1`, x.ID).Scan(&taskXID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pool.QueryRow(t.Context(), `SELECT xmin::text FROM decision_resolutions WHERE task_id=$1`, x.ID).Scan(&resolutionXID); err != nil {
+		t.Fatal(err)
+	}
+	if taskXID != resolutionXID {
+		t.Fatalf("task return tx=%s, decision resolution tx=%s; want one transaction", taskXID, resolutionXID)
+	}
 }
 
 // TestResolveDecisionReplayDoesNotReturnANewerWorkCycle verifies a replay of
