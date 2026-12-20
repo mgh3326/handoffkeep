@@ -1,7 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { fetchBoardTasks, fetchTaskDetail } from "../shared/boardApi";
 import type { BoardTask } from "../shared/boardTypes";
+import { STORAGE_KEYS, writeStored } from "../shared/storage";
 import { TaskRecord } from "./TaskRecord";
 import { inView } from "./views";
 import { navKey } from "../app/routes";
@@ -16,10 +17,15 @@ const csrfMeta = (value = "fixture") => {
   meta.content = value;
   document.head.append(meta);
 };
+beforeEach(() => {
+  writeStored(STORAGE_KEYS.taskSections, "{}");
+});
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   document.querySelector('meta[name="hk-csrf"]')?.remove();
+  writeStored(STORAGE_KEYS.taskSections, "{}");
+  window.history.replaceState(null, "", "/ui");
 });
 
 describe("Work", () => {
@@ -410,4 +416,175 @@ it("keeps comment text and shows the error when the write fails", async () => {
   expect(screen.getByRole("alert").textContent).toBe("코멘트가 너무 깁니다.");
   expect(textarea.value).toBe("너무 긴 코멘트");
   expect(fetcher.mock.calls.filter(call => String(call[0]).endsWith("/comments") && !(call[1] as RequestInit | undefined)?.method)).toHaveLength(1);
+});
+
+function stubRecord(overrides: Record<string, unknown> = {}, options: { comments?: unknown[]; afterPostComments?: unknown[] } = {}) {
+  let comments = options.comments ?? [];
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === "POST") {
+      comments = options.afterPostComments ?? comments;
+      return new Response(JSON.stringify({ id: 999, task_id: 101, body: "posted", author: "operator", created_at: "2026-11-05T05:00:00Z" }), { status: 201 });
+    }
+    if (url.endsWith("/attachments")) return json({ attachments: [], truncated: false });
+    if (url.endsWith("/comments")) return json({ comments, truncated: false });
+    const taskID = Number(url.match(/\/tasks\/(\d+)$/)?.[1] ?? 101);
+    const taskOverride = (overrides.task as Record<string, unknown> | undefined) ?? {};
+    return json({ ...detail, ...overrides, task: { ...task, id: taskID, ...taskOverride } });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  return fetcher;
+}
+
+const makeOrigin = (i: number) => ({ provider: "github", namespace: "example/repo", display_ref: `#${i + 1}`, url: `https://example.com/${i + 1}` });
+const makeJob = (i: number) => ({ job_id: `job-${i}`, role: "worker", state: "spawned", host: "host", family: "openai", profile: "p", model: "m", harness: null, effort: null, skills: [], skills_supported: true, claimed_at: null, spawned_at: null, ready_at: null, ended_at: null, end_reason: null, diff_stat: null, report_doc: "", run: { what: "모델 m", why: "선택 이유 기록 없음", others: [], result: "상태 실행 중", selection_recorded: false } });
+const makeComment = (i: number, body = `댓글-${String(i).padStart(2, "0")}`, created_at = new Date(Date.UTC(2026, 10, 5, 1, i, 0)).toISOString()) => ({ id: i, task_id: 101, body, author: "worker", created_at });
+const detailsFor = (title: string) => {
+  const heading = screen.getByRole("heading", { name: title });
+  const details = heading.closest("details");
+  expect(details).not.toBeNull();
+  return details as HTMLDetailsElement;
+};
+
+describe("TaskRecord sections", () => {
+  it("starts every section open except 출처, 문서 and 작업 실행 over five items", async () => {
+    stubRecord({
+      body: "본문 내용",
+      origins: Array.from({ length: 6 }, (_, i) => makeOrigin(i)),
+      documents: Array.from({ length: 6 }, (_, i) => ({ key: `reports/${i}`, kind: "report", origin_class: "job" })),
+      jobs: Array.from({ length: 6 }, (_, i) => makeJob(i)),
+    });
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByRole("heading", { name: "본문" })).toBeTruthy();
+    expect(detailsFor("본문").open).toBe(true);
+    expect(detailsFor("종료 근거").open).toBe(true);
+    expect(detailsFor("출처").open).toBe(false);
+    expect(detailsFor("문서").open).toBe(false);
+    expect(detailsFor("작업 실행").open).toBe(false);
+    expect(detailsFor("소요 시간").open).toBe(true);
+    expect(detailsFor("타임라인").open).toBe(true);
+  });
+
+  it("keeps the three large-default sections open at exactly five items", async () => {
+    stubRecord({
+      origins: Array.from({ length: 5 }, (_, i) => makeOrigin(i)),
+      documents: Array.from({ length: 5 }, (_, i) => ({ key: `reports/${i}`, kind: "report", origin_class: "job" })),
+      jobs: Array.from({ length: 5 }, (_, i) => makeJob(i)),
+    });
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByRole("heading", { name: "출처" })).toBeTruthy();
+    expect(detailsFor("출처").open).toBe(true);
+    expect(detailsFor("문서").open).toBe(true);
+    expect(detailsFor("작업 실행").open).toBe(true);
+  });
+
+  it("remembers a toggled section by title on another task", async () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value); },
+      removeItem: (key: string) => { values.delete(key); },
+    });
+    const overrides = { body: "본문 내용", origins: Array.from({ length: 6 }, (_, i) => makeOrigin(i)) };
+    const fetcher = stubRecord(overrides);
+    const { unmount } = render(<TaskRecord id={101} />);
+    expect(await screen.findByRole("heading", { name: "본문" })).toBeTruthy();
+    expect(detailsFor("본문").open).toBe(true);
+    expect(detailsFor("출처").open).toBe(false);
+    fireEvent.click(detailsFor("본문").querySelector("summary")!);
+    fireEvent.click(detailsFor("출처").querySelector("summary")!);
+    expect(detailsFor("본문").open).toBe(false);
+    expect(detailsFor("출처").open).toBe(true);
+    expect(JSON.parse(values.get(STORAGE_KEYS.taskSections) ?? "{}")).toEqual({ "본문": false, "출처": true });
+
+    unmount();
+    render(<TaskRecord id={102} />);
+    await waitFor(() => expect(fetcher.mock.calls.some(call => String(call[0]).endsWith("/tasks/102"))).toBe(true));
+    expect(await screen.findByRole("heading", { name: "본문" })).toBeTruthy();
+    expect(detailsFor("본문").open).toBe(false);
+    expect(detailsFor("출처").open).toBe(true);
+  });
+
+  it("groups documents by their first key segment with counts and keeps doc refs after the groups", async () => {
+    stubRecord({
+      documents: [
+        { key: "task-body/one", kind: "doc", origin_class: "job" },
+        { key: "reports/b", kind: "report", origin_class: "job" },
+        { key: "brief/x", kind: "note", origin_class: "" },
+        { key: "reports/a", kind: "report", origin_class: "job" },
+        { key: "brief/y", kind: "note", origin_class: "" },
+      ],
+      doc_refs: [{ key: "tbls/example/doc", kind: "design", origin_class: "" }],
+    });
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByRole("heading", { name: "문서" })).toBeTruthy();
+    const docs = detailsFor("문서");
+    expect(within(docs).getByText("6건")).toBeTruthy();
+    const groupHeadings = within(docs).getAllByRole("heading", { level: 3 });
+    expect(groupHeadings.map(heading => heading.textContent)).toEqual(["brief 2개", "reports 2개", "task-body 1개"]);
+    const brief = groupHeadings[0].closest(".work-doc-group") as HTMLElement;
+    expect(within(brief).getAllByRole("link").map(link => link.textContent)).toEqual(["brief/x", "brief/y"]);
+    const reports = groupHeadings[1].closest(".work-doc-group") as HTMLElement;
+    expect(within(reports).getAllByRole("link").map(link => link.textContent)).toEqual(["reports/b", "reports/a"]);
+    expect(Array.from(docs.querySelectorAll("a")).map(link => link.textContent)).toEqual([
+      "brief/x", "brief/y", "reports/b", "reports/a", "task-body/one", "tbls/example/doc",
+    ]);
+    expect(within(docs).getByText(/design · 참조/)).toBeTruthy();
+    expect(within(screen.getByRole("navigation", { name: "구획별 건수" })).getByRole("link", { name: "문서 6건" }).getAttribute("href")).toMatch(/^#task-sec-\d+$/);
+  });
+
+  it("links each rendered section from the nav and opens a closed section from its link", async () => {
+    stubRecord({ origins: Array.from({ length: 6 }, (_, i) => makeOrigin(i)) });
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByRole("heading", { name: "출처" })).toBeTruthy();
+    const nav = screen.getByRole("navigation", { name: "구획별 건수" });
+    const links = within(nav).getAllByRole("link");
+    expect(links.map(link => link.textContent)).toEqual(["종료 근거", "출처 6건", "문서 0건", "첨부 0건", "변경 0건", "작업 실행 0건", "소요 시간", "타임라인 0건"]);
+    for (const [index, link] of links.entries()) {
+      const href = link.getAttribute("href")!;
+      expect(href).toBe(`#task-sec-${index + 1}`);
+      expect(document.getElementById(href.slice(1))).not.toBeNull();
+    }
+    const sourceDetails = detailsFor("출처");
+    expect(sourceDetails.open).toBe(false);
+    fireEvent.click(within(nav).getByRole("link", { name: "출처 6건" }));
+    expect(sourceDetails.open).toBe(true);
+  });
+
+  it("shows the latest 20 timeline items and reveals the rest with 이전 N개 보기", async () => {
+    stubRecord({}, { comments: Array.from({ length: 25 }, (_, i) => makeComment(i + 1)) });
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByText("댓글-25")).toBeTruthy();
+    expect(screen.queryByText("댓글-05")).toBeNull();
+    expect(screen.getByText("댓글-06")).toBeTruthy();
+    const timeline = detailsFor("타임라인");
+    expect(within(timeline).getAllByText(/^댓글-\d{2}$/)).toHaveLength(20);
+    expect(within(timeline).getByText("25건")).toBeTruthy();
+    expect(timeline.lastElementChild?.className).toBe("work-comment-form");
+    const more = within(timeline).getByRole("button", { name: "이전 5개 보기" });
+    fireEvent.click(more);
+    expect(screen.getByText("댓글-05")).toBeTruthy();
+    expect(within(timeline).getAllByText(/^댓글-\d{2}$/)).toHaveLength(25);
+    expect(within(timeline).queryByRole("button", { name: "이전 5개 보기" })).toBeNull();
+    expect(timeline.lastElementChild?.className).toBe("work-comment-form");
+  });
+
+  it("shows a newly posted comment on a collapsed timeline", async () => {
+    csrfMeta();
+    const initial = Array.from({ length: 25 }, (_, i) => makeComment(i + 1));
+    stubRecord({}, {
+      comments: initial,
+      afterPostComments: [...initial, makeComment(26, "새 댓글", "2026-11-05T10:00:00Z")],
+    });
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByText("댓글-25")).toBeTruthy();
+    expect(screen.queryByText("댓글-05")).toBeNull();
+    fireEvent.change(screen.getByLabelText("코멘트"), { target: { value: "새 댓글" } });
+    fireEvent.click(screen.getByRole("button", { name: "코멘트 등록" }));
+    const timeline = detailsFor("타임라인");
+    await waitFor(() => expect(within(timeline).getByText("26건")).toBeTruthy());
+    expect(within(timeline).getByText("새 댓글")).toBeTruthy();
+    expect(screen.queryByText("댓글-05")).toBeNull();
+    expect(within(timeline).getByRole("button", { name: "이전 6개 보기" })).toBeTruthy();
+  });
 });

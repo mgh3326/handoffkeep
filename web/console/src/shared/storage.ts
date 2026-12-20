@@ -9,6 +9,7 @@ export const STORAGE_KEYS = {
   showOriginal: "hk-console:show-original",
   recent: "hk-console:recent",
   workProject: "hk-console:work-project",
+  taskSections: "hk-console:task-sections",
   scope: "hk-console:scope",
   savedSearches: "hk-console:saved-searches",
 } as const;
