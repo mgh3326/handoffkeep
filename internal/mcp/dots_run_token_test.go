@@ -17,7 +17,7 @@ func TestDotsReplyRunTokenRefusalCodes(t *testing.T) {
 	t.Setenv("HANDOFFKEEP_DOTS_REPLY_WRITES", "on")
 	o := operatorTools{service: api.Service{Store: &store.Store{}}, principal: principal{Actor: "operator:test@example.com", Channel: "chatgpt"}}
 	ctx := context.Background()
-	in := store.DotsReplyInput{TaskID: 1, Kind: "PROGRESS", Body: "Found a lead", IdempotencyKey: "progress"}
+	in := dotsReplyInput{TaskID: 1, Kind: "PROGRESS", Body: "Found a lead", IdempotencyKey: "progress"}
 	if _, _, err := o.dotsReply(ctx, nil, in); err == nil || err.Error() != "dots_run_token_required" {
 		t.Fatalf("missing token: err=%v", err)
 	}

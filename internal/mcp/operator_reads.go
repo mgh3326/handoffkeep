@@ -154,8 +154,8 @@ var decisionHistoryFieldSources = map[string]string{
 }
 
 type decisionsHistoryInput struct {
-	Cursor string `json:"cursor,omitempty"`
-	Limit  int    `json:"limit,omitempty"`
+	Cursor string `json:"cursor,omitempty" jsonschema:"Optional. Opaque pagination cursor returned as next_cursor by the previous page, covering both closed requests and session decisions; empty starts at the newest. Never construct or parse one. Example: eyJrIjoiZGVjaXNpb25zX2hpc3RvcnkiLCJ0IjoiMjAyNi0xMi0yMFQwOTozMDowMFoiLCJpIjo0Miwic2QiOnRydWV9."`
+	Limit  int    `json:"limit,omitempty" jsonschema:"Optional. Maximum items per list per page; values below 1 use the default of 20 and values above 100 are clamped to 100."`
 }
 
 // decisionHistoryView is one closed structured request: the question and its
@@ -379,17 +379,22 @@ type blockerView struct {
 }
 
 type taskGetInput struct {
-	ID int64 `json:"id"`
+	ID     int64 `json:"id,omitempty" jsonschema:"Optional; one of id or task_id is required. hk task id to read in full; when both id and task_id are given they must be equal. Example: 9406."`
+	TaskID int64 `json:"task_id,omitempty" jsonschema:"Optional alias for id; one of id or task_id is required. Same hk task id; both given must be equal or the call is refused with id and task_id differ."`
 }
 
 // taskGet is the complete single-task read: everything a reader needs to act
 // on a task without a second round trip, except unbounded comment and event
 // threads, which have their own paging tools.
 func (o operatorTools) taskGet(ctx context.Context, _ *gmcp.CallToolRequest, in taskGetInput) (*gmcp.CallToolResult, any, error) {
-	if in.ID < 1 {
+	taskID, err := taskIDArg(in.ID, in.TaskID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if taskID < 1 {
 		return nil, nil, errors.New("id must be positive")
 	}
-	view, err := o.taskGetView(ctx, in.ID)
+	view, err := o.taskGetView(ctx, taskID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -674,15 +679,20 @@ func fieldSyncOf(mirror store.YouTrackMirror, mirrored bool) map[string]fieldSyn
 }
 
 type taskCommentsInput struct {
-	ID     int64   `json:"id"`
-	Cursor *string `json:"cursor,omitempty"`
-	Limit  int     `json:"limit,omitempty"`
+	ID     int64   `json:"id,omitempty" jsonschema:"Optional; one of id or task_id is required. hk task id whose comments to page; when both id and task_id are given they must be equal. Example: 9406."`
+	TaskID int64   `json:"task_id,omitempty" jsonschema:"Optional alias for id; one of id or task_id is required. Same hk task id; both given must be equal or the call is refused with id and task_id differ."`
+	Cursor *string `json:"cursor,omitempty" jsonschema:"Optional. Opaque pagination cursor returned as next_cursor by the previous page; send an empty string for the first page. Never construct or parse one. Example: eyJrIjoidGFza19jb21tZW50cyIsImkiOjEyfQ."`
+	Limit  int     `json:"limit,omitempty" jsonschema:"Optional. Maximum comments per page; values below 1 use the default of 50 and values above 100 are clamped to 100."`
 }
 
 // taskComments pages a task's comments oldest to newest. The cursor is opaque;
 // an empty cursor starts at the oldest comment.
 func (o operatorTools) taskComments(ctx context.Context, _ *gmcp.CallToolRequest, in taskCommentsInput) (*gmcp.CallToolResult, any, error) {
-	if in.ID < 1 {
+	taskID, err := taskIDArg(in.ID, in.TaskID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if taskID < 1 {
 		return nil, nil, errors.New("id must be positive")
 	}
 	limit := clampLimit(in.Limit, taskCommentsDefaultLimit, taskCommentsMaxLimit)
@@ -697,7 +707,7 @@ func (o operatorTools) taskComments(ctx context.Context, _ *gmcp.CallToolRequest
 		}
 		after = cur.ID
 	}
-	rows, err := o.service.ListTaskComments(ctx, in.ID, after, limit+1)
+	rows, err := o.service.ListTaskComments(ctx, taskID, after, limit+1)
 	if errors.Is(err, store.ErrTaskNotFound) {
 		return nil, nil, errors.New("not_found")
 	}
@@ -716,15 +726,20 @@ func (o operatorTools) taskComments(ctx context.Context, _ *gmcp.CallToolRequest
 }
 
 type taskEventsInput struct {
-	ID     int64   `json:"id"`
-	Cursor *string `json:"cursor,omitempty"`
-	Limit  int     `json:"limit,omitempty"`
+	ID     int64   `json:"id,omitempty" jsonschema:"Optional; one of id or task_id is required. hk task id whose events to page; when both id and task_id are given they must be equal. Example: 9406."`
+	TaskID int64   `json:"task_id,omitempty" jsonschema:"Optional alias for id; one of id or task_id is required. Same hk task id; both given must be equal or the call is refused with id and task_id differ."`
+	Cursor *string `json:"cursor,omitempty" jsonschema:"Optional. Opaque pagination cursor returned as next_cursor by the previous page; send an empty string for the first page. Never construct or parse one. Example: eyJrIjoidGFza19ldmVudHMiLCJpIjoxMn0."`
+	Limit  int     `json:"limit,omitempty" jsonschema:"Optional. Maximum events per page; values below 1 use the default of 50 and values above 100 are clamped to 100."`
 }
 
 // taskEvents pages a task's events oldest to newest. An event id is issued in
 // append order, so an after-id cursor never repeats or skips a row.
 func (o operatorTools) taskEvents(ctx context.Context, _ *gmcp.CallToolRequest, in taskEventsInput) (*gmcp.CallToolResult, any, error) {
-	if in.ID < 1 {
+	taskID, err := taskIDArg(in.ID, in.TaskID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if taskID < 1 {
 		return nil, nil, errors.New("id must be positive")
 	}
 	limit := clampLimit(in.Limit, taskEventsDefaultLimit, taskEventsMaxLimit)
@@ -739,7 +754,7 @@ func (o operatorTools) taskEvents(ctx context.Context, _ *gmcp.CallToolRequest, 
 		}
 		after = cur.ID
 	}
-	rows, err := o.service.Store.ListTaskEvents(ctx, in.ID, after, limit+1)
+	rows, err := o.service.Store.ListTaskEvents(ctx, taskID, after, limit+1)
 	if errors.Is(err, store.ErrTaskNotFound) {
 		return nil, nil, errors.New("not_found")
 	}
@@ -773,9 +788,9 @@ type changeItem struct {
 }
 
 type changesSinceInput struct {
-	Cursor *string `json:"cursor,omitempty"`
-	Since  string  `json:"since,omitempty"`
-	Limit  int     `json:"limit,omitempty"`
+	Cursor *string `json:"cursor,omitempty" jsonschema:"Optional. Opaque change-feed cursor returned as next_cursor; send an empty string to start at the beginning; cannot be combined with since. Never construct or parse one. Example: eyJrIjoiY2hhbmdlc19zaW5jZSIsInMiOjE0Mn0."`
+	Since  string  `json:"since,omitempty" jsonschema:"Optional. RFC3339 timestamp with a timezone offset to start the feed at; cannot be combined with cursor. Example: 2026-12-20T09:30:00Z."`
+	Limit  int     `json:"limit,omitempty" jsonschema:"Optional. Maximum items per page; values below 1 use the default of 50 and values above 100 are clamped to 100."`
 }
 
 // changeKind names a feed row for a watcher. A task row is created, updated

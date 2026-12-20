@@ -33,27 +33,33 @@ func registerTaskWaitTools(s *gmcp.Server, o operatorTools) {
 }
 
 type taskWaitInput struct {
-	ID     int64  `json:"id"`
-	OnKind string `json:"on_kind"`
-	OnRef  string `json:"on_ref,omitempty"`
-	Reason string `json:"reason"`
+	ID     int64  `json:"id,omitempty" jsonschema:"Optional; one of id or task_id is required. hk task that waits; when both id and task_id are given they must be equal. Example: 9406."`
+	TaskID int64  `json:"task_id,omitempty" jsonschema:"Optional alias for id; one of id or task_id is required. Same hk task id; both given must be equal or the call is refused with id and task_id differ."`
+	OnKind string `json:"on_kind" jsonschema:"Required. What the task waits on; allowed values: operator, lane, task, pr, ci, external. Example: external."`
+	OnRef  string `json:"on_ref,omitempty" jsonschema:"Optional. Reference for the wait: empty for operator, a lane name for lane, another task id for task, a PR, CI check or external dependency name otherwise, and spawn for a failed start; required unless on_kind is operator. Example: spawn."`
+	Reason string `json:"reason" jsonschema:"Required. One line saying what is wanted, at most 1000 bytes. Example: waiting for CI."`
 }
 
 type taskUnwaitInput struct {
-	ID     int64  `json:"id"`
-	WaitID int64  `json:"wait_id"`
-	Note   string `json:"note,omitempty"`
+	ID     int64  `json:"id,omitempty" jsonschema:"Optional; one of id or task_id is required. hk task whose wait to end; when both id and task_id are given they must be equal. Example: 9406."`
+	TaskID int64  `json:"task_id,omitempty" jsonschema:"Optional alias for id; one of id or task_id is required. Same hk task id; both given must be equal or the call is refused with id and task_id differ."`
+	WaitID int64  `json:"wait_id" jsonschema:"Required. Wait id to end, as task_wait or waits_list reports it. Example: 12."`
+	Note   string `json:"note,omitempty" jsonschema:"Optional. Note on how the wait ended; at most 1000 bytes."`
 }
 
 type waitsListInput struct {
-	Section string `json:"section,omitempty"`
+	Section string `json:"section,omitempty" jsonschema:"Optional. Section filter; allowed values: needs_operator, failed_start, waiting_on, idle_started; empty returns all four sections and the backlog. Example: waiting_on."`
 }
 
 func (o operatorTools) taskWait(ctx context.Context, _ *gmcp.CallToolRequest, in taskWaitInput) (*gmcp.CallToolResult, any, error) {
-	if in.ID < 1 {
+	taskID, err := taskIDArg(in.ID, in.TaskID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if taskID < 1 {
 		return nil, nil, errors.New("id must be positive")
 	}
-	wait, err := o.service.AddTaskWait(ctx, in.ID, store.TaskWaitInput{OnKind: strings.TrimSpace(in.OnKind), OnRef: strings.TrimSpace(in.OnRef), Reason: strings.TrimSpace(in.Reason)}, writeAuthor(o.principal))
+	wait, err := o.service.AddTaskWait(ctx, taskID, store.TaskWaitInput{OnKind: strings.TrimSpace(in.OnKind), OnRef: strings.TrimSpace(in.OnRef), Reason: strings.TrimSpace(in.Reason)}, writeAuthor(o.principal))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -61,10 +67,14 @@ func (o operatorTools) taskWait(ctx context.Context, _ *gmcp.CallToolRequest, in
 }
 
 func (o operatorTools) taskUnwait(ctx context.Context, _ *gmcp.CallToolRequest, in taskUnwaitInput) (*gmcp.CallToolResult, any, error) {
-	if in.ID < 1 || in.WaitID < 1 {
+	taskID, err := taskIDArg(in.ID, in.TaskID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if taskID < 1 || in.WaitID < 1 {
 		return nil, nil, errors.New("id and wait_id must be positive")
 	}
-	wait, changed, err := o.service.ClearTaskWait(ctx, in.ID, in.WaitID, writeAuthor(o.principal), strings.TrimSpace(in.Note))
+	wait, changed, err := o.service.ClearTaskWait(ctx, taskID, in.WaitID, writeAuthor(o.principal), strings.TrimSpace(in.Note))
 	if err != nil {
 		return nil, nil, err
 	}

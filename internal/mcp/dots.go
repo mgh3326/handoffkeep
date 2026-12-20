@@ -30,17 +30,59 @@ const (
 // the files on that task are what the request means dots to read.
 var dotsBodyTaskRef = regexp.MustCompile(`(?i)\bhk\s+([0-9]+)`)
 
+const dotsInboxDescriptionDetail = "oldest first, with whether each is started and when. Each request lists its attachments (original_name, size_bytes, mime, sha256, created_at) and, in referenced_attachments, the attachments of up to five tasks its body names as hk <id>, each with from_task; attachments lists files on the request; read them before asking for a copy. Each list holds at most 20 items and sets attachments_truncated or referenced_attachments_truncated when more exist. attachment_get_url is the way to download one. A request whose options list is not empty declares that it ends in the operator's choice: each option has a key, a label and the pictures or videos that show it, and its RESULT opens that decision and must mark one recommended. The run token is never listed. Pass the last task id as cursor to continue."
+
+const dotsReplyDescriptionDetail = "START requires expected_updated_at from the inbox and returns run_token; every later reply must send that run_token. START with takeover true takes over an already started request and rotates the run_token. Use ask_operator for questions requiring an operator decision. When the operator answers a dots question in the chat, record it with decision_answer (the operator's words as text) before continuing; never answer it yourself. When you stop without going on, send RESULT and say in its body what the request asked for that is missing, why, and who is next; a partial result is never QUESTION or PROGRESS. Send BLOCKED when someone else must clear something before you can go on, and QUESTION only when you need an answer to go on. On RESULT of a request that declares options, send recommended (one of its option keys), recommendation_reason, unverified and one_fix: hk opens the operator's decision with the declared options, their materials and those fields, and the task completes when the operator answers (decision_answer accepts that answer too). The four fields apply to RESULT only, and recommended must name a declared key. Reuse an idempotency key only for the same reply."
+
+var (
+	dotsInboxDescription  = "List open dots requests " + dotsInboxDescriptionDetail + " agent_inbox is the service-neutral name for the same tool."
+	agentInboxDescription = "List open requests for the calling verified service (dots, duet, muse, pickle, gemini) " + dotsInboxDescriptionDetail + " agent_inbox acts for the calling verified service (dots, duet, muse, pickle, gemini); dots_inbox is the same tool kept for existing clients."
+	dotsReplyDescription  = "Reply to a dots request. " + dotsReplyDescriptionDetail + " agent_reply is the service-neutral name for the same tool."
+	agentReplyDescription = "Reply to a request for the calling verified service (dots, duet, muse, pickle, gemini). " + dotsReplyDescriptionDetail + " agent_reply acts for the calling verified service (dots, duet, muse, pickle, gemini); dots_reply is the same tool kept for existing clients."
+)
+
 func registerDotsTools(s *gmcp.Server, service api.Service, p principal) {
 	o := operatorTools{service: service, principal: p}
-	gmcp.AddTool(s, &gmcp.Tool{Name: "dots_inbox", Description: "List open dots requests oldest first, with whether each is started and when. Each request lists its attachments (original_name, size_bytes, mime, sha256, created_at) and, in referenced_attachments, the attachments of up to five tasks its body names as hk <id>, each with from_task; attachments lists files on the request; read them before asking for a copy. Each list holds at most 20 items and sets attachments_truncated or referenced_attachments_truncated when more exist. attachment_get_url is the way to download one. A request whose options list is not empty declares that it ends in the operator's choice: each option has a key, a label and the pictures or videos that show it, and its RESULT opens that decision and must mark one recommended. The run token is never listed. Pass the last task id as cursor to continue.", Annotations: readOnlyAnnotations()}, o.dotsInbox)
-	gmcp.AddTool(s, &gmcp.Tool{Name: "dots_reply", Description: "Reply to a dots request. START requires expected_updated_at from the inbox and returns run_token; every later reply must send that run_token. START with takeover true takes over an already started request and rotates the run_token. Use ask_operator for questions requiring an operator decision. When the operator answers a dots question in the chat, record it with decision_answer (the operator's words as text) before continuing; never answer it yourself. When you stop without going on, send RESULT and say in its body what the request asked for that is missing, why, and who is next; a partial result is never QUESTION or PROGRESS. Send BLOCKED when someone else must clear something before you can go on, and QUESTION only when you need an answer to go on. On RESULT of a request that declares options, send recommended (one of its option keys), recommendation_reason, unverified and one_fix: hk opens the operator's decision with the declared options, their materials and those fields, and the task completes when the operator answers (decision_answer accepts that answer too). The four fields apply to RESULT only, and recommended must name a declared key. Reuse an idempotency key only for the same reply.", Annotations: writeAnnotations()}, o.dotsReply)
+	gmcp.AddTool(s, &gmcp.Tool{Name: "dots_inbox", Description: dotsInboxDescription, Annotations: readOnlyAnnotations()}, o.dotsInbox)
+	gmcp.AddTool(s, &gmcp.Tool{Name: "agent_inbox", Description: agentInboxDescription, Annotations: readOnlyAnnotations()}, o.dotsInbox)
+	gmcp.AddTool(s, &gmcp.Tool{Name: "dots_reply", Description: dotsReplyDescription, Annotations: writeAnnotations()}, o.dotsReply)
+	gmcp.AddTool(s, &gmcp.Tool{Name: "agent_reply", Description: agentReplyDescription, Annotations: writeAnnotations()}, o.dotsReply)
 }
 
-func (o operatorTools) dotsReply(ctx context.Context, _ *gmcp.CallToolRequest, in store.DotsReplyInput) (*gmcp.CallToolResult, any, error) {
+type dotsReplyInput struct {
+	ID                   int64      `json:"id,omitempty" jsonschema:"Optional alias for task_id; one of id or task_id is required. hk request task id to reply to; when both id and task_id are given they must be equal. Example: 9406."`
+	TaskID               int64      `json:"task_id,omitempty" jsonschema:"Optional; one of id or task_id is required. hk request task id to reply to; both given must be equal or the call is refused with id and task_id differ."`
+	Kind                 string     `json:"kind" jsonschema:"Required. Reply kind; allowed values: START, PROGRESS, QUESTION, RESULT, BLOCKED. Example: START."`
+	Body                 string     `json:"body" jsonschema:"Required. Reply body text; comment and document content, nonblank valid UTF-8 within YouTrack's text bound. Example: Starting the review."`
+	IdempotencyKey       string     `json:"idempotency_key" jsonschema:"Required. Client-chosen idempotency key of at most 128 bytes with no NUL byte; reuse an idempotency key only for the same reply. Example: start-1."`
+	AskOperator          bool       `json:"ask_operator,omitempty" jsonschema:"Optional. QUESTION only: when true opens an operator decision request so the task awaits that decision; defaults to false."`
+	ExpectedUpdatedAt    *time.Time `json:"expected_updated_at,omitempty" jsonschema:"Optional; required on START. Task updated_at from the inbox as an RFC3339 timestamp with a timezone offset; START claims only while that revision is current. Example: 2026-12-20T09:30:00Z."`
+	RunToken             string     `json:"run_token,omitempty" jsonschema:"Optional; required on every reply except START. run_token returned by START; absent refuses with dots_run_token_required and a malformed or inactive token with dots_run_token_mismatch."`
+	Takeover             bool       `json:"takeover,omitempty" jsonschema:"Optional. START only: when true takes over an already started request and rotates its run_token; defaults to false."`
+	Recommended          string     `json:"recommended,omitempty" jsonschema:"Optional. RESULT only on a request that declares options: declared option key to mark recommended. Example: A."`
+	RecommendationReason string     `json:"recommendation_reason,omitempty" jsonschema:"Optional. RESULT only: reason for the recommended option. Example: Option A is simpler."`
+	Unverified           []string   `json:"unverified,omitempty" jsonschema:"Optional. RESULT only: list of things the service could not check. Example: mobile device not checked."`
+	OneFix               string     `json:"one_fix,omitempty" jsonschema:"Optional. RESULT only: one suggested fix for a gap the service found. Example: raise the contrast."`
+}
+
+func (in dotsReplyInput) storeInput(taskID int64) store.DotsReplyInput {
+	return store.DotsReplyInput{
+		TaskID: taskID, Kind: in.Kind, Body: in.Body, IdempotencyKey: in.IdempotencyKey,
+		AskOperator: in.AskOperator, ExpectedUpdatedAt: in.ExpectedUpdatedAt,
+		RunToken: in.RunToken, Takeover: in.Takeover, Recommended: in.Recommended,
+		RecommendationReason: in.RecommendationReason, Unverified: in.Unverified, OneFix: in.OneFix,
+	}
+}
+
+func (o operatorTools) dotsReply(ctx context.Context, _ *gmcp.CallToolRequest, in dotsReplyInput) (*gmcp.CallToolResult, any, error) {
+	taskID, err := taskIDArg(in.ID, in.TaskID)
+	if err != nil {
+		return nil, nil, err
+	}
 	if os.Getenv("HANDOFFKEEP_DOTS_REPLY_WRITES") != "on" {
 		return nil, nil, errors.New("dots_reply_writes_disabled")
 	}
-	result, err := o.service.Store.ReplyDots(ctx, o.principal.Actor, o.principal.Channel, o.principal.Service, in)
+	result, err := o.service.Store.ReplyDots(ctx, o.principal.Actor, o.principal.Channel, o.principal.Service, in.storeInput(taskID))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -57,8 +99,8 @@ func dotsChoiceOptions(task store.Task) []store.DecisionOption {
 }
 
 type dotsInboxInput struct {
-	Cursor int64 `json:"cursor,omitempty"`
-	Limit  int   `json:"limit,omitempty"`
+	Cursor int64 `json:"cursor,omitempty" jsonschema:"Optional. Opaque pagination cursor, the task id of the last request from the previous page; pass next_cursor to continue, and 0 or omitted starts at the oldest open request. Example: 4715."`
+	Limit  int   `json:"limit,omitempty" jsonschema:"Optional. Maximum requests per page; values below 1 use the default of 20 and values above 100 are clamped to 100. Example: 20."`
 }
 
 // referencedAttachmentView is one attachment on a task the request body names.

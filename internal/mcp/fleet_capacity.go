@@ -16,10 +16,10 @@ const (
 )
 
 type fleetCapacityInput struct {
-	Job   string `json:"job,omitempty"`
-	Host  string `json:"host,omitempty"`
-	Since string `json:"since,omitempty"`
-	Limit int    `json:"limit,omitempty"`
+	Job   string `json:"job,omitempty" jsonschema:"Optional. Restrict placement attempts to this job id, matching ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$. Example: hk9406-implement-1."`
+	Host  string `json:"host,omitempty" jsonschema:"Optional. Restrict placement attempts to this host id, matching ^[a-z0-9-]{1,32}$. Example: mbp-server."`
+	Since string `json:"since,omitempty" jsonschema:"Optional. RFC3339 timestamp with a timezone offset; only placement attempts decided at or after it. Example: 2026-12-20T09:30:00Z."`
+	Limit int    `json:"limit,omitempty" jsonschema:"Optional. Maximum placement attempts, newest first; values below 1 use the default of 20 and values above 100 are clamped to 100."`
 }
 
 type fleetCapacityWindow struct {

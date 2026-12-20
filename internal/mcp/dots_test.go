@@ -31,13 +31,15 @@ func TestDotsToolsRegistered(t *testing.T) {
 	tools := map[string]bool{}
 	descriptions := map[string]string{}
 	for _, tool := range list.Tools {
-		if tool.Name == "dots_inbox" || tool.Name == "dots_reply" {
+		if tool.Name == "dots_inbox" || tool.Name == "dots_reply" || tool.Name == "agent_inbox" || tool.Name == "agent_reply" {
 			tools[tool.Name] = true
 			descriptions[tool.Name] = tool.Description
 		}
 	}
-	if !tools["dots_inbox"] || !tools["dots_reply"] {
-		t.Fatalf("dots tools: %v", tools)
+	for _, name := range []string{"dots_inbox", "dots_reply", "agent_inbox", "agent_reply"} {
+		if !tools[name] {
+			t.Fatalf("dots tools: %v, missing %s", tools, name)
+		}
 	}
 	// The inbox must tell dots to read the files rather than ask for a copy.
 	if want := "attachments lists files on the request; read them before asking for a copy"; !strings.Contains(descriptions["dots_inbox"], want) {
@@ -55,19 +57,32 @@ func TestDotsToolsRegistered(t *testing.T) {
 			t.Fatalf("dots_reply description omits %q: %s", want, descriptions["dots_reply"])
 		}
 	}
+	if !strings.Contains(descriptions["dots_inbox"], "agent_inbox is the service-neutral name") {
+		t.Fatalf("dots_inbox description omits agent_inbox: %s", descriptions["dots_inbox"])
+	}
+	if !strings.Contains(descriptions["dots_reply"], "agent_reply is the service-neutral name") {
+		t.Fatalf("dots_reply description omits agent_reply: %s", descriptions["dots_reply"])
+	}
+	for _, name := range []string{"agent_inbox", "agent_reply"} {
+		for _, want := range []string{"calling verified service", "dots, duet, muse, pickle, gemini", "same tool kept for existing clients"} {
+			if !strings.Contains(descriptions[name], want) {
+				t.Fatalf("%s description omits %q: %s", name, want, descriptions[name])
+			}
+		}
+	}
 }
 
 func TestDotsReplyWritesSwitch(t *testing.T) {
 	o := operatorTools{service: api.Service{Store: &store.Store{}}}
 	for _, value := range []string{"", "off", "invalid"} {
 		t.Setenv("HANDOFFKEEP_DOTS_REPLY_WRITES", value)
-		_, _, err := o.dotsReply(context.Background(), nil, store.DotsReplyInput{})
+		_, _, err := o.dotsReply(context.Background(), nil, dotsReplyInput{})
 		if err == nil || err.Error() != "dots_reply_writes_disabled" {
 			t.Fatalf("setting %q: err=%v", value, err)
 		}
 	}
 	t.Setenv("HANDOFFKEEP_DOTS_REPLY_WRITES", "on")
-	_, _, err := o.dotsReply(context.Background(), nil, store.DotsReplyInput{})
+	_, _, err := o.dotsReply(context.Background(), nil, dotsReplyInput{})
 	if err == nil || !strings.Contains(err.Error(), "invalid dots reply") {
 		t.Fatalf("on: err=%v", err)
 	}

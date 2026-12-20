@@ -13,15 +13,16 @@ import (
 // mcp_write_audit row is written.
 
 type taskOrderInput struct {
-	TaskID         int64  `json:"task_id"`
-	Words          string `json:"words"`
-	IdempotencyKey string `json:"idempotency_key"`
-	TargetService  string `json:"target_service,omitempty"`
+	ID             int64  `json:"id,omitempty" jsonschema:"Optional alias for task_id; one of id or task_id is required. hk task to order; when both id and task_id are given they must be equal."`
+	TaskID         int64  `json:"task_id,omitempty" jsonschema:"Optional; one of id or task_id is required. hk task to order; both given must be equal or the call is refused with id and task_id differ. Example: 9406."`
+	Words          string `json:"words" jsonschema:"Required. The operator's own words, verbatim; nonblank, at most the server order words limit, and not secret-like."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key with the same words and target service returns the first order, changed input is refused with order_key_conflict. Example: order-1."`
+	TargetService  string `json:"target_service,omitempty" jsonschema:"Optional. Service that will receive the lane request; allowed values: dots, duet, muse, pickle, gemini. Example: duet."`
 }
 
 type taskOrderAckInput struct {
-	OrderID string `json:"order_id"`
-	Comment string `json:"comment"`
+	OrderID string `json:"order_id" jsonschema:"Required. Order id to acknowledge, in the form ord- followed by 10 lowercase base32 characters, as task_get open_orders shows it. Example: ord-abcdefghij."`
+	Comment string `json:"comment" jsonschema:"Required. Acknowledgement comment; nonblank text recorded as a task comment."`
 }
 
 func registerTaskOrderTools(s *gmcp.Server, o operatorTools) {
@@ -53,12 +54,16 @@ func (o operatorTools) orderChannel() (channel string, verified, ok bool) {
 }
 
 func (o operatorTools) taskOrder(ctx context.Context, _ *gmcp.CallToolRequest, in taskOrderInput) (*gmcp.CallToolResult, any, error) {
+	taskID, err := taskIDArg(in.ID, in.TaskID)
+	if err != nil {
+		return nil, nil, err
+	}
 	channel, verified, ok := o.orderChannel()
 	if !ok {
 		return nil, nil, errors.New("operator_required")
 	}
 	out, err := o.service.Store.CreateTaskOrder(ctx, store.CreateTaskOrderInput{
-		TaskID: in.TaskID, Words: in.Words, Actor: o.principal.Actor, Channel: channel, Verified: verified, Key: in.IdempotencyKey,
+		TaskID: taskID, Words: in.Words, Actor: o.principal.Actor, Channel: channel, Verified: verified, Key: in.IdempotencyKey,
 		TargetService: in.TargetService,
 	})
 	if err != nil {
