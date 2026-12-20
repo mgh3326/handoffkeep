@@ -196,6 +196,97 @@ func TestTaskIntakeRecordsClientAndNote(t *testing.T) {
 	}
 }
 
+func TestDiscussionIntakeAndCommentsSuppressOwnerLaneNotes(t *testing.T) {
+	st, pool := operatorStoreAndPool(t)
+	if _, err := st.AddTaskProject(context.Background(), "mcp-project", "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetProjectDesignLane(context.Background(), "mcp-project", "mcp-design", "tester", "discussion note test"); err != nil {
+		t.Fatal(err)
+	}
+	fixture := newAccessFixtureForServices(t, "operator@example.com", map[string]string{testDuetAUD: store.MCPServiceDuet})
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier, fixture.services))
+	t.Cleanup(srv.Close)
+	assertion := fixture.token(t, jwt.MapClaims{"email": "operator@example.com", "aud": testDuetAUD})
+	session := connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": assertion})
+
+	type intakeTaskOut struct {
+		ID    int64  `json:"id"`
+		Lane  string `json:"lane"`
+		State string `json:"state"`
+	}
+	type intakeOut struct {
+		Created bool          `json:"created"`
+		Task    intakeTaskOut `json:"task"`
+	}
+	callIntake := func(key string, discussion any) intakeOut {
+		t.Helper()
+		args := map[string]any{"title": "Discussion fixture " + key, "body": "Keep this body as filed.", "project": "mcp-project", "idempotency_key": key}
+		if discussion != nil {
+			args["discussion"] = discussion
+		}
+		return callTool[intakeOut](t, session, "task_intake", args)
+	}
+
+	discussion := callIntake("discussion-intake", true)
+	if !discussion.Created || discussion.Task.Lane != store.LaneDiscussion || discussion.Task.State != store.StateTriage {
+		t.Fatalf("discussion intake=%+v", discussion)
+	}
+	stored, found, err := st.GetTask(context.Background(), discussion.Task.ID)
+	if err != nil || !found || stored.Title != "Discussion fixture discussion-intake" || stored.BodyDoc == "" || stored.CreatedBy != store.MCPServiceDuet {
+		t.Fatalf("discussion task=%+v found=%v err=%v", stored, found, err)
+	}
+	doc, found, err := st.GetDocument(context.Background(), stored.BodyDoc)
+	if err != nil || !found || doc.Body != "Keep this body as filed." {
+		t.Fatalf("discussion body doc=%+v found=%v err=%v", doc, found, err)
+	}
+
+	comment := callTool[clientCommentOut](t, session, "task_comment", map[string]any{
+		"id": discussion.Task.ID, "body": "discussion comment", "idempotency_key": "discussion-comment",
+	})
+	if comment.Comment.Author != store.MCPServiceDuet {
+		t.Fatalf("discussion comment author=%q want %q", comment.Comment.Author, store.MCPServiceDuet)
+	}
+	var discussionNotes int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM notification_outbox WHERE event_id IN ($1,$2)`,
+		"dots-intake-"+strconv.FormatInt(discussion.Task.ID, 10), "dots-comment-"+strconv.FormatInt(comment.Comment.ID, 10)).Scan(&discussionNotes); err != nil {
+		t.Fatal(err)
+	}
+	if discussionNotes != 0 {
+		t.Fatalf("discussion notification rows=%d want 0", discussionNotes)
+	}
+
+	ordinary := callIntake("ordinary-intake", nil)
+	ordinaryFalse := callIntake("ordinary-false-intake", false)
+	if ordinary.Task.Lane == store.LaneDiscussion || ordinaryFalse.Task.Lane == store.LaneDiscussion {
+		t.Fatalf("ordinary lanes = %q, %q", ordinary.Task.Lane, ordinaryFalse.Task.Lane)
+	}
+	for _, id := range []int64{ordinary.Task.ID, ordinaryFalse.Task.ID} {
+		var count int
+		if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM notification_outbox WHERE event_id=$1`, "dots-intake-"+strconv.FormatInt(id, 10)).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Fatalf("ordinary intake %d notes=%d want 1", id, count)
+		}
+	}
+
+	ordinaryComment := callTool[clientCommentOut](t, session, "task_comment", map[string]any{
+		"id": ordinary.Task.ID, "body": "ordinary comment", "idempotency_key": "ordinary-comment",
+	})
+	if ordinaryComment.Comment.Author != store.MCPServiceDuet {
+		t.Fatalf("ordinary comment author=%q want %q", ordinaryComment.Comment.Author, store.MCPServiceDuet)
+	}
+	var ordinaryCommentNotes int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM notification_outbox WHERE event_id=$1 AND target_lane='mcp-design'`,
+		"dots-comment-"+strconv.FormatInt(ordinaryComment.Comment.ID, 10)).Scan(&ordinaryCommentNotes); err != nil {
+		t.Fatal(err)
+	}
+	if ordinaryCommentNotes != 1 {
+		t.Fatalf("ordinary comment notes=%d want 1 to mcp-design", ordinaryCommentNotes)
+	}
+}
+
 // The intake's audit row commits with the task: a key the audit table already
 // holds for another task refuses the intake, and no task or note is left
 // behind. On the previous head the task committed and the later audit insert
