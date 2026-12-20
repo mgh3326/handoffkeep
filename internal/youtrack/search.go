@@ -478,25 +478,28 @@ func mirroredShortNames(projects []store.YouTrackProject) []string {
 	return names
 }
 
-var queryBracketReplacer = strings.NewReplacer("(", " ", ")", " ", "{", " ", "}", " ")
+var querySpaceReplacer = strings.NewReplacer("(", " ", ")", " ", "{", " ", "}", " ", "'", " ", `"`, " ")
 
 var querySyntaxReplacer = strings.NewReplacer(
 	`\`, `\\`,
-	`"`, `\"`,
 	`#`, `\#`,
 	`:`, `\:`,
 )
 
-// escapeYouTrackQuery makes each word a literal YouTrack term. Brackets become
-// spaces because they cannot be escaped inside the grouped project clause;
-// words with no letter or digit drop out; syntax characters are escaped; and
-// every remaining word is prefixed with a backslash so YouTrack cannot read it
-// as an operator. Live YouTrack returned 400 invalid_query for bare operator
-// words at an edge ("notice and", "알림 및"), words starting with "-" ("notice
-// -cutoff"), and escaped closing brackets inside the grouped clause ("deploy
-// x)", "deploy \x\)", "deploy \x\}").
+// escapeYouTrackQuery makes each word a literal YouTrack term. Brackets and
+// straight single and double quotes become spaces because brackets cannot be
+// escaped inside the grouped project clause and a quote carries no meaning in
+// a term search; words with no letter or digit drop out; syntax characters are
+// escaped; and every remaining word is prefixed with a backslash so YouTrack
+// cannot read it as an operator. Live YouTrack returned 400 invalid_query for
+// bare operator words at an edge ("notice and", "알림 및"), words starting with
+// "-" ("notice -cutoff"), and escaped closing brackets inside the grouped
+// clause ("deploy x)", "deploy \x\)", "deploy \x\}"). On 2026-12-20 live
+// YouTrack also returned 400 invalid_query for straight quotes in words
+// ("'일부 저장 봉을 읽지 못했습니다' 경고", `"일부 저장" 경고`, "'일부' 경고",
+// "일부 읽지 못했습니다' 경고").
 func escapeYouTrackQuery(text string) string {
-	words := strings.Fields(queryBracketReplacer.Replace(text))
+	words := strings.Fields(querySpaceReplacer.Replace(text))
 	escaped := make([]string, 0, len(words))
 	for _, word := range words {
 		if !hasLetterOrDigit(word) {

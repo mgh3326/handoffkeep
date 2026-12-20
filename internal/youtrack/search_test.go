@@ -446,8 +446,8 @@ func TestSearchRawTextQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"/api/issues?(project: {HK}) and (\\project\\: \\OTHER \\\"x\\\" \\for\\: \\me)",
-		"/api/articles?\\project\\: \\OTHER \\\"x\\\" \\for\\: \\me",
+		"/api/issues?(project: {HK}) and (\\project\\: \\OTHER \\x \\for\\: \\me)",
+		"/api/articles?\\project\\: \\OTHER \\x \\for\\: \\me",
 	}
 	// The lanes are requested concurrently, so arrival order is not fixed.
 	got := yt.recorded()
@@ -900,9 +900,24 @@ func TestSearchHelpers(t *testing.T) {
 			t.Fatalf("issueSearchQuery Korean %q = %s", c.kw, q)
 		}
 	}
-	// Every word is a literal term: brackets become spaces, words without a
-	// letter or digit drop out, syntax characters are escaped, and each word is
-	// prefixed so YouTrack cannot read it as an operator.
+	if q := issueSearchQuery([]string{"HK"}, "for: me"); q != "(project: {HK}) and (\\for\\: \\me)" {
+		t.Fatalf("issueSearchQuery for: me = %s", q)
+	}
+	if q := issueSearchQuery([]string{"HK"}, "unclosed { brace"); q != "(project: {HK}) and (\\unclosed \\brace)" {
+		t.Fatalf("issueSearchQuery brace = %s", q)
+	}
+	if q := issueSearchQuery([]string{"HK"}, "or project: X"); q != "(project: {HK}) and (\\or \\project\\: \\X)" {
+		t.Fatalf("issueSearchQuery leading conjunction = %s", q)
+	}
+	if q := issueSearchQuery([]string{"HK"}, "( )"); q != "(project: {HK})" {
+		t.Fatalf("issueSearchQuery brackets only = %s", q)
+	}
+}
+
+func TestEscapeYouTrackQuery(t *testing.T) {
+	// Every word is a literal term: brackets and straight quotes become spaces,
+	// words without a letter or digit drop out, syntax characters are escaped,
+	// and each word is prefixed so YouTrack cannot read it as an operator.
 	escapeCases := []struct {
 		in   string
 		want string
@@ -918,7 +933,13 @@ func TestSearchHelpers(t *testing.T) {
 		{"closed { brace }", "\\closed \\brace"},
 		{"fix (hk 7279)", "\\fix \\hk \\7279"},
 		{"#123", "\\#123"},
-		{`"quoted text"`, "\\\"quoted \\text\\\""},
+		{`"quoted text"`, "\\quoted \\text"},
+		{"'일부 저장 봉을 읽지 못했습니다' 경고", "\\일부 \\저장 \\봉을 \\읽지 \\못했습니다 \\경고"},
+		{`"일부 저장" 경고`, "\\일부 \\저장 \\경고"},
+		{"'일부' 경고", "\\일부 \\경고"},
+		{"일부 읽지 못했습니다' 경고", "\\일부 \\읽지 \\못했습니다 \\경고"},
+		{"it's", "\\it \\s"},
+		{`'"'"`, ""},
 		{"back\\slash", "\\back\\\\slash"},
 		{"project: HK", "\\project\\: \\HK"},
 		{"or project: X", "\\or \\project\\: \\X"},
@@ -929,17 +950,5 @@ func TestSearchHelpers(t *testing.T) {
 		if got := escapeYouTrackQuery(c.in); got != c.want {
 			t.Errorf("escapeYouTrackQuery(%q) = %q, want %q", c.in, got, c.want)
 		}
-	}
-	if q := issueSearchQuery([]string{"HK"}, "for: me"); q != "(project: {HK}) and (\\for\\: \\me)" {
-		t.Fatalf("issueSearchQuery for: me = %s", q)
-	}
-	if q := issueSearchQuery([]string{"HK"}, "unclosed { brace"); q != "(project: {HK}) and (\\unclosed \\brace)" {
-		t.Fatalf("issueSearchQuery brace = %s", q)
-	}
-	if q := issueSearchQuery([]string{"HK"}, "or project: X"); q != "(project: {HK}) and (\\or \\project\\: \\X)" {
-		t.Fatalf("issueSearchQuery leading conjunction = %s", q)
-	}
-	if q := issueSearchQuery([]string{"HK"}, "( )"); q != "(project: {HK})" {
-		t.Fatalf("issueSearchQuery brackets only = %s", q)
 	}
 }
