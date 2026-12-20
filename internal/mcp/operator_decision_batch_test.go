@@ -386,6 +386,81 @@ func TestDecisionAnswerBatchRefusesLongKeyBeforeStore(t *testing.T) {
 	}
 }
 
+// A NUL byte in the caller's idempotency_key itself refuses the whole call
+// before any item reaches the store, with its own message.
+func TestDecisionAnswerBatchRefusesNULKeyBeforeStore(t *testing.T) {
+	cs := inMemoryOperatorSession(t)
+	text, isError := toolText(t, cs, "decision_answer_batch", map[string]any{
+		"request_ids": []string{"dr-1-1", "dr-22-1"}, "option": "A", "idempotency_key": "batch\x00key",
+	})
+	const want = "idempotency_key must contain no NUL byte"
+	if !isError || text != want {
+		t.Fatalf("batch error: isError=%v text=%q, want %q", isError, text, want)
+	}
+}
+
+// A NUL byte in one request id is refused by the per-item write path, not the
+// whole-batch pre-check; this checks that path without the store.
+func TestDecisionAnswerBatchNULIdRefusedPerItem(t *testing.T) {
+	cs := inMemoryOperatorSession(t)
+	out := callTool[decisionAnswerBatchOut](t, cs, "decision_answer_batch", map[string]any{
+		"request_ids": []string{"dr-9419-\x00"}, "option": "A", "idempotency_key": "batch-nul-id",
+	})
+	if out.Answered != 0 || out.Refused != 1 || len(out.Results) != 1 {
+		t.Fatalf("batch out=%+v", out)
+	}
+	item := out.Results[0]
+	if item.RequestID != "dr-9419-\x00" || item.OK || !strings.Contains(item.Error, "idempotency_key") {
+		t.Fatalf("nul item=%+v, want refused by the per-item write path", item)
+	}
+}
+
+// A NUL byte in one request id is refused by the per-item write path; the
+// other items in the same batch are answered.
+func TestDecisionAnswerBatchRefusesNULIdPerItem(t *testing.T) {
+	st, pool := newOperatorStoreWithPool(t)
+	ctx := context.Background()
+	task1, req1 := batchDecisionRequest(t, st, "batch nul id fixture 1", false)
+	task2, req2 := batchDecisionRequest(t, st, "batch nul id fixture 2", false)
+	srv := openBatchSession(t, st)
+	session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
+
+	const nulID = "dr-9419-\x00"
+	const batchKey = "batch-nul-id"
+	ids := []string{req1.Request.ID, nulID, req2.Request.ID}
+	out := callTool[decisionAnswerBatchOut](t, session, "decision_answer_batch", map[string]any{
+		"request_ids": ids, "option": "A", "idempotency_key": batchKey,
+	})
+	if out.Answered != 2 || out.Refused != 1 || len(out.Results) != 3 {
+		t.Fatalf("batch out=%+v", out)
+	}
+	for _, idx := range []int{0, 2} {
+		item := out.Results[idx]
+		if item.RequestID != ids[idx] || !item.OK || item.Result != store.DecisionResultAnswered || item.Error != "" {
+			t.Fatalf("item %d=%+v, want request_id %q answered", idx, item, ids[idx])
+		}
+	}
+	nulItem := out.Results[1]
+	if nulItem.RequestID != nulID || nulItem.OK || !strings.Contains(nulItem.Error, "idempotency_key") {
+		t.Fatalf("nul item=%+v, want refused with an idempotency_key error", nulItem)
+	}
+	for i, task := range []store.Task{task1, task2} {
+		got, found, err := st.GetTask(ctx, task.ID)
+		if err != nil || !found {
+			t.Fatalf("read task %d: found=%v err=%v", task.ID, found, err)
+		}
+		id := []string{req1.Request.ID, req2.Request.ID}[i]
+		req := got.Refs.DecisionRequest
+		if req == nil || req.ID != id || req.Status != store.DecisionRequestAnswered || req.Resolution == nil {
+			t.Fatalf("task %d request=%+v, want answered %s", task.ID, req, id)
+		}
+	}
+	var audits int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND task_id = ANY($1::bigint[])`, []int64{task1.ID, task2.ID}).Scan(&audits); err != nil || audits != 2 {
+		t.Fatalf("audit rows=%d err=%v, want 2", audits, err)
+	}
+}
+
 // batchKeyBoundaryFixture creates three open requests whose last request id
 // is longer than the first two, so a batch key can fit the shorter ids and
 // miss the longest by one byte.
