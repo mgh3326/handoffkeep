@@ -10,14 +10,21 @@ server-rendered pages, no htmx, and no SSE stream.
 
 | Path | View |
 | --- | --- |
-| `/ui`, `/ui/home` | Home: what is waiting on the operator (`/ui/api/attention`) |
-| `/ui/queue` | Board mount point; the React Work page takes the same data |
-| `/ui/work` | Work: task board and task detail (`/ui/api/board/*`) |
-| `/ui/tasks/{id}` | Task record (deep link) |
-| `/ui/decisions`, `/ui/decisions/{id}` | Decision list and one decision |
+| `/ui`, `/ui/home` | Home: what is waiting on the operator (`/ui/api/attention`, `/ui/api/work-status?view=summary`) |
+| `/ui/queue` | Board mount point; the browser replaces the URL with `/ui/work` and the Work page takes the same data (`/ui/api/board/tasks`) |
+| `/ui/work` | Work: task board and task detail (`/ui/api/board/tasks`, `/ui/api/board/projects`, `/ui/api/inbox/state`; detail, comments and attachments under `/ui/api/board/tasks/{id}`) |
+| `/ui/tasks/{id}` | Task record deep link (`/ui/api/board/tasks/{id}`, `.../comments`, `.../attachments`) |
+| `/ui/decisions`, `/ui/decisions/{id}` | Decision list and one decision (`/ui/api/decisions`, `/ui/api/decisions/{id}`) |
 | `/ui/deploys` | Deploy status (`/ui/api/deploy-pending`) |
-| `/ui/work-status` | Work status (`/ui/api/work-status`) |
-| `/ui/doc/{key}` | Document viewer (`/ui/api/board/doc`) |
+| `/ui/work-status` | Work status: `/ui/api/work-status` default (no `view`) returns the full document, `view=summary` only `generated_at` and `summary` (Home's open-task count), `view=status` the page read with `backlog` empty and `backlog_total` added; backlog pages come from `/ui/api/work-status/backlog` with `project`, `unassigned=true`, `offset`, `limit` (default 50, max 200) |
+| `/ui/waits` | Waits: the five wait sections and the ordinary backlog (`/ui/api/waits`) |
+| `/ui/fleet-status` | Fleet status: hub snapshot, live power, quotas and placement dry run (`/ui/api/fleet-status`; the battery-spawn switch writes `POST /ui/api/nodes/{machine}/battery-spawn`) |
+| `/ui/doc/{key}` | Document viewer (`/ui/api/board/doc`, attachments `/ui/api/board/doc/attachments`) |
+
+Supporting routes outside the views are `/ui/files/{sha}` for attachment
+downloads and inline media, `/ui/static/console/*` for the built bundle, and the
+`/ui/api/*` and `/ui/dispositions/*` routes below. `/` and `/ui/` redirect to
+`/ui`, and a view path with a trailing slash redirects to its slashless form.
 
 Retired paths (`/ui/timeline`, `/ui/compose`, `/ui/fleet`, `/ui/grades`,
 `/ui/docs`, `/ui/events`, `/ui/decisions/legacy`) are not routed; the fleet
@@ -156,10 +163,18 @@ email-or-service route as noted.
   translated label only: media and the recommendation belong to `options`, so a
   translated payload can never name a picture the option does not carry.
   `GET /ui/api/attention` lists what waits on the operator (Home).
-- `GET /ui/api/work-status` and `GET /ui/api/deploy-pending` serve the Work
-  status and Deploys views. Deploy status is assembled from deploy-record
-  documents and task events; it is email-only. Each service carries the
-  `state` its newest record and merged-since list prove
+- `GET /ui/api/work-status` serves the Work status view and
+  `GET /ui/api/work-status/backlog` its backlog pages; `GET /ui/api/deploy-pending`
+  serves the Deploys view. Without `view` the work-status route returns the
+  full document, `view=summary` returns only `generated_at` and `summary`
+  (Home's open-task count), and `view=status` is the page read, leaving
+  `backlog` empty and adding `backlog_total`; any other `view` is `400
+  invalid_context`. The backlog route accepts `project` (a board name),
+  `unassigned=true` (tasks without a project, not combined with `project`),
+  `offset` (default 0) and `limit` (default 50, max 200); invalid values are
+  `400 invalid_context`. Both work-status routes are email-only. Deploy status
+  is assembled from deploy-record documents and task events; it is email-only.
+  Each service carries the `state` its newest record and merged-since list prove
   (`deployed`, `pending`, `deploy_failed`, `health_failed`,
   `serving_unknown` for an interrupted tick, `no_record`, `partial`); a state
   a record cannot carry (not built, disabled, check failed, awaiting approval
@@ -168,6 +183,13 @@ email-or-service route as noted.
   task→PR→SHA→deploy-record and the running SHA beside the deployed ref.
   Records hold no CI, deploy-ok or health-check timestamp; a success record's
   `deployed_at` is after its health check.
+- `GET /ui/api/waits` (email identity only) returns what open tasks wait on at
+  `as_of`: five `sections` in display order (`needs_operator`, `failed_start`,
+  `waiting_on`, `idle_started`, `settled_task`), each carrying `key`, `count`,
+  `truncated` and `rows`, plus the ordinary `backlog` (`count`, `truncated`,
+  `rows`) of tasks with no wait. `?section=<key>` keeps rows only for that
+  section, leaves the other sections' counts and empties the backlog rows; a
+  key outside the five is `400 invalid_context`. The route is read-only.
 - `GET /ui/api/fleet` is a projection of hub `/v1/nodes` `session_snapshot`.
   Each node carries `machine_id`, `state`, `last_ping`, sessions (`pane_id`,
   `workspace_id`, `label`, `status`, `interactive_ready`), `snapshot_status`,
