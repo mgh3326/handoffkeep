@@ -150,9 +150,14 @@ describe("Shell global search shortcut", () => {
     const row = screen.getByRole("button", { name: "row action" });
     row.focus();
     fireEvent.keyDown(row, { key: "k", ctrlKey: true });
+    const searchInput = screen.getByRole("combobox", { name: "검색" });
     expect(screen.getByRole("dialog", { name: "전역 검색" })).toBeTruthy();
-    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    fireEvent.keyDown(searchInput, { key: "k", ctrlKey: true, shiftKey: true });
+    expect(screen.queryByRole("dialog", { name: "명령 팔레트" })).toBeNull();
+    expect(document.activeElement).toBe(searchInput);
+    fireEvent.keyDown(searchInput, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(row);
 
     row.focus();
     fireEvent.keyDown(row, { key: "k", ctrlKey: true, shiftKey: true });
