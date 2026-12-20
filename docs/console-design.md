@@ -1,11 +1,11 @@
 # Console design
 
-`/ui` is one shell around four navigation pages — 홈 · 결정 · 작업 · 배포 — plus
-the task record and document deep links. This page describes the system that
-ships, not a proposal. Palette derivation, the component specification and the
-pre-delivery checklist live in the hk doc
-`design/2026-11-06/console-design-system`; the checklist is answered for the
-whole console in the change that updates this page.
+`/ui` is one shell around seven navigation destinations — 홈 · 결정 · 작업 ·
+작업 현황 · 대기 · 배포 · 플릿 현황 — plus the task record and document deep
+links. This page describes the system that ships, not a proposal. Palette
+derivation, the component specification and the pre-delivery checklist live in
+the hk doc `design/2026-11-06/console-design-system`; the checklist is answered
+for the whole console in the change that updates this page.
 
 ## Superseded
 
@@ -77,10 +77,13 @@ loading/failure/staleness are always visible with `role="status"`/`role="alert"`
 ## Shell and navigation
 
 `Shell` (`app/Shell.tsx`) draws the brand, the theme button, one `<nav>` and the
-page. Its `destinations` table is the navigation: 홈 (`/ui`), 결정
-(`/ui/decisions`), 작업 (`/ui/work`), 배포 (`/ui/deploys`) — the decision is
-second because a pending decision outranks everything else. A new page is one
-row in that table.
+page. Its `destinations` table is the navigation, in order: 홈 (`/ui`), 결정
+(`/ui/decisions`), 작업 (`/ui/work`), 작업 현황 (`/ui/work-status`), 대기
+(`/ui/waits`), 배포 (`/ui/deploys`) and 플릿 현황 (`/ui/fleet-status`). The first
+four stay on the phone tab bar; below 768px the other three open from the
+더보기 disclosure above the bar, and from 768px up every entry is in the
+sidebar. The decision is second because a pending decision outranks everything
+else on the board. A new page is one row in that table.
 
 The decision entry shows a count chip and an overdue dot, with the spoken form
 "열린 결정 N건, 기한 경과 M건" in a polite live region; the shell polls
@@ -118,6 +121,18 @@ Rows are grouped by chip group in the fixed order 결정 필요 · 분류 대기
 1024px a selected row opens the task record in a side pane; ArrowUp/ArrowDown
 move focus between rows.
 
+## Work status — `/ui/work-status`
+
+The page polls `/ui/api/work-status?view=status` every 30 seconds; the backlog
+list loads separately in pages from `/ui/api/work-status/backlog`. It shows the
+summary cards — 전체 열린 작업, 대기, 진행 중, 검토 중, 배포 대기, 머지됨 (프로젝트 배포
+기록 없음), 머지됨 (마지막 배포 이전) and 번들 (작업 제외) — then 작업 증감 (이동 현황)
+over today and the last 7 days, a 프로젝트별 작업 건수 table with a 합계 row,
+진행 중인 작업, 실행 요청 대기열 and 대기 목록. The backlog's 프로젝트 필터 chooses
+전체, (미지정) (`unassigned=true`) or one project (`project`), and loads offset 0
+with the default `limit`; 더 보기 requests the returned `next_offset` and
+appends rows by task id until `next_offset` is null.
+
 ## Decisions — `/ui/decisions`, `/ui/decisions/{id}`
 
 The list has four tabs — 열림, 기한 경과, 답변 기록, 정리 필요 — with counts on
@@ -154,10 +169,48 @@ A malformed-record warning is a `CollapsedWarning`: `N개 기록 형식 불일�
 missing, the list explains why it cannot be computed. A service with no records
 reads 기록 없음, and a capped scan says so instead of claiming the fleet truth.
 
+## Waits — `/ui/waits`
+
+The read-only waits page (운영자와 대기 상태) polls `/ui/api/waits` every 60
+seconds and lists five sections in order: 운영자의 답변을 기다리는 것
+(`needs_operator`), 시작에 실패해 멈춘 것 (`failed_start`), 다른 작업·레인·PR·배포를
+기다리는 것 (`waiting_on`), 진행 중이지만 활동이 없는 것 (`idle_started`) and
+종료된 작업의 대기 (`settled_task`), plus 일반 백로그 for tasks with no wait
+state. Each section shows its count and rows — next-action chip, title, `#id`,
+lane, wait target, reason, start time, elapsed time, state, project and any
+decision request or answer — and the count nav links to each section and shows
+the general backlog count. `settled_task` is a disclosure collapsed by default
+and opens from its jump link, `#waits-settled_task`, or `?section=settled_task`;
+`?section=<key>` filters to one section, and `?item=<key>` focuses a row.
+
+## Fleet status — `/ui/fleet-status`
+
+The page polls `/ui/api/fleet-status` every 60 seconds and shows the hub snapshot
+with its assembly time and age, then four sections: 사람이 필요한 대기 스폰 (parked
+spawn requests with host, reason, fix, job and owner lane; not reported, none
+and a non-empty list are distinct, and a capped list says at most 50 are
+shown), 호스트 (connection, live power, spawn acceptance, lane usage, and the
+배터리에서도 스폰 수락 switch on laptops, which writes
+`POST /ui/api/nodes/{machine}/battery-spawn`), 호스트별 쿼터 (account, window
+utilization, freshness and selected grade) and 지금 배정된다면 (the current
+dry-run placement per grade, changing nothing). A failed refresh keeps the last
+snapshot with a warning and hides the live power values; until the hub records a
+snapshot the page says so.
+
 ## Task record and document viewer
 
-`/ui/tasks/{id}` renders `TaskRecord`: Closure, Origins, Documents, Changes,
-Jobs, Durations and Events. Work rows, Home rows and decision pages link here.
+`/ui/tasks/{id}` renders `TaskRecord` from `/ui/api/board/tasks/{id}`, its
+comments and its attachments. The record is a stack of `<details>` section
+disclosures — 본문 (when present), 진행 지시 (when present), 종료 근거, 출처, 문서,
+첨부, 변경, 실행 요청 (when present), 작업 실행, 소요 시간 and 타임라인 — with a
+section-count nav whose `#task-sec-N` links open the target, and a matching
+hash opening the section on load. 출처, 문서 and 작업 실행 start closed when they
+hold more than five items; the user's open/closed choice is stored per section
+title and applies across tasks. Documents are grouped by the first key segment,
+sorted by group name with counts and followed by cited references (참조). The
+timeline merges events and comments oldest first, shows the newest 20 with 이전
+N개 보기 to expand, and ends with the comment form. Work rows, Home rows and
+decision pages link here.
 
 `/ui/doc/{key}` renders `DocView`: the key, kind and update time, then the
 markdown through a lazy renderer; a payload that cannot be rendered is shown as
