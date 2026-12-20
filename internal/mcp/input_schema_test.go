@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -109,9 +110,43 @@ func TestInputSchemaLimitDescriptions(t *testing.T) {
 			t.Errorf("tool %s input property %s not found in schema", check.tool, check.path)
 			continue
 		}
-		if !strings.Contains(description, check.want) {
+		if !statesNumber(description, check.want) {
 			t.Errorf("tool %s input property %s description %q does not state %s", check.tool, check.path, description, check.want)
 		}
+	}
+}
+
+var numberToken = regexp.MustCompile("[0-9]+")
+
+// statesNumber reports whether description states want as a whole number: one
+// of its maximal ASCII digit runs equals want exactly.
+func statesNumber(description, want string) bool {
+	for _, token := range numberToken.FindAllString(description, -1) {
+		if token == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestStatesNumber(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		description string
+		want        string
+		got         bool
+	}{
+		{"whole number", "at most 500 bytes", "500", true},
+		{"longer number", "at most 5000 bytes", "500", false},
+		{"shorter number", "at most 500 bytes", "50", false},
+		{"second of two numbers", "10 lines of at most 300 bytes", "300", true},
+		{"first of two numbers", "10 lines of at most 300 bytes", "10", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := statesNumber(tc.description, tc.want); got != tc.got {
+				t.Errorf("statesNumber(%q, %q) = %v, want %v", tc.description, tc.want, got, tc.got)
+			}
+		})
 	}
 }
 
