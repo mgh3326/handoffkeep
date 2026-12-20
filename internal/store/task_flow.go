@@ -366,8 +366,10 @@ func (s *Store) ReopenTask(ctx context.Context, id int64, by, reason string) (Ta
 // merged. It is the per-task rule a PR state write applies when a PR closes
 // without merging, and the entry point a manual return calls. The claim is
 // cleared as ReopenTask clears it; the change_tasks links stay. changed is
-// false when the task is not reviewing or still has an open or merged
-// implements change.
+// false when the task is not reviewing, still has an open or merged
+// implements change, or awaits a decision (its awaiting_decision flag is set
+// or it has an open structured decision request); the task stays reviewing
+// until the decision is answered.
 func (s *Store) ReturnTaskFromClosedChanges(ctx context.Context, taskID int64, by string) (Task, bool, error) {
 	return s.returnTaskFromClosedChanges(ctx, taskID, by, nil)
 }
@@ -397,6 +399,12 @@ func (s *Store) returnTaskFromClosedChanges(ctx context.Context, taskID int64, b
 		}
 		out, changed = x, false
 		if x.State != StateReviewing {
+			return nil
+		}
+		// The task row is the source record for both the flag and the
+		// structured request (decision_records.go); a task awaiting a
+		// decision stays in reviewing until its decision is answered.
+		if x.AwaitingDecision || (x.Refs.DecisionRequest != nil && x.Refs.DecisionRequest.Status == DecisionRequestOpen) {
 			return nil
 		}
 		var blocked bool
@@ -434,7 +442,6 @@ func (s *Store) returnTaskFromClosedChanges(ctx context.Context, taskID int64, b
 			return err
 		}
 		now := time.Now().UTC()
-		decisionBefore := decisionBeforeOf(x)
 		from := x.State
 		x.ClaimedBy = ""
 		x.Refs.JobID = ""
@@ -444,7 +451,6 @@ func (s *Store) returnTaskFromClosedChanges(ctx context.Context, taskID int64, b
 		if err = s.supersedeDotsRunTokensFlowTx(ctx, tx, x, now); err != nil {
 			return err
 		}
-		x.AwaitingDecision = false
 		x.State = StateUnstarted
 		if err = applyLifecycle(&x, from, StateUnstarted, now, nil); err != nil {
 			return err
@@ -457,9 +463,6 @@ func (s *Store) returnTaskFromClosedChanges(ctx context.Context, taskID int64, b
 			return err
 		} else if moved {
 			x.LastActivityAt = now.Truncate(time.Microsecond)
-		}
-		if err = s.mirrorTaskDecisionsFlowTx(ctx, tx, decisionBefore, x, by, note, 0, now); err != nil {
-			return err
 		}
 		if err = s.afterStateChangeTx(ctx, tx, x, from, by, now); err != nil {
 			return err
