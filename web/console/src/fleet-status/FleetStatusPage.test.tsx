@@ -776,6 +776,39 @@ describe("FleetStatusPage active jobs", () => {
     expect(within(hosts).getByText(/200\+/)).toBeTruthy();
   });
 
+  it("shows lower-bound job counts on every card when active jobs are truncated", async () => {
+    serve({
+      ...withSnapshot(goldenSnapshot),
+      active_jobs: [
+        activeJob(),
+        activeJob({ job_id: "job-ghost-1", host: "ghost-host" }),
+        activeJob({ job_id: "job-ghost-2", host: "ghost-host" }),
+      ],
+      active_jobs_truncated: true,
+    });
+    render(<FleetStatusPage />);
+
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    expect(hostCard(hosts, "node-a").textContent).toContain("활성 작업 1+");
+    expect(hostCard(hosts, "node-b").textContent).toContain("활성 작업 0+");
+    expect(hostCard(hosts, "기타 호스트").textContent).toContain("활성 작업 2+");
+  });
+
+  it("shows exact job counts when active jobs are not truncated", async () => {
+    serve({
+      ...withSnapshot(goldenSnapshot),
+      active_jobs: [activeJob()],
+      active_jobs_truncated: false,
+    });
+    render(<FleetStatusPage />);
+
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    expect(hostCard(hosts, "node-a").textContent).toContain("활성 작업 1");
+    expect(hostCard(hosts, "node-a").textContent).not.toContain("활성 작업 1+");
+    expect(hostCard(hosts, "node-b").textContent).toContain("활성 작업 0");
+    expect(hosts.querySelector(".fs-other-hosts")).toBeNull();
+  });
+
   it("rejects malformed active_jobs payloads instead of rendering them as empty", () => {
     const base = withSnapshot(goldenSnapshot);
     expect(() => parseFleetStatus({ ...base, active_jobs: undefined })).toThrow(/active_jobs is not an array/);
