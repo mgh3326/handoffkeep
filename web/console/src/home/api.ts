@@ -163,7 +163,43 @@ export function parseAttention(raw: unknown): Attention {
   };
 }
 
-/** Module-level so usePoll sees one stable `load`. */
-export async function loadAttention(): Promise<Attention> {
-  return parseAttention(await getJSON<unknown>("/ui/api/attention"));
+/** Caches one attention read for callers within SHARE_WINDOW_MS of its start,
+ * so Shell and Home share a request. A rejection clears it; an explicit
+ * refresh calls invalidateAttention so it is never served stale. */
+const SHARE_WINDOW_MS = 5000;
+type SharedAttention = {
+  promise: Promise<Attention>;
+  startedAt: number;
+  fetcher: typeof fetch | null;
+};
+let sharedAttention: SharedAttention | null = null;
+
+/** Drops the shared promise so the next loadAttention starts a new request. */
+export function invalidateAttention(): void {
+  sharedAttention = null;
+}
+
+/** Module-level so usePoll sees one stable `load`. Callers within 5 s of a
+ * started request get the same promise, in flight or resolved; after 5 s or
+ * after a rejected request the next call starts a new one. */
+export function loadAttention(): Promise<Attention> {
+  const now = Date.now();
+  const fetcher = typeof globalThis.fetch === "function" ? globalThis.fetch : null;
+  if (
+    sharedAttention &&
+    sharedAttention.fetcher === fetcher &&
+    now >= sharedAttention.startedAt &&
+    now - sharedAttention.startedAt < SHARE_WINDOW_MS
+  ) {
+    return sharedAttention.promise;
+  }
+  let request: Promise<Attention>;
+  request = getJSON<unknown>("/ui/api/attention")
+    .then(parseAttention)
+    .catch((error: unknown) => {
+      if (sharedAttention?.promise === request) sharedAttention = null;
+      throw error;
+    });
+  sharedAttention = { promise: request, startedAt: now, fetcher };
+  return request;
 }

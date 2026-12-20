@@ -9,9 +9,9 @@ import { Mono } from "../shared/ui/Mono";
 import { usePoll } from "../shared/usePoll";
 import { BULK_LIMIT, TriageUi, useInboxTriage, type Triage, type TriageRow } from "../shared/actions/InboxTriage";
 import { writeInbox } from "../shared/inboxApi";
-import { loadAttention } from "./api";
-import { loadWorkStatus } from "../work-status/api";
-import type { WorkStatusResponse } from "../work-status/types";
+import { invalidateAttention, loadAttention } from "./api";
+import { loadWorkStatusSummary } from "../work-status/api";
+import type { WorkStatusSummaryResponse } from "../work-status/types";
 import type { Attention, AttentionDecision, AttentionDeploy, AttentionTask } from "./types";
 import { fetchTaskDetail } from "../shared/boardApi";
 import { TaskActions } from "../shared/actions/TaskActions";
@@ -163,12 +163,36 @@ function Row({ item, now, selected, toggle }: { item: Item; now: string; selecte
 function HomeTaskAction({ id }: { id: number }) {
   const [task, setTask] = useState<BoardTask | null>(null);
   const [failed, setFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => { let active = true; void fetchTaskDetail(id).then(data => { if (active) setTask(data.task); }).catch(() => { if (active) setFailed(true); }); return () => { active = false; }; }, [id, attempt]);
-  if (failed) return <span role="alert">작업을 불러오지 못했습니다.</span>;
-  return task && <TaskActions compact target={task} onPriority={priority => setTask(old => old ? { ...old, priority } : old)} onApplied={() => setAttempt(value => value + 1)} />;
+  const [loading, setLoading] = useState(false);
+  const mounted = useRef(true);
+  const inFlight = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  const load = useCallback(() => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setLoading(true);
+    setFailed(false);
+    void fetchTaskDetail(id).then(data => {
+      inFlight.current = false;
+      if (!mounted.current) return;
+      setTask(data.task);
+      setLoading(false);
+    }).catch(() => {
+      inFlight.current = false;
+      if (!mounted.current) return;
+      setFailed(true);
+      setLoading(false);
+    });
+  }, [id]);
+  const activate = (event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    load();
+  };
+  if (task) return <>{failed && <span role="alert">작업을 불러오지 못했습니다.</span>}<TaskActions compact target={task} onPriority={priority => setTask(old => old ? { ...old, priority } : old)} onApplied={load} /></>;
+  return <>{failed && <span role="alert">작업을 불러오지 못했습니다.</span>}<button type="button" onClick={load} onKeyDown={activate} disabled={loading}>작업</button></>;
 }
-function Body({ data, workStatus, triage, items, queryActive, unsupported }: { data: Attention; workStatus: WorkStatusResponse | null; triage: Triage; items: { action: Item[]; fyi: Item[] }; queryActive: boolean; unsupported: boolean }) {
+function Body({ data, workStatus, triage, items, queryActive, unsupported }: { data: Attention; workStatus: WorkStatusSummaryResponse | null; triage: Triage; items: { action: Item[]; fyi: Item[] }; queryActive: boolean; unsupported: boolean }) {
   const lagging = data.deploys.lagging ?? [];
   if (!(data.decisions.count + data.tasks.count + data.deploys.count) && lagging.length === 0) return <div className="ha-empty"><IconFrame><path d="M4 5h16v14H4zM4 14h5l2 2h2l2-2h5" /></IconFrame><p>대기 중인 일 없음</p></div>;
   // Lag is a property of the services, not of the filtered rows: the banner
@@ -199,9 +223,9 @@ export function HomeAttention() {
   const [query, setQuery] = useState("");
   const load = useCallback(() => loadAttention(), [refresh]);
   const { data, failed } = usePoll(load, 60_000);
-  const { data: workStatus } = usePoll(loadWorkStatus, 60_000);
-  const reload = useCallback(() => setRefresh(value => value + 1), []);
-  useEffect(() => { const onChange = () => setRefresh(value => value + 1); window.addEventListener("hk-task-changed", onChange); return () => window.removeEventListener("hk-task-changed", onChange); }, []);
+  const { data: workStatus } = usePoll(loadWorkStatusSummary, 60_000);
+  const reload = useCallback(() => { invalidateAttention(); setRefresh(value => value + 1); }, []);
+  useEffect(() => { const onChange = () => reload(); window.addEventListener("hk-task-changed", onChange); return () => window.removeEventListener("hk-task-changed", onChange); }, [reload]);
   useSeenMigration(reload);
   const parsedQuery = parseQuery(query);
   const items = useMemo(() => (data ? filterItems(attentionItems(data), parseQuery(query).filters) : { action: [], fyi: [] }), [data, query]);

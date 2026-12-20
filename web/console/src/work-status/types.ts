@@ -76,3 +76,9 @@ export interface WorkStatusResponse {
   queued: WorkStatusQueuedTask[];
   movement: WorkStatusMovementDay[];
 }
+
+/** GET /ui/api/work-status?view=summary: just the console-wide summary. */
+export interface WorkStatusSummaryResponse {
+  generated_at: string;
+  summary: WorkStatusSummary;
+}

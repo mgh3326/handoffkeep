@@ -9,6 +9,7 @@ import type {
   WorkStatusQueuedTask,
   WorkStatusResponse,
   WorkStatusSummary,
+  WorkStatusSummaryResponse,
 } from "./types";
 
 function fail(path: string, what: string): never {
@@ -191,7 +192,20 @@ export function parseWorkStatus(raw: unknown): WorkStatusResponse {
   };
 }
 
+export function parseWorkStatusSummary(raw: unknown): WorkStatusSummaryResponse {
+  const root = object(raw, "root");
+  return {
+    generated_at: text(root, "generated_at", "root"),
+    summary: parseSummary(root.summary, "root.summary"),
+  };
+}
+
 export async function loadWorkStatus(): Promise<WorkStatusResponse> {
   const raw = await getJSON<unknown>("/ui/api/work-status");
   return parseWorkStatus(raw);
+}
+
+export async function loadWorkStatusSummary(): Promise<WorkStatusSummaryResponse> {
+  const raw = await getJSON<unknown>("/ui/api/work-status?view=summary");
+  return parseWorkStatusSummary(raw);
 }
