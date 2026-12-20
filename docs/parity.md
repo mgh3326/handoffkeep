@@ -57,7 +57,7 @@ battery-spawn writes refuse them.
 | Decisions | Record a decision settled in a session chat | — | — | POST /v1/decisions/record | decisions record | decision_record | Reserved `operator` bearer for CLI; verified MCP Access | decision record; MCP write audit | Stable key replays identical input; changed content conflicts | internal/store/decision_records_test.go, internal/api/decision_records_test.go, internal/mcp/operator_decisions_test.go |
 | Decisions | Read operator attention | — | GET /ui/api/attention | — | — | operator_attention | Operator, MCP bearer/Access | None (read) | n/a | internal/store/attention_test.go, internal/mcp/operator_decisions_test.go |
 | Decisions | Ask (create a structured request) | — | — | POST /v1/tasks/{id}/decision-request | tasks decision-request, decisions ask | — | bearer (agents and CLI) | decision record; task_events | No retraction; a superseded request can be replaced | cmd/handoffkeep/decision_request_test.go, internal/api/decision_records_test.go |
-| Decisions | Answer a request | — | POST /ui/api/decision-requests/resolve | POST /v1/decisions/resolve, POST /v1/tasks/{id}/decision-request/resolve | decisions resolve, tasks decision-resolve | decision_answer | Console: operator only (operator_direct); bearer writes may be recorded as pending confirmation; MCP Access is operator_direct, except that an operator_only request closes through dots only with the operator's verbatim `operator_quote` and the exact `decision_ref` (provenance `operator_decided`), and any other dots answer is refused with `operator_only_decision` or `provenance_ref_mismatch` and kept as a refused attempt; MCP bearer on an operator_only request is refused with `decision_operator_only` and its attempt waits as pending confirmation, otherwise it follows the bearer rule | decision record (actor, channel, provenance); task_events; ui.write | Final; the request cannot be unanswered | internal/ui/decision_resolve_test.go, internal/api/decision_resolve_test.go, internal/mcp/operator_test.go, internal/mcp/operator_dots_decision_test.go, internal/store/decision_dots_operator_test.go |
+| Decisions | Answer a request | — | POST /ui/api/decision-requests/resolve | POST /v1/decisions/resolve, POST /v1/tasks/{id}/decision-request/resolve | decisions resolve, tasks decision-resolve | decision_answer, decision_answer_batch | Console: operator only (operator_direct); bearer writes may be recorded as pending confirmation; MCP Access is operator_direct, except that an operator_only request closes through dots only with the operator's verbatim `operator_quote` and the exact `decision_ref` (provenance `operator_decided`), and any other dots answer is refused with `operator_only_decision` or `provenance_ref_mismatch` and kept as a refused attempt; MCP bearer on an operator_only request is refused with `decision_operator_only` and its attempt waits as pending confirmation, otherwise it follows the bearer rule | decision record (actor, channel, provenance); task_events; ui.write | Final; the request cannot be unanswered | internal/ui/decision_resolve_test.go, internal/api/decision_resolve_test.go, internal/mcp/operator_test.go, internal/mcp/operator_dots_decision_test.go, internal/store/decision_dots_operator_test.go |
 | Decisions | Deny a pending confirmation | — | POST /ui/api/decision-requests/deny | — | — | — | Operator only | decision record; ui.write | The denied attempt is final; the request stays open | internal/ui/decision_deny_test.go |
 | Decisions | Snooze a decision record | — | — | POST /v1/decision-requests/{id}/snooze | decisions snooze | — | bearer | decision record | Snooze again with a new time | internal/api/decision_records_test.go |
 | Decisions | Legacy answer (task, escalation, lane) | — | retired with the legacy console (hk 4429); structured requests use POST /ui/api/decision-requests/resolve | POST /v1/decisions/resolve | decisions resolve | — | bearer (API/CLI) | relay event; task_events | Final; no undo | internal/api/decision_session_test.go |
@@ -163,6 +163,7 @@ because that path has an authenticated principal.
 | operator_attention | read | HTTP | Existing bounded operator attention model |
 | decision_record | write | HTTP | Record a session-settled decision; keyed and audited |
 | decision_answer | write | HTTP | Decisions answer |
+| decision_answer_batch | write | HTTP | Decisions answer for 1 to 20 requests through the decision_answer path; keyed per item as K/R and audited as decision_answer |
 | task_comment | write | HTTP | Comment write |
 | task_intake | write | HTTP | Task create |
 | projects_list | read | HTTP | Projects read |
@@ -174,9 +175,9 @@ because that path has an authenticated principal.
 | lane_look | write | HTTP | Record that a design lane looked at its lane_check notice, which stops the repeat until the findings change (hk 5201) |
 
 Read tools set `readOnlyHint: true`. The write tools (`put_checkpoint`,
-`put_document`, `attachment_put`, `attachment_upload_begin`, `attachment_upload_complete`, `attachment_put_from_path`, `decision_answer`,
+`put_document`, `attachment_put`, `attachment_upload_begin`, `attachment_upload_complete`, `attachment_put_from_path`, `decision_answer`, `decision_answer_batch`,
 `task_comment`, `task_intake`) set `readOnlyHint: false` and
-`destructiveHint: false`. Of these, `decision_answer` moves a task's state by
+`destructiveHint: false`. Of these, `decision_answer` and `decision_answer_batch` move a task's state by
 answering the task's request; the rest add records. `task_update` (hk 3465)
 also moves a task's state, lane, priority and labels.
 
