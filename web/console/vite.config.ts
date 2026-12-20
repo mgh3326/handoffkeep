@@ -16,7 +16,7 @@ export default defineConfig({
     // One build emits every console entry. emptyOutDir runs once before the
     // entries are written, so it can never delete a sibling entry's output.
     emptyOutDir: true,
-    rollupOptions: {
+    rolldownOptions: {
       input: {
         // /ui, /ui/work, /ui/doc/{key} and /ui/tasks/{id} load the shell: Home,
         // Work and the lazy document viewer behind one router (hk 3140).
