@@ -149,11 +149,13 @@ Refusals: `service_required` when the caller has no verified service;
 sent (a settled request no longer counts). An unknown `target_service` is the
 existing `invalid target service` refusal. Nothing is written on any refusal.
 
-The sending service is recorded as the requester in `refs.requester_service`.
-The request's requester lane (`parent_lane`) is the project's owner lane: its
-`design_lane` when set, else `operator-desk`. That owner lane hears the
-request's `QUESTION`, `RESULT` and `BLOCKED` notices and is the lane that may
-answer a `QUESTION`. The target service still starts the request itself
+The sending service is recorded as the requester in the immutable
+`tasks.created_by` column as `agent:<service>`; the previous release keeps
+that column on every transition, so it survives blue-green and no migration
+is needed. The request's requester lane (`parent_lane`) is the project's owner
+lane: its `design_lane` when set, else `operator-desk`. That owner lane hears
+the request's `QUESTION`, `RESULT` and `BLOCKED` notices and is the lane that
+may answer a `QUESTION`. The target service still starts the request itself
 through `agent_inbox`/`dots_inbox`; a request addressed to another service
 does not appear in the sender's inbox.
 
@@ -399,7 +401,7 @@ attachment id) is untouched.
 | `agent_assignments` | read | optional `agent`, optional `limit` ≤ 50 | What each agent holds right now, with `as_of`: `services` is each MCP service (`dots`, `duet`, `muse`, `pickle`, `gemini` in that order) with its open requests oldest first (`id`, `title`, `state`, `project`, `created_at`, `started`, and `started_at` — the same started flag and active run token's issued time `dots_inbox` reports as `started` and `run_started_at`) and a group `count` plus `truncated`; `claimed` groups open (non-settled) tasks with a non-empty `claimed_by` by `claimed_by` (ordered by `claimed_by`, tasks by `updated_at` then `id`, each with `id`, `title`, `lane`, `project`, `state`, `job_id`, `updated_at`, `count`, `truncated`). `agent` narrows `services` to one service when it names one of the five, or narrows `claimed` to one `claimed_by` otherwise. `limit` caps entries per group (default 20, max 50); an unknown agent that matches nothing returns empty groups, not an error |
 | `agent_inbox` | read | optional `cursor` (task id), `limit` ≤ 100 | Same as `dots_inbox` for the calling verified service (`dots`, `duet`, `muse`, `pickle`, `gemini`); `dots_inbox` is the same tool kept for existing clients |
 | `agent_reply` | write | `id` or `task_id`, `kind`, `body`, `idempotency_key`, optional `expected_updated_at`, `run_token`, `takeover`, `ask_operator`, `recommended`, `recommendation_reason`, `unverified`, `one_fix` | Same as `dots_reply`; a reply through either name is the same write and its audit record keeps the tool name `dots_reply` |
-| `agent_send` | write | `target_service`, `project`, `title`, `body`, `idempotency_key`, optional `docs` (up to 20 document keys) | The created task `task_id`, `target_service`, `requester_service`, `requester_lane`, `lane` and `replayed`; the sending service is recorded as the requester (`refs.requester_service`), the project's owner lane (`design_lane`, else `operator-desk`) is the requester lane and hears notices and answers questions, the target service starts the request itself, and the sending service reads the outcome with `task_get` or `task_comments` on `task_id`. Refusals: `service_required`, `agent_send_self`, `agent_send_unknown_project`, `agent_send_limit` (at most 10 open requests per sending service); nothing is written on a refusal or a replay |
+| `agent_send` | write | `target_service`, `project`, `title`, `body`, `idempotency_key`, optional `docs` (up to 20 document keys) | The created task `task_id`, `target_service`, `requester_service`, `requester_lane`, `lane` and `replayed`; the sending service is recorded as the requester in `created_by` as `agent:<service>`, the project's owner lane (`design_lane`, else `operator-desk`) is the requester lane and hears notices and answers questions, the target service starts the request itself, and the sending service reads the outcome with `task_get` or `task_comments` on `task_id`. Refusals: `service_required`, `agent_send_self`, `agent_send_unknown_project`, `agent_send_limit` (at most 10 open requests per sending service); nothing is written on a refusal or a replay |
 
 The parity matrix — every console write route, `/v1` route, CLI command and MCP
 tool, with the MCP gaps grouped as follow-ups — is [parity.md](parity.md). The

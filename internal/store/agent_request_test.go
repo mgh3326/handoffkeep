@@ -27,7 +27,7 @@ func TestAgentRequestRecordsSenderNoticeAndAudit(t *testing.T) {
 	project, design := "agentreq-proj-a", "agentreq-design-a"
 	dotsNoteProject(t, s, project, design)
 	in := agentRequestInput(project, "Check the request", "agentreq-key-a")
-	task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+	task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,8 +40,8 @@ func TestAgentRequestRecordsSenderNoticeAndAudit(t *testing.T) {
 	if task.TargetService == nil || *task.TargetService != MCPServiceDuet {
 		t.Fatalf("target_service = %+v, want duet", task.TargetService)
 	}
-	if task.Refs.RequesterService != MCPServiceDots {
-		t.Fatalf("refs.requester_service = %q, want %q", task.Refs.RequesterService, MCPServiceDots)
+	if task.CreatedBy != "agent:dots" || AgentSendService(task.CreatedBy) != MCPServiceDots {
+		t.Fatalf("created_by = %q, want agent:dots", task.CreatedBy)
 	}
 	doc, found, err := s.GetDocument(ctx, task.BodyDoc)
 	if err != nil || !found || doc.Body != in.Body {
@@ -83,12 +83,12 @@ func TestAgentRequestWithoutDesignLaneUsesOperatorDesk(t *testing.T) {
 	project := "agentreq-proj-b"
 	dotsNoteProject(t, s, project, "")
 	in := agentRequestInput(project, "Project without design lane", "agentreq-key-b")
-	task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+	task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
 	if err != nil || replayed {
 		t.Fatalf("replayed=%v err=%v", replayed, err)
 	}
-	if task.ParentLane != OperatorDeskLane || task.Refs.RequesterService != MCPServiceDots {
-		t.Fatalf("parent_lane=%q requester_service=%q, want operator-desk and dots", task.ParentLane, task.Refs.RequesterService)
+	if task.ParentLane != OperatorDeskLane || task.CreatedBy != "agent:dots" || AgentSendService(task.CreatedBy) != MCPServiceDots {
+		t.Fatalf("parent_lane=%q created_by=%q, want operator-desk and agent:dots", task.ParentLane, task.CreatedBy)
 	}
 	var lane string
 	if err := s.db().QueryRow(ctx, `SELECT target_lane FROM notification_outbox WHERE event_id=$1`, fmt.Sprintf("agent-send-%d", task.ID)).Scan(&lane); err != nil {
@@ -105,7 +105,7 @@ func TestAgentRequestReplayWritesNothing(t *testing.T) {
 	project, design := "agentreq-proj-c", "agentreq-design-c"
 	dotsNoteProject(t, s, project, design)
 	in := agentRequestInput(project, "Replay this request", "agentreq-key-c")
-	first, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+	first, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
 	if err != nil || replayed {
 		t.Fatalf("first replayed=%v err=%v", replayed, err)
 	}
@@ -126,11 +126,11 @@ func TestAgentRequestReplayWritesNothing(t *testing.T) {
 	if tasks != 1 || notes != 1 || audits != 1 {
 		t.Fatalf("after create tasks=%d notes=%d audits=%d, want 1 each", tasks, notes, audits)
 	}
-	again, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+	again, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
 	if err != nil || !replayed || again.ID != first.ID {
 		t.Fatalf("replay replayed=%v id=%d want %d err=%v", replayed, again.ID, first.ID, err)
 	}
-	if again.Refs.RequesterService != MCPServiceDots || again.ParentLane != design {
+	if again.CreatedBy != "agent:dots" || again.ParentLane != design {
 		t.Fatalf("replay task=%+v", again)
 	}
 	if tasks, notes, audits = count(); tasks != 1 || notes != 1 || audits != 1 {
@@ -141,14 +141,14 @@ func TestAgentRequestReplayWritesNothing(t *testing.T) {
 	// key still replays instead of answering agent_send_limit.
 	for i := 1; i < agentSendOpenLimit; i++ {
 		next := agentRequestInput(project, fmt.Sprintf("Open request %d", i), fmt.Sprintf("agentreq-key-c-%d", i))
-		if _, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, next, agentRequestWrite(MCPServiceDots, next.IdempotencyKey)); err != nil || replayed {
+		if _, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, next, agentRequestWrite(MCPServiceDots, next.IdempotencyKey)); err != nil || replayed {
 			t.Fatalf("open request %d replayed=%v err=%v", i, replayed, err)
 		}
 	}
-	if again, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey)); err != nil || !replayed || again.ID != first.ID {
+	if again, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey)); err != nil || !replayed || again.ID != first.ID {
 		t.Fatalf("replay at the cap replayed=%v id=%d want %d err=%v", replayed, again.ID, first.ID, err)
 	}
-	if _, _, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots,
+	if _, _, err := s.CreateAgentRequest(ctx, MCPServiceDots,
 		agentRequestInput(project, "Eleventh open request", "agentreq-key-c-10"),
 		agentRequestWrite(MCPServiceDots, "agentreq-key-c-10")); !errors.Is(err, ErrDotsRequestInvalid) || !strings.HasPrefix(err.Error(), ErrDotsRequestInvalid.Error()+": agent_send_limit:") {
 		t.Fatalf("eleventh request err=%v, want agent_send_limit", err)
@@ -161,19 +161,19 @@ func TestAgentRequestChangedInputSameKeyRefused(t *testing.T) {
 	project, design := "agentreq-proj-d", "agentreq-design-d"
 	dotsNoteProject(t, s, project, design)
 	in := agentRequestInput(project, "Original request", "agentreq-key-d")
-	first, _, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+	first, _, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
 	if err != nil {
 		t.Fatal(err)
 	}
 	changed := in
 	changed.Body = "A different body."
-	_, _, err = s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, changed, agentRequestWrite(MCPServiceDots, changed.IdempotencyKey))
+	_, _, err = s.CreateAgentRequest(ctx, MCPServiceDots, changed, agentRequestWrite(MCPServiceDots, changed.IdempotencyKey))
 	if !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != ErrDotsRequestInvalid.Error()+": idempotency key was already used with different input" {
 		t.Fatalf("changed body err=%v", err)
 	}
 	retargeted := in
 	retargeted.TargetService = MCPServiceMuse
-	_, _, err = s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, retargeted, agentRequestWrite(MCPServiceDots, retargeted.IdempotencyKey))
+	_, _, err = s.CreateAgentRequest(ctx, MCPServiceDots, retargeted, agentRequestWrite(MCPServiceDots, retargeted.IdempotencyKey))
 	if !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != ErrDotsRequestInvalid.Error()+": idempotency key was already used with different input" {
 		t.Fatalf("changed target err=%v", err)
 	}
@@ -202,7 +202,7 @@ func TestAgentRequestRefusalsWriteNothing(t *testing.T) {
 			name: "service required",
 			run: func(t *testing.T, s *Store) error {
 				in := agentRequestInput("agentreq-proj-e", "No service", "agentreq-e-service")
-				_, _, err := s.CreateAgentRequest(t.Context(), "", "", in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+				_, _, err := s.CreateAgentRequest(t.Context(), "", in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
 				return err
 			},
 			prefix: ErrServiceRequired.Error(),
@@ -213,7 +213,7 @@ func TestAgentRequestRefusalsWriteNothing(t *testing.T) {
 				dotsNoteProject(t, s, "agentreq-proj-e", "agentreq-design-e")
 				in := agentRequestInput("agentreq-proj-e", "Self send", "agentreq-e-self")
 				in.TargetService = MCPServiceDots
-				_, _, err := s.CreateAgentRequest(t.Context(), MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+				_, _, err := s.CreateAgentRequest(t.Context(), MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
 				return err
 			},
 			prefix: ErrDotsRequestInvalid.Error() + ": agent_send_self:",
@@ -222,7 +222,7 @@ func TestAgentRequestRefusalsWriteNothing(t *testing.T) {
 			name: "unknown project",
 			run: func(t *testing.T, s *Store) error {
 				in := agentRequestInput("agentreq-proj-missing", "Unknown project", "agentreq-e-unknown")
-				_, _, err := s.CreateAgentRequest(t.Context(), MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+				_, _, err := s.CreateAgentRequest(t.Context(), MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
 				return err
 			},
 			prefix: ErrDotsRequestInvalid.Error() + ": agent_send_unknown_project:",
@@ -233,7 +233,7 @@ func TestAgentRequestRefusalsWriteNothing(t *testing.T) {
 				dotsNoteProject(t, s, "agentreq-proj-e", "agentreq-design-e")
 				in := agentRequestInput("agentreq-proj-e", "Bad target", "agentreq-e-target")
 				in.TargetService = "not-a-service"
-				_, _, err := s.CreateAgentRequest(t.Context(), MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+				_, _, err := s.CreateAgentRequest(t.Context(), MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
 				return err
 			},
 			prefix: ErrDotsRequestInvalid.Error() + ": invalid target service",
@@ -270,13 +270,13 @@ func TestAgentRequestAuditKeyScopedToService(t *testing.T) {
 	dotsNoteProject(t, s, project, design)
 	dotsIn := agentRequestInput(project, "Dots sends first", "agentreq-shared-key")
 	dotsIn.TargetService = MCPServiceDuet
-	first, _, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, dotsIn, agentRequestWrite(MCPServiceDots, dotsIn.IdempotencyKey))
+	first, _, err := s.CreateAgentRequest(ctx, MCPServiceDots, dotsIn, agentRequestWrite(MCPServiceDots, dotsIn.IdempotencyKey))
 	if err != nil {
 		t.Fatal(err)
 	}
 	duetIn := agentRequestInput(project, "Duet sends second", "agentreq-shared-key")
 	duetIn.TargetService = MCPServiceDots
-	second, _, err := s.CreateAgentRequest(ctx, MCPServiceDuet, MCPServiceDuet, duetIn, agentRequestWrite(MCPServiceDuet, duetIn.IdempotencyKey))
+	second, _, err := s.CreateAgentRequest(ctx, MCPServiceDuet, duetIn, agentRequestWrite(MCPServiceDuet, duetIn.IdempotencyKey))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,14 +319,14 @@ func TestAgentRequestReplayAfterOwnerLaneChange(t *testing.T) {
 	project, oldLane, newLane := "agentreq-proj-lane", "agentreq-design-old", "agentreq-design-new"
 	dotsNoteProject(t, s, project, oldLane)
 	in := agentRequestInput(project, "Owner lane replay", "agentreq-lane-replay")
-	first, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+	first, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
 	if err != nil || replayed {
 		t.Fatalf("first replayed=%v err=%v", replayed, err)
 	}
 	if _, err := s.SetProjectDesignLane(ctx, project, newLane, "tester", "owner lane changed"); err != nil {
 		t.Fatal(err)
 	}
-	again, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+	again, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
 	if err != nil || !replayed || again.ID != first.ID || again.ParentLane != oldLane {
 		t.Fatalf("replay after owner lane change replayed=%v task=%+v want id %d parent %s err=%v", replayed, again, first.ID, oldLane, err)
 	}
@@ -338,39 +338,84 @@ func TestAgentRequestReplayAfterProjectRemoved(t *testing.T) {
 	project := "agentreq-proj-removed"
 	dotsNoteProject(t, s, project, "")
 	in := agentRequestInput(project, "Project removed replay", "agentreq-removed-replay")
-	first, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+	first, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
 	if err != nil || replayed {
 		t.Fatalf("first replayed=%v err=%v", replayed, err)
 	}
 	if _, err := s.db().Exec(ctx, `DELETE FROM task_projects WHERE name=$1`, project); err != nil {
 		t.Fatal(err)
 	}
-	again, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
-	if err != nil || !replayed || again.ID != first.ID || again.Refs.RequesterService != MCPServiceDots {
+	again, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+	if err != nil || !replayed || again.ID != first.ID || again.CreatedBy != "agent:dots" {
 		t.Fatalf("replay after project removal replayed=%v task=%+v want id %d err=%v", replayed, again, first.ID, err)
 	}
 }
 
-func TestAgentRequestRequesterServiceCannotBeStamped(t *testing.T) {
-	s := schemaStore(t, "agent_request_stamp")
+// TestAgentRequestTransitionPreservesCreatorAndCap proves the blue-green fix
+// for finding r4991574713: the sending service lives in tasks.created_by as
+// agent:<service>, so the ordinary transition path (which rewrites refs) leaves
+// created_by, the replayed requester_service and the cap count unchanged.
+func TestAgentRequestTransitionPreservesCreatorAndCap(t *testing.T) {
+	s := schemaStore(t, "agent_request_transition")
 	ctx := t.Context()
-	project := "agentreq-proj-stamp"
-	dotsNoteProject(t, s, project, "")
-	p := project
-	_, err := s.CreateTask(ctx, Task{
-		Lane: "agentreq-lane-stamp", Title: "Stamped service identity", Kind: "ops",
-		Project: &p, Priority: 3, CreatedBy: "tester",
-		Refs: TaskRefs{RequesterService: MCPServiceDuet},
-	})
-	if err == nil || !strings.Contains(err.Error(), "requester_service") {
-		t.Fatalf("CreateTask with requester_service err=%v, want refusal", err)
+	project, design := "agentreq-proj-transition", "agentreq-design-transition"
+	dotsNoteProject(t, s, project, design)
+	var first Task
+	for i := range agentSendOpenLimit {
+		in := agentRequestInput(project, fmt.Sprintf("Open request %d", i), fmt.Sprintf("agentreq-transition-%d", i))
+		task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+		if err != nil || replayed {
+			t.Fatalf("request %d replayed=%v err=%v", i, replayed, err)
+		}
+		if i == 0 {
+			first = task
+		}
 	}
-	var tasks int
-	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=$1`, project).Scan(&tasks); err != nil {
+	countOpen := func() int {
+		t.Helper()
+		var count int
+		if err := s.db().QueryRow(ctx,
+			`SELECT COUNT(*) FROM tasks WHERE source='dots' AND source_ref LIKE 'hk-%' AND state NOT IN (`+settledStatesSQL+`) AND created_by=$1`,
+			"agent:dots").Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	before := countOpen()
+	if before != agentSendOpenLimit {
+		t.Fatalf("open cap count before transition = %d, want %d", before, agentSendOpenLimit)
+	}
+	// Ordinary transition path: writeTaskTx rewrites the task's refs JSON.
+	// icebox stays counted as open for the cap, so the count must not move.
+	if _, err := s.TransitionTask(ctx, first.ID, StateIcebox, "tester", "park for the transition test", nil, ""); err != nil {
 		t.Fatal(err)
 	}
-	if tasks != 0 {
-		t.Fatalf("refused create left %d tasks", tasks)
+	moved, found, err := s.GetTask(ctx, first.ID)
+	if err != nil || !found || moved.State != StateIcebox {
+		t.Fatalf("transitioned task found=%v state=%q err=%v", found, moved.State, err)
+	}
+	if moved.CreatedBy != "agent:dots" || AgentSendService(moved.CreatedBy) != MCPServiceDots || moved.ParentLane != design {
+		t.Fatalf("after transition created_by=%q parent_lane=%q, want agent:dots and %q", moved.CreatedBy, moved.ParentLane, design)
+	}
+	var eventBy string
+	if err := s.db().QueryRow(ctx,
+		`SELECT "by" FROM task_events WHERE task_id=$1 AND kind='source_event' AND source='dots-request'`, first.ID).Scan(&eventBy); err != nil {
+		t.Fatal(err)
+	}
+	if eventBy != "agent:dots" {
+		t.Fatalf("source_event by=%q, want agent:dots", eventBy)
+	}
+	if after := countOpen(); after != before {
+		t.Fatalf("open cap count after transition = %d, want %d", after, before)
+	}
+	replayIn := agentRequestInput(project, "Open request 0", "agentreq-transition-0")
+	again, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, replayIn, agentRequestWrite(MCPServiceDots, replayIn.IdempotencyKey))
+	if err != nil || !replayed || again.ID != first.ID || AgentSendService(again.CreatedBy) != MCPServiceDots {
+		t.Fatalf("replay after transition replayed=%v task=%+v want id %d requester_service dots err=%v", replayed, again, first.ID, err)
+	}
+	eleventh := agentRequestInput(project, "After transition eleventh", "agentreq-transition-10")
+	if _, _, err := s.CreateAgentRequest(ctx, MCPServiceDots, eleventh, agentRequestWrite(MCPServiceDots, eleventh.IdempotencyKey)); !errors.Is(err, ErrDotsRequestInvalid) || !strings.HasPrefix(err.Error(), ErrDotsRequestInvalid.Error()+": agent_send_limit:") {
+		t.Fatalf("eleventh request after transition err=%v, want agent_send_limit", err)
 	}
 }
 
@@ -382,7 +427,7 @@ func TestAgentRequestSettledDoesNotCountTowardCap(t *testing.T) {
 	var first Task
 	for i := range agentSendOpenLimit {
 		in := agentRequestInput(project, fmt.Sprintf("Open request %d", i), fmt.Sprintf("agentreq-key-f-%d", i))
-		task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+		task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
 		if err != nil || replayed {
 			t.Fatalf("open request %d replayed=%v err=%v", i, replayed, err)
 		}
@@ -394,11 +439,11 @@ func TestAgentRequestSettledDoesNotCountTowardCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	settled, found, err := s.GetTask(ctx, first.ID)
-	if err != nil || !found || settled.State != StateDropped || settled.Refs.RequesterService != MCPServiceDots {
+	if err != nil || !found || settled.State != StateDropped || settled.CreatedBy != "agent:dots" {
 		t.Fatalf("settled task found=%v err=%v task=%+v", found, err, settled)
 	}
 	next := agentRequestInput(project, "After one settled", "agentreq-key-f-10")
-	task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, MCPServiceDots, next, agentRequestWrite(MCPServiceDots, next.IdempotencyKey))
+	task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, next, agentRequestWrite(MCPServiceDots, next.IdempotencyKey))
 	if err != nil || replayed || task.ID == 0 {
 		t.Fatalf("request after settle replayed=%v task=%+v err=%v", replayed, task, err)
 	}

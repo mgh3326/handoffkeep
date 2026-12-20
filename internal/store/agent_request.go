@@ -5,26 +5,47 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 )
 
 // agent_send (hk 9409) lets a verified MCP service file a request addressed
-// to another service. The sending service is the requester (refs.requester_service),
-// the project's owner lane is the requester lane (parent_lane) and hears the
-// notices, and the target service starts the request itself through the
-// ordinary service-request path.
+// to another service. The sending service is recorded as the requester in the
+// immutable tasks.created_by column as agent:<service> (decision 339: the
+// previous release keeps tasks.created_by on every transition, so blue-green
+// cannot drop it and no migration is needed); the project's owner lane is the
+// requester lane (parent_lane) and hears the notices; the target service
+// starts the request itself through the ordinary service-request path.
 
 // agentSendOpenLimit is how many open requests one sending service may hold.
 const agentSendOpenLimit = 10
 
 const (
+	agentSendCreatorPrefix        = "agent:"
 	agentSendSelfReason           = "agent_send_self: target service must differ from the sending service"
 	agentSendUnknownProjectReason = "agent_send_unknown_project: project does not exist"
 	agentSendLimitReason          = "agent_send_limit: the sending service already holds 10 open requests"
 )
 
+// agentSendCreator is the tasks.created_by value that records service as the
+// sending service of an agent_send request.
+func agentSendCreator(service string) string {
+	return agentSendCreatorPrefix + service
+}
+
+// AgentSendService returns the sending service recorded in a task's
+// created_by when it carries the agent_send prefix, else the empty string.
+func AgentSendService(createdBy string) string {
+	service, ok := strings.CutPrefix(createdBy, agentSendCreatorPrefix)
+	if !ok {
+		return ""
+	}
+	return service
+}
+
 // agentSendRecord marks a prepared request as sent by a verified MCP service:
-// the sending service goes to refs.requester_service, the open-request cap and
-// the owner-lane notice, and the write audit row commits with the task.
+// the sending service is in tasks.created_by (agent:<service>), the
+// open-request cap is enforced, and the owner-lane notice and write audit row
+// commit with the task.
 type agentSendRecord struct {
 	service string
 	audit   MCPWrite
@@ -33,14 +54,15 @@ type agentSendRecord struct {
 // CreateAgentRequest files a request one verified MCP service sends to another
 // service (hk 9409). The request is created through prepareDotsRequest and
 // createDotsRequestTx under the task-mutation lock, so its validation, digest
-// and idempotency rules are the ordinary ones. The sending service must be a
-// registered MCP service and must differ from the target; the project must
-// exist and names the owner lane (its design lane, else operator-desk) that
-// becomes the request's requester lane. The same idempotency key with the same
-// input returns the first task with replayed true; a changed input is refused
-// by the existing rule. The cap and the audit row are checked only when a new
-// task is created.
-func (s *Store) CreateAgentRequest(ctx context.Context, by, service string, in DotsRequestInput, audit MCPWrite) (Task, bool, error) {
+// and idempotency rules are the ordinary ones. The sending service is recorded
+// in tasks.created_by as agent:<service> (passed as by to both helpers), must
+// be a registered MCP service and must differ from the target; the project
+// must exist and names the owner lane (its design lane, else operator-desk)
+// that becomes the request's requester lane. The same idempotency key with the
+// same input returns the first task with replayed true; a changed input is
+// refused by the existing rule. The cap and the audit row are checked only
+// when a new task is created.
+func (s *Store) CreateAgentRequest(ctx context.Context, service string, in DotsRequestInput, audit MCPWrite) (Task, bool, error) {
 	if service == "" {
 		return Task{}, false, ErrServiceRequired
 	}
@@ -77,6 +99,7 @@ func (s *Store) CreateAgentRequest(ctx context.Context, by, service string, in D
 	in.Options = nil
 	input := in
 	input.RequesterLane = OperatorDeskLane
+	creator := agentSendCreator(service)
 
 	var out Task
 	var replayed bool
@@ -91,7 +114,7 @@ func (s *Store) CreateAgentRequest(ctx context.Context, by, service string, in D
 		if err := s.lockTx(ctx, tx, flowTaskMutationLockID); err != nil {
 			return err
 		}
-		request, err := prepareDotsRequest(by, "agent:"+service, input, false)
+		request, err := prepareDotsRequest(creator, "agent:"+service, input, false)
 		if err != nil {
 			return err
 		}
@@ -123,7 +146,7 @@ func (s *Store) CreateAgentRequest(ctx context.Context, by, service string, in D
 		request.requesterLane = ownerLane
 		request.input.RequesterLane = ownerLane
 		request.agentSend = &agentSendRecord{service: service, audit: audit}
-		x, wasReplay, err := s.createDotsRequestTx(ctx, tx, by, request)
+		x, wasReplay, err := s.createDotsRequestTx(ctx, tx, creator, request)
 		if err != nil {
 			return err
 		}
@@ -149,14 +172,14 @@ func agentSendAuditKey(service, key string) string {
 
 // checkAgentSendLimitTx refuses an insertion once the sending service already
 // holds agentSendOpenLimit open requests. The predicate is the DotsInbox one
-// plus the requester_service refs test, read inside the locked transaction
-// after a replay has already been answered. It returns
-// ErrDotsRequestInvalid carrying agent_send_limit at the cap.
+// plus created_by = agent:<service>, read inside the locked transaction after
+// a replay has already been answered. It returns ErrDotsRequestInvalid
+// carrying agent_send_limit at the cap.
 func (s *Store) checkAgentSendLimitTx(ctx context.Context, tx transaction, service string) error {
 	var count int
 	err := tx.QueryRow(ctx, sqlFor(tx,
-		`SELECT COUNT(*) FROM tasks WHERE source='dots' AND source_ref LIKE 'hk-%' AND state NOT IN (`+settledStatesSQL+`) AND refs->>'requester_service'=$1`,
-		`SELECT COUNT(*) FROM tasks WHERE source='dots' AND source_ref LIKE 'hk-%' AND state NOT IN (`+settledStatesSQL+`) AND JSON_TYPE(JSON_EXTRACT(refs,'$.requester_service')) COLLATE utf8mb4_0900_bin='STRING' AND JSON_UNQUOTE(JSON_EXTRACT(refs,'$.requester_service')) COLLATE utf8mb4_0900_bin=?`), service).Scan(&count)
+		`SELECT COUNT(*) FROM tasks WHERE source='dots' AND source_ref LIKE 'hk-%' AND state NOT IN (`+settledStatesSQL+`) AND created_by=$1`,
+		`SELECT COUNT(*) FROM tasks WHERE source='dots' AND source_ref LIKE 'hk-%' AND state NOT IN (`+settledStatesSQL+`) AND created_by=?`), agentSendCreator(service)).Scan(&count)
 	if err != nil {
 		return err
 	}

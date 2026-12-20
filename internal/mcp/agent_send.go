@@ -11,7 +11,7 @@ import (
 
 const toolAgentSend = "agent_send"
 
-const agentSendDescription = "Send a request from the calling verified service to another service (dots, duet, muse, pickle, gemini). The sending service is recorded as the requester (refs.requester_service) and the project's owner lane (its design lane, else operator-desk) becomes the requester lane; the target service starts the request itself through its inbox. The owner lane hears QUESTION, RESULT and BLOCKED notices and answers questions. Returns the task id, target and requester service and lane, and replayed; read the outcome with task_get or task_comments on the returned task id. Refusals: service_required when the caller has no verified service; agent_send_self when the target is the calling service; agent_send_unknown_project when project is not a known project; agent_send_limit when the sending service already holds 10 open requests. A refused or replayed call writes nothing."
+const agentSendDescription = "Send a request from the calling verified service to another service (dots, duet, muse, pickle, gemini). The sending service is recorded as the requester in tasks.created_by as agent:<service>, and the project's owner lane (its design lane, else operator-desk) becomes the requester lane; the target service starts the request itself through its inbox. The owner lane hears QUESTION, RESULT and BLOCKED notices and answers questions. Returns the task id, target and requester service and lane, and replayed; read the outcome with task_get or task_comments on the returned task id. Refusals: service_required when the caller has no verified service; agent_send_self when the target is the calling service; agent_send_unknown_project when project is not a known project; agent_send_limit when the sending service already holds 10 open requests. A refused or replayed call writes nothing."
 
 type agentSendInput struct {
 	TargetService  string   `json:"target_service" jsonschema:"Required. Registered MCP service to address (dots, duet, muse, pickle or gemini), different from the calling verified service. Example: duet."`
@@ -34,7 +34,7 @@ func (o operatorTools) agentSend(ctx context.Context, _ *gmcp.CallToolRequest, i
 	if err != nil {
 		return nil, nil, err
 	}
-	task, replayed, err := o.service.Store.CreateAgentRequest(ctx, write.Author, o.principal.Service, store.DotsRequestInput{
+	task, replayed, err := o.service.Store.CreateAgentRequest(ctx, o.principal.Service, store.DotsRequestInput{
 		Title: in.Title, Body: in.Body, Project: in.Project, IdempotencyKey: write.Key,
 		TargetService: in.TargetService, DocKeys: in.Docs,
 	}, write)
@@ -48,7 +48,7 @@ func (o operatorTools) agentSend(ctx context.Context, _ *gmcp.CallToolRequest, i
 	return jsonResult(map[string]any{
 		"task_id":           task.ID,
 		"target_service":    target,
-		"requester_service": task.Refs.RequesterService,
+		"requester_service": store.AgentSendService(task.CreatedBy),
 		"requester_lane":    task.ParentLane,
 		"lane":              task.Lane,
 		"replayed":          replayed,

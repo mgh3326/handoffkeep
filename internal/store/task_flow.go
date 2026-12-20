@@ -464,10 +464,6 @@ func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, 
 		if refs.DotsChoice != nil {
 			return Task{}, errors.New("invalid task transition: dots_choice is written by dots request creation only")
 		}
-		// The sending service is fixed at creation: only agent_send writes it.
-		if refs.RequesterService != "" {
-			return Task{}, errors.New("invalid task transition: requester_service is written by agent_send only")
-		}
 	}
 	if err := s.lockTx(ctx, tx, flowTaskMutationLockID); err != nil {
 		return Task{}, err

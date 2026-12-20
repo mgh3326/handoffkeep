@@ -129,9 +129,11 @@ type preparedDotsRequest struct {
 	input                                      DotsRequestInput
 	item                                       triageItem
 	taskLane, requesterLane, sourceRef, digest string
-	// agentSend is set only by CreateAgentRequest: it records the sending
-	// service in refs.requester_service, enforces the open-request cap, queues
-	// the owner-lane notice and writes the MCP audit row with the task.
+	// agentSend is set only by CreateAgentRequest: the sending service is
+	// recorded in tasks.created_by as agent:<service>, the open-request cap is
+	// enforced, and the owner-lane notice and MCP audit row commit with the task.
+	// createDotsRequestTx receives by = agent:<service> so created_by and the
+	// source event carry it.
 	agentSend *agentSendRecord
 }
 
@@ -333,13 +335,6 @@ func (s *Store) createDotsRequestTx(ctx context.Context, tx transaction, by stri
 		}
 		if err := s.updateTaskReturningCore(ctx, tx, &x, x.ID, `UPDATE tasks SET refs=jsonb_set(refs,'{dots_choice}',$2::jsonb) WHERE id=$1 RETURNING `, []any{x.ID, string(declared)},
 			`UPDATE tasks SET refs=JSON_SET(refs,'$.dots_choice',CAST(? AS JSON)) WHERE id=?`, []any{string(declared), x.ID}); err != nil {
-			return Task{}, false, err
-		}
-	}
-	if request.agentSend != nil {
-		if err := s.updateTaskReturningCore(ctx, tx, &x, x.ID,
-			`UPDATE tasks SET refs=jsonb_set(refs,'{requester_service}',to_jsonb($2::text)) WHERE id=$1 RETURNING `, []any{x.ID, request.agentSend.service},
-			`UPDATE tasks SET refs=JSON_SET(refs,'$.requester_service',?) WHERE id=?`, []any{request.agentSend.service, x.ID}); err != nil {
 			return Task{}, false, err
 		}
 	}

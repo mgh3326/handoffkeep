@@ -164,10 +164,6 @@ type TaskRefs struct {
 	// CreateDotsRequest and the RESULT that opens the decision, never by a
 	// generic transition; a request without one behaves as before.
 	DotsChoice *DotsChoice `json:"dots_choice,omitempty"`
-	// RequesterService is the verified MCP service that sent a request through
-	// agent_send (hk 9409). Written only by CreateAgentRequest; a request filed
-	// by a session carries nothing here.
-	RequesterService string `json:"requester_service,omitempty"`
 	// Grade and Tier are the task's (grade X, Tn) marker values (hk 4425).
 	// Read them through TaskRefs.GradeTier, which falls back to the legacy
 	// refs.linear copy this release still keeps.
@@ -2386,9 +2382,6 @@ func validTaskRefs(x TaskRefs) bool {
 	if x.DotsChoice != nil && !validDotsChoice(*x.DotsChoice) {
 		return false
 	}
-	if x.RequesterService != "" && !ValidMCPService(x.RequesterService) {
-		return false
-	}
 	if x.Grade != "" && !validTaskGrade(x.Grade) {
 		return false
 	}
@@ -2458,7 +2451,7 @@ func validTaskLinear(x TaskLinear) bool {
 }
 
 func rejectTaskRefs(x TaskRefs) error {
-	values := []string{x.PR, x.HeadSHA, x.ReportPath, x.JobID, x.Grade, x.Tier, x.RequesterService}
+	values := []string{x.PR, x.HeadSHA, x.ReportPath, x.JobID, x.Grade, x.Tier}
 	if x.DecisionOptions != nil {
 		for _, option := range x.DecisionOptions.Options {
 			values = append(values, option.Label)
@@ -2744,9 +2737,6 @@ func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (
 	}
 	if x.Refs.DecisionRequest != nil {
 		return x, errors.New("invalid task: decision requests use tasks decision-request")
-	}
-	if x.Refs.RequesterService != "" {
-		return x, errors.New("invalid task: requester_service is written by agent_send only")
 	}
 	if x.Source != "" || x.SourceRef != "" {
 		return x, errors.New("invalid task: source and source_ref are set by intake and ticket sets")
