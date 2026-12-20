@@ -87,11 +87,14 @@ export function TaskRecord({ id }: { id: number }) {
     // timeline stay); only a different task clears it.
     if (loadedID.current !== id) {
       loadedID.current = id;
-      setData(null); setComments([]); setCommentsError(false); setAttachments([]); setAttachmentsLoaded(false); setAttachmentsTruncated(false); setAttachmentsError(false);
+      setData(null); setComments([]); setCommentsError(false); setAttachments([]);
     }
     setCommentsError(false);
     setError(null);
-    void fetchTaskDetail(id).then(value => { if (active) { setData(value); setAttachmentsLoaded(false); setAttachmentsTruncated(false); setAttachmentsError(false); void fetchTaskComments(id).then(result => { if (active) setComments(result.comments); }).catch(() => { if (active) setCommentsError(true); }); void fetchTaskAttachments(id).then(result => { if (active) { setAttachments(result.attachments); setAttachmentsTruncated(result.truncated); setAttachmentsError(false); setAttachmentsLoaded(true); } }).catch(() => { if (active) { setAttachmentsTruncated(false); setAttachmentsError(true); setAttachmentsLoaded(true); } }); } }).catch((e: unknown) => { if (active) setError(e instanceof HttpError ? e.status : 500); });
+    setAttachmentsLoaded(false); setAttachmentsTruncated(false); setAttachmentsError(false);
+    void fetchTaskDetail(id).then(value => { if (active) setData(value); }).catch((e: unknown) => { if (active) setError(e instanceof HttpError ? e.status : 500); });
+    void fetchTaskComments(id).then(result => { if (active) setComments(result.comments); }).catch(() => { if (active) setCommentsError(true); });
+    void fetchTaskAttachments(id).then(result => { if (active) { setAttachments(result.attachments); setAttachmentsTruncated(result.truncated); setAttachmentsError(false); setAttachmentsLoaded(true); } }).catch(() => { if (active) { setAttachmentsTruncated(false); setAttachmentsError(true); setAttachmentsLoaded(true); } });
     return () => { active = false; };
   }, [id, attempt]);
   if (error === 404) return <p>#{id} 없음</p>;
