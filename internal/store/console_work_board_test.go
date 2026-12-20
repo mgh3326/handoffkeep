@@ -71,6 +71,111 @@ func TestReadTaskWorkBoards(t *testing.T) {
 	}
 }
 
+func TestReadTaskWorkBoardsNarrowReadsMatchOverlay(t *testing.T) {
+	st := schemaStore(t, "console_work_board_narrow")
+	base := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Microsecond)
+	task := workBoardTask(t, st, TaskRefs{PR: "https://github.com/example/project/pull/9", HeadSHA: "narrowhead"})
+	record := func(target Task, job string, attempt int, at time.Time, host, outcome, family, model, role string) {
+		t.Helper()
+		chosen := host
+		var chosenHost *string
+		if chosen != "" {
+			chosenHost = &chosen
+		}
+		if _, _, err := st.RecordPlacement(t.Context(), PlacementDecision{JobID: job, Attempt: attempt, TaskID: &target.ID, DecidedAt: at, DecidedOn: "example-reporter", Source: "forced", Ranking: "forced", StateSource: "hub", ChosenHost: chosenHost, Outcome: outcome, Family: family, Model: model, Role: role, Candidates: []PlacementCandidate{}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A terminal job: two placed rows where the later supersedes the earlier,
+	// plus a refused row that the placed-only filter must skip.
+	record(task, "term-job", 1, base, "term-old", "placed", "openai", "model-term-old", "worker")
+	record(task, "term-job", 2, base.Add(time.Second), "term-host", "placed", "openai", "model-term", "worker")
+	record(task, "term-job", 3, base.Add(2*time.Second), "refused-host", "refused", "openai", "model-refused", "worker")
+	// A live job with the same two-attempt supersession.
+	record(task, "live-job", 1, base.Add(3*time.Second), "live-old", "placed", "anthropic", "model-live-old", "worker")
+	record(task, "live-job", 2, base.Add(4*time.Second), "live-host", "placed", "anthropic", "model-live", "lead")
+	if _, _, err := st.ClaimJob(t.Context(), Job{JobID: "term-job", TaskID: &task.ID, Host: "term-host", CreatedBy: "work-board-test"}); err != nil {
+		t.Fatal(err)
+	}
+	var completed Job
+	for _, state := range []string{"spawned", "completed"} {
+		var err error
+		completed, err = st.UpdateJob(t.Context(), "term-job", JobUpdate{State: &state})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := st.ClaimJob(t.Context(), Job{JobID: "live-job", TaskID: &task.ID, Host: "live-host", CreatedBy: "work-board-test"}); err != nil {
+		t.Fatal(err)
+	}
+	spawned := "spawned"
+	if _, err := st.UpdateJob(t.Context(), "live-job", JobUpdate{State: &spawned}); err != nil {
+		t.Fatal(err)
+	}
+
+	boards, err := st.ReadTaskWorkBoards(t.Context(), []Task{task})
+	if err != nil {
+		t.Fatal(err)
+	}
+	board, ok := boards[task.ID]
+	if !ok || board.PR != task.Refs.PR || board.HeadSHA != "narrowhead" || board.JobID != task.Refs.JobID {
+		t.Fatalf("board header = %+v, found %t", board, ok)
+	}
+	wantSessions := []TaskWorkSession{
+		{JobID: "term-job", Host: "term-host", Family: "openai", Model: "model-term", Role: "worker", Active: false, At: base.Add(time.Second), EndedAt: completed.UpdatedAt},
+		{JobID: "live-job", Host: "live-host", Family: "anthropic", Model: "model-live", Role: "lead", Active: true, At: base.Add(4 * time.Second)},
+	}
+	assertSessions := func(t *testing.T, got, want []TaskWorkSession) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("sessions = %+v, want %+v", got, want)
+		}
+		for i := range want {
+			g, w := got[i], want[i]
+			if g.JobID != w.JobID || g.Host != w.Host || g.Family != w.Family || g.Model != w.Model || g.Role != w.Role || g.Active != w.Active || !g.At.Equal(w.At) {
+				t.Fatalf("session[%d] = %+v, want %+v", i, g, w)
+			}
+			if w.EndedAt.IsZero() {
+				if !g.EndedAt.IsZero() {
+					t.Fatalf("session[%d] EndedAt = %v, want zero", i, g.EndedAt)
+				}
+			} else if !g.EndedAt.Equal(w.EndedAt) {
+				t.Fatalf("session[%d] EndedAt = %v, want %v", i, g.EndedAt, w.EndedAt)
+			}
+		}
+	}
+	assertSessions(t, board.Sessions, wantSessions)
+
+	// A rebind event ends the replaced job's live session at the event time
+	// and leaves the new job's session active.
+	rebound := workBoardTask(t, st, TaskRefs{})
+	if _, err := st.ClaimTask(t.Context(), rebound.ID, "old-worker", "old-job", ""); err != nil {
+		t.Fatal(err)
+	}
+	record(rebound, "old-job", 1, base.Add(5*time.Second), "old-host-old", "placed", "openai", "model-old-old", "worker")
+	record(rebound, "old-job", 2, base.Add(6*time.Second), "old-host", "placed", "openai", "model-old", "worker")
+	record(rebound, "new-job", 1, base.Add(7*time.Second), "new-host", "placed", "openai", "model-new", "worker")
+	before := time.Now().UTC().Add(-time.Millisecond)
+	if _, err := st.RebindTaskJob(t.Context(), rebound.ID, "old-job", "new-job", "new-worker", "take over"); err != nil {
+		t.Fatal(err)
+	}
+	after := time.Now().UTC().Add(time.Millisecond)
+	reboundBoards, err := st.ReadTaskWorkBoards(t.Context(), []Task{rebound})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reboundBoard := reboundBoards[rebound.ID]
+	if len(reboundBoard.Sessions) != 2 {
+		t.Fatalf("rebound sessions = %+v", reboundBoard.Sessions)
+	}
+	if got := reboundBoard.Sessions[0]; got.JobID != "old-job" || got.Host != "old-host" || got.Model != "model-old" || !got.At.Equal(base.Add(6*time.Second)) || got.Active || got.EndedAt.IsZero() || got.EndedAt.Before(before.Truncate(time.Microsecond)) || got.EndedAt.After(after) {
+		t.Fatalf("rebound old session = %+v, before=%v after=%v", got, before, after)
+	}
+	if got := reboundBoard.Sessions[1]; got.JobID != "new-job" || got.Host != "new-host" || got.Model != "model-new" || !got.At.Equal(base.Add(7*time.Second)) || !got.Active || !got.EndedAt.IsZero() {
+		t.Fatalf("rebound new session = %+v", got)
+	}
+}
+
 func TestReadTaskWorkBoardsEndsReplacedJobsFromTaskEvents(t *testing.T) {
 	st := schemaStore(t, "console_work_board_rebind")
 	rebound := workBoardTask(t, st, TaskRefs{})

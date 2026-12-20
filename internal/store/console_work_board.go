@@ -104,6 +104,24 @@ type taskJobBindingEvent struct {
 	At      time.Time
 }
 
+// The work overlay reads only these placement and job fields; scanning the
+// whole rows would load placement candidate/ranking JSON and job payloads on
+// every console page for values this read never uses.
+const workBoardPlacementSelect = `id,job_id,task_id,decided_at,chosen_host,family,model,role`
+const workBoardJobSelect = `job_id,state,updated_at`
+
+func scanWorkBoardPlacement(row interface{ Scan(...any) error }) (PlacementDecision, error) {
+	var d PlacementDecision
+	err := row.Scan(&d.ID, &d.JobID, &d.TaskID, &d.DecidedAt, &d.ChosenHost, &d.Family, &d.Model, &d.Role)
+	return d, err
+}
+
+func scanWorkBoardJob(row interface{ Scan(...any) error }) (Job, error) {
+	var j Job
+	err := row.Scan(&j.JobID, &j.State, &j.UpdatedAt)
+	return j, err
+}
+
 // PrimaryJob is the task's job, else the latest lead or worker placed for
 // it (a placement can arrive before the claim sets refs.job_id).
 func (b TaskWorkBoard) PrimaryJob() string {
@@ -151,13 +169,13 @@ func (s *Store) ReadTaskWorkBoards(ctx context.Context, tasks []Task) (map[int64
 	defer tx.Rollback(ctx)
 	// = ANY($1) on PostgreSQL, an IN list on MySQL.
 	idArgs := a5Int64Args(s, ids)
-	rows, err := tx.Query(ctx, sqlFor(tx, `SELECT `+placementColumns+` FROM placement_decisions WHERE task_id=ANY($1) AND outcome='placed' ORDER BY decided_at,id`,
-		`SELECT `+placementColumns+` FROM placement_decisions WHERE task_id IN (`+placeholders(len(ids))+`) AND outcome='placed' ORDER BY decided_at,id`), idArgs...)
+	rows, err := tx.Query(ctx, sqlFor(tx, `SELECT `+workBoardPlacementSelect+` FROM placement_decisions WHERE task_id=ANY($1) AND outcome='placed' ORDER BY decided_at,id`,
+		`SELECT `+workBoardPlacementSelect+` FROM placement_decisions WHERE task_id IN (`+placeholders(len(ids))+`) AND outcome='placed' ORDER BY decided_at,id`), idArgs...)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		placement, err := scanPlacement(rows)
+		placement, err := scanWorkBoardPlacement(rows)
 		if err != nil {
 			rows.Close()
 			return nil, err
@@ -196,13 +214,13 @@ func (s *Store) ReadTaskWorkBoards(ctx context.Context, tasks []Task) (map[int64
 				jobArgs[i] = id
 			}
 		}
-		rows, err = tx.Query(ctx, sqlFor(tx, `SELECT `+jobColumns+` FROM jobs WHERE job_id=ANY($1) ORDER BY job_id`,
-			`SELECT `+jobColumns+` FROM jobs WHERE job_id IN (`+placeholders(len(jobIDs))+`) ORDER BY job_id`), jobArgs...)
+		rows, err = tx.Query(ctx, sqlFor(tx, `SELECT `+workBoardJobSelect+` FROM jobs WHERE job_id=ANY($1) ORDER BY job_id`,
+			`SELECT `+workBoardJobSelect+` FROM jobs WHERE job_id IN (`+placeholders(len(jobIDs))+`) ORDER BY job_id`), jobArgs...)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
-			job, err := scanJob(rows)
+			job, err := scanWorkBoardJob(rows)
 			if err != nil {
 				rows.Close()
 				return nil, err
