@@ -9,6 +9,9 @@ export default defineConfig({
   plugins: [react()],
   base: "/ui/static/console/",
   build: {
+    // Mermaid and diagram renderer chunks are lazy; the initial shell load is
+    // guarded by initialBundleSize.test.ts instead.
+    chunkSizeWarningLimit: 1500,
     modulePreload: true,
     sourcemap: false,
     cssCodeSplit: true,
