@@ -64,7 +64,7 @@ type taskUpdateInput struct {
 	ID                int64  `json:"id,omitempty" jsonschema:"Optional; one of id or task_id is required. hk task id to change; when both id and task_id are given they must be equal. Example: 9406."`
 	TaskID            int64  `json:"task_id,omitempty" jsonschema:"Optional alias for id; one of id or task_id is required. Same hk task id; both given must be equal or the call is refused with id and task_id differ."`
 	ExpectedUpdatedAt string `json:"expected_updated_at" jsonschema:"Required. RFC3339 timestamp with a timezone offset copied from updated_at read by task_show or task_get; a task changed since answers revision_conflict. Example: 2026-12-20T09:30:00Z."`
-	IdempotencyKey    string `json:"idempotency_key" jsonschema:"Required. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key returns the first call result. Example: update-hk9406-1."`
+	IdempotencyKey    string `json:"idempotency_key" jsonschema:"Required. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key returns the first call result. Example: update-1."`
 	State             string `json:"state,omitempty" jsonschema:"Optional; at least one of state, lane, priority or close_rule is required. New task state; allowed values: triage, backlog, unstarted, researching, developing, reviewing, merged, deployed, completed, dropped, duplicate, icebox. Example: developing."`
 	Lane              string `json:"lane,omitempty" jsonschema:"Optional; at least one of state, lane, priority or close_rule is required. New lane name. Example: dots."`
 	Priority          *int   `json:"priority,omitempty" jsonschema:"Optional; at least one of state, lane, priority or close_rule is required. New priority integer from 0 to 2147483647. Example: 2."`
@@ -142,7 +142,7 @@ func youTrackSyncStatus(mirrored bool, changed int) string {
 type decisionAskInput struct {
 	ID             int64               `json:"id,omitempty" jsonschema:"Optional alias for task_id; one of id or task_id is required unless new_task is true. hk task id to record the request on; when both id and task_id are given they must be equal."`
 	TaskID         int64               `json:"task_id,omitempty" jsonschema:"Optional; one of id or task_id is required unless new_task is true. hk task id to record the request on; both given must be equal or the call is refused with id and task_id differ. Example: 9406."`
-	IdempotencyKey string              `json:"idempotency_key" jsonschema:"Required. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key returns the first result. Example: ask-hk9406-1."`
+	IdempotencyKey string              `json:"idempotency_key" jsonschema:"Required. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key returns the first result. Example: ask-1."`
 	Question       string              `json:"question" jsonschema:"Required. Decision question shown to the operator; nonblank valid text."`
 	Options        []decisionOptionArg `json:"options" jsonschema:"Required. One to six answer options the operator chooses among; keys are single letters A through F."`
 	NoFreeAnswer   bool                `json:"no_free_answer,omitempty" jsonschema:"Optional. When true only declared option keys are accepted (allow_free false); defaults to false, which also accepts free text."`

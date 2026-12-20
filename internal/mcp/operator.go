@@ -837,7 +837,7 @@ type decisionAnswerInput struct {
 	Provenance     string `json:"provenance,omitempty" jsonschema:"Optional. Who decided; allowed values: operator_decided or assistant_judgement; empty means assistant_judgement. Use operator_decided only with the operator's words for an operator_only request. Example: operator_decided."`
 	OperatorQuote  string `json:"operator_quote,omitempty" jsonschema:"Optional. The operator's verbatim words; required with provenance operator_decided for an operator_only request and refused otherwise; at most 2000 bytes."`
 	DecisionRef    string `json:"decision_ref,omitempty" jsonschema:"Optional. Exact request id the operator quote answers, in the form dr-<task>-<revision>; required with provenance operator_decided for an operator_only request. Example: dr-9406-1."`
-	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key and answer returns the first result, a different answer is refused. Example: answer-hk9406-1."`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key and answer returns the first result, a different answer is refused. Example: answer-1."`
 }
 
 func (o operatorTools) decisionAnswer(ctx context.Context, _ *gmcp.CallToolRequest, in decisionAnswerInput) (*gmcp.CallToolResult, any, error) {
@@ -912,7 +912,7 @@ type taskCommentInput struct {
 	ID             int64  `json:"id,omitempty" jsonschema:"Optional; one of id or task_id is required. hk task id to comment on; when both id and task_id are given they must be equal. Example: 9406."`
 	TaskID         int64  `json:"task_id,omitempty" jsonschema:"Optional alias for id; one of id or task_id is required. Same hk task id; both given must be equal or the call is refused with id and task_id differ."`
 	Body           string `json:"body" jsonschema:"Required. Comment body; nonblank, valid UTF-8, no NUL byte, within YouTrack's text bound, and not secret-like."`
-	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key returns the first comment with replayed true. Example: comment-hk9406-1."`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key returns the first comment with replayed true. Example: comment-1."`
 }
 
 func (o operatorTools) taskComment(ctx context.Context, _ *gmcp.CallToolRequest, in taskCommentInput) (*gmcp.CallToolResult, any, error) {
@@ -947,7 +947,7 @@ type taskIntakeInput struct {
 	Body           string `json:"body" jsonschema:"Required. New task body text; valid UTF-8 without a NUL byte. Example: Describe the task body and acceptance here."`
 	Project        string `json:"project" jsonschema:"Required. Existing hk project name to file the task into. Example: handoffkeep."`
 	Lane           string `json:"lane,omitempty" jsonschema:"Optional. Lane name for the new task; empty uses the store intake lane triage. Example: dots."`
-	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional. Client-chosen idempotency key of at most 128 bytes with no NUL byte; a repeat returns the task that key filed. Example: intake-hk9406-1."`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional. Client-chosen idempotency key of at most 128 bytes with no NUL byte; a repeat returns the task that key filed. Example: intake-1."`
 }
 
 func (o operatorTools) taskIntake(ctx context.Context, _ *gmcp.CallToolRequest, in taskIntakeInput) (*gmcp.CallToolResult, any, error) {

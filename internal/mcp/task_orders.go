@@ -16,7 +16,7 @@ type taskOrderInput struct {
 	ID             int64  `json:"id,omitempty" jsonschema:"Optional alias for task_id; one of id or task_id is required. hk task to order; when both id and task_id are given they must be equal."`
 	TaskID         int64  `json:"task_id,omitempty" jsonschema:"Optional; one of id or task_id is required. hk task to order; both given must be equal or the call is refused with id and task_id differ. Example: 9406."`
 	Words          string `json:"words" jsonschema:"Required. The operator's own words, verbatim; nonblank, at most the server order words limit, and not secret-like."`
-	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key with the same words and target service returns the first order, changed input is refused with order_key_conflict. Example: order-hk9406-1."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key with the same words and target service returns the first order, changed input is refused with order_key_conflict. Example: order-1."`
 	TargetService  string `json:"target_service,omitempty" jsonschema:"Optional. Service that will receive the lane request; allowed values: dots, duet, muse, pickle, gemini. Example: duet."`
 }
 
