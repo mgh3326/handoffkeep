@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TriageUi, useInboxTriage, type TriageRow } from "./InboxTriage";
+import { GlobalSearch } from "../../search/GlobalSearch";
 
 function Fixture({ rows }: { rows: TriageRow[] }) {
   const triage = useInboxTriage(rows, () => {});
@@ -224,6 +225,22 @@ it("opens the command bar from Cmd-Shift-K by typing a command after >", () => {
   const bar = screen.getByRole("dialog", { name: "명령 바" });
   expect((within(bar).getByLabelText("명령 입력") as HTMLInputElement).value).toBe("우선순위 1");
   expect(within(bar).getByText("대상 2건")).toBeTruthy();
+});
+
+it("keeps the global search modal in control of Cmd-Shift-K", () => {
+  render(<><GlobalSearch navigate={() => {}} /><Fixture rows={[taskRow("task:1")]} /></>);
+  const row = focusRow("task:1");
+  fireEvent.keyDown(row, { key: "k", metaKey: true });
+  const search = screen.getByRole("combobox", { name: "검색" });
+  fireEvent.keyDown(search, { key: "k", metaKey: true, shiftKey: true });
+  expect(screen.queryByRole("dialog", { name: "명령 팔레트" })).toBeNull();
+  expect(document.activeElement).toBe(search);
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: "전역 검색" })).toBeNull();
+  expect(document.activeElement).toBe(row);
+
+  fireEvent.keyDown(row, { key: "k", metaKey: true, shiftKey: true });
+  expect(screen.getByRole("dialog", { name: "명령 팔레트" })).toBeTruthy();
 });
 
 it("sends only the rows an action applies to", async () => {
