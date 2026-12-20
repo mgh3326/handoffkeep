@@ -9,7 +9,7 @@ import (
 )
 
 // Waits behaviour on both dialects (hk 5128): every derived source, the hand
-// waits, the four sections, the pending_confirmation display and the backlog.
+// waits, the five sections, the pending_confirmation display and the backlog.
 // The cases use the public store methods; the one raw insert is the
 // pending_confirmation attempt, which only the verified operator path writes.
 
@@ -26,6 +26,7 @@ func init() {
 	registerTaskAreaCase("waits/backlog-count-exact", waitsCaseBacklogCountExact)
 	registerTaskAreaCase("waits/idle-started", waitsCaseIdleStarted)
 	registerTaskAreaCase("waits/backlog-apart-and-filter", waitsCaseBacklogApartAndFilter)
+	registerTaskAreaCase("waits/settled-task-hand-wait", waitsCaseSettledTaskHandWait)
 }
 
 // waitsRead reads the waits view at the present, for every section.
@@ -298,6 +299,92 @@ func waitsCaseIdleStarted(t *testing.T, s *Store) {
 	row, ok := waitsFind(t, view, WaitSectionIdleStarted, task.ID)
 	if !ok || row.Source != "derived:drift_idle_started" || row.NextAction != "check_progress" {
 		t.Fatalf("idle row=%+v found=%t", row, ok)
+	}
+}
+
+// A hand wait on a settled task goes only to settled_task with next_action
+// clear_wait; a hand wait on a developing task keeps its section, the
+// settled_task filter returns only settled rows, and the backlog count does not
+// change when the waited task settles.
+func waitsCaseSettledTaskHandWait(t *testing.T, s *Store) {
+	ctx := t.Context()
+	settled, developing, plain := flowCaseTask(t, s, "implement"), flowCaseTask(t, s, "implement"), flowCaseTask(t, s, "implement")
+	if _, err := s.AddTaskWait(ctx, settled.ID, TaskWaitInput{OnKind: WaitOnOperator, Reason: "operator step before the task settled"}, "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddTaskWait(ctx, settled.ID, TaskWaitInput{OnKind: WaitOnExternal, OnRef: WaitRefSpawn, Reason: "failed start before the task settled"}, "tester"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddTaskWait(ctx, developing.ID, TaskWaitInput{OnKind: WaitOnOperator, Reason: "operator step on a developing task"}, "tester"); err != nil {
+		t.Fatal(err)
+	}
+	before := waitsRead(t, s, "")
+
+	if _, err := s.TransitionTask(ctx, settled.ID, StateDeveloping, "tester", "", nil, "waits case: start before merge"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.CloseTaskMerged(ctx, settled.ID, "hk:doc evidence", "tester", "merged in the waits case", "waits-settled-"+strconv.FormatInt(settled.ID, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.TransitionTask(ctx, developing.ID, StateDeveloping, "tester", "", nil, "waits case: developing task"); err != nil {
+		t.Fatal(err)
+	}
+
+	view := waitsRead(t, s, "")
+	for _, key := range []string{WaitSectionNeedsOperator, WaitSectionFailedStart, WaitSectionWaitingOn} {
+		if _, ok := waitsFind(t, view, key, settled.ID); ok {
+			t.Fatalf("a settled task's hand wait still appears in %s", key)
+		}
+	}
+	settledRows := waitsSection(t, view, WaitSectionSettledTask)
+	if settledRows.Count != 2 || len(settledRows.Rows) != 2 {
+		t.Fatalf("settled_task count=%d rows=%d, want 2", settledRows.Count, len(settledRows.Rows))
+	}
+	for _, r := range settledRows.Rows {
+		if r.TaskID != settled.ID || r.NextAction != "clear_wait" {
+			t.Fatalf("settled_task row=%+v", r)
+		}
+	}
+	row, ok := waitsFind(t, view, WaitSectionNeedsOperator, developing.ID)
+	if !ok || row.NextAction != "operator_step" {
+		t.Fatalf("developing task hand wait row=%+v found=%t", row, ok)
+	}
+	if _, ok := waitsFind(t, view, WaitSectionSettledTask, developing.ID); ok {
+		t.Fatal("a developing task's hand wait appears in settled_task")
+	}
+	if view.Backlog.Count != before.Backlog.Count {
+		t.Fatalf("backlog count=%d after settlement, was %d", view.Backlog.Count, before.Backlog.Count)
+	}
+	listed := false
+	for _, b := range view.Backlog.Rows {
+		if b.TaskID == plain.ID {
+			listed = true
+		}
+	}
+	if !listed {
+		t.Fatalf("the plain backlog task is not listed: %+v", view.Backlog)
+	}
+
+	filtered := waitsRead(t, s, WaitSectionSettledTask)
+	if filtered.Section != WaitSectionSettledTask {
+		t.Fatalf("section filter=%q", filtered.Section)
+	}
+	if len(filtered.Backlog.Rows) != 0 || filtered.Backlog.Count != view.Backlog.Count {
+		t.Fatalf("filtered backlog rows=%d count=%d", len(filtered.Backlog.Rows), filtered.Backlog.Count)
+	}
+	for _, sec := range filtered.Sections {
+		if sec.Key == WaitSectionSettledTask {
+			if sec.Count != 2 || len(sec.Rows) != 2 {
+				t.Fatalf("settled_task filter section=%+v", sec)
+			}
+			for _, r := range sec.Rows {
+				if r.TaskID != settled.ID || r.NextAction != "clear_wait" {
+					t.Fatalf("filtered settled_task row=%+v", r)
+				}
+			}
+		} else if len(sec.Rows) != 0 {
+			t.Fatalf("a settled_task filter returned %s rows: %+v", sec.Key, sec.Rows)
+		}
 	}
 }
 

@@ -25,7 +25,7 @@ import (
 //     spawn). A hand wait is cleared, never deleted, so the record of how it
 //     ended stays.
 //
-// The read (ListWaits) sorts both kinds into four sections. It is read-only: it
+// The read (ListWaits) sorts both kinds into five sections. It is read-only: it
 // answers no decision and changes no task.
 
 // Wait kinds: the party a wait is on (task_waits.on_kind).
@@ -45,17 +45,18 @@ var waitOnKinds = []string{WaitOnOperator, WaitOnLane, WaitOnTask, WaitOnPR, Wai
 // records a failed start with tasks wait --on external:spawn.
 const WaitRefSpawn = "spawn"
 
-// The four sections of the waits read (decision 402). Their keys are the wire
-// values of the section query parameter.
+// The five sections of the waits read (decision 402, hk 9468). Their keys are
+// the wire values of the section query parameter.
 const (
 	WaitSectionNeedsOperator = "needs_operator"
 	WaitSectionFailedStart   = "failed_start"
 	WaitSectionWaitingOn     = "waiting_on"
 	WaitSectionIdleStarted   = "idle_started"
+	WaitSectionSettledTask   = "settled_task"
 )
 
 // waitSectionKeys is the section order of the read.
-var waitSectionKeys = []string{WaitSectionNeedsOperator, WaitSectionFailedStart, WaitSectionWaitingOn, WaitSectionIdleStarted}
+var waitSectionKeys = []string{WaitSectionNeedsOperator, WaitSectionFailedStart, WaitSectionWaitingOn, WaitSectionIdleStarted, WaitSectionSettledTask}
 
 // Bounds of a hand wait's text, of the actor name, and of the backlog the read
 // carries: at most waitBacklogRows rows are listed from the first
@@ -332,7 +333,7 @@ type WaitAnswer struct {
 	At     time.Time `json:"at"`
 }
 
-// WaitSection is one of the four sections. Count is the number of waits in it;
+// WaitSection is one of the five sections. Count is the number of waits in it;
 // Rows carries them unless a section filter leaves the section out.
 type WaitSection struct {
 	Key       string    `json:"key"`
@@ -359,7 +360,7 @@ type WaitBacklog struct {
 	Rows      []WaitBacklogRow `json:"rows"`
 }
 
-// WaitsView is the waits read at AsOf: the four sections and the backlog.
+// WaitsView is the waits read at AsOf: the five sections and the backlog.
 type WaitsView struct {
 	AsOf     time.Time     `json:"as_of"`
 	Section  string        `json:"section,omitempty"`
@@ -380,9 +381,9 @@ func validWaitSection(section string) bool {
 	return false
 }
 
-// ListWaits reads the four sections and the backlog at now, in one read-only
+// ListWaits reads the five sections and the backlog at now, in one read-only
 // snapshot. section filters the rows to one section ("" is every section); the
-// counts always cover all four.
+// counts always cover all five.
 func (s *Store) ListWaits(ctx context.Context, now time.Time, section string) (WaitsView, error) {
 	if !validWaitSection(section) {
 		return WaitsView{}, taskWaitInvalid("section is not a waits section; want one of " + strings.Join(waitSectionKeys, ", ") + " or none")
@@ -630,7 +631,8 @@ func readReviewWaits(ctx context.Context, tx transaction) ([]WaitRow, error) {
 	})
 }
 
-// readHandWaits reads the open hand waits. A hand wait on the operator is in
+// readHandWaits reads the open hand waits. A hand wait on a settled task is in
+// settled_task with clear_wait; otherwise a hand wait on the operator is in
 // needs_operator, a failed start (external:spawn) in failed_start, and any other
 // hand wait in waiting_on.
 func readHandWaits(ctx context.Context, tx transaction) ([]WaitRow, error) {
@@ -649,6 +651,8 @@ func readHandWaits(ctx context.Context, tx transaction) ([]WaitRow, error) {
 		w.Since = w.Since.UTC()
 		w.GroundsLink = taskGroundsLink(w.TaskID)
 		switch {
+		case IsSettledState(w.State):
+			w.Section, w.NextAction = WaitSectionSettledTask, "clear_wait"
 		case w.OnKind == WaitOnOperator:
 			w.Section, w.NextAction = WaitSectionNeedsOperator, "operator_step"
 		case w.OnKind == WaitOnExternal && w.OnRef == WaitRefSpawn:
@@ -714,7 +718,7 @@ func readWaitBacklog(ctx context.Context, tx transaction, rows []WaitRow) (WaitB
 	return out, nil
 }
 
-// buildWaitsView sorts the rows into the four sections, oldest first, and sets
+// buildWaitsView sorts the rows into the five sections, oldest first, and sets
 // each row's age at now. A section filter keeps only that section's rows.
 func buildWaitsView(now time.Time, section string, rows []WaitRow, idle TaskDriftClass, backlog WaitBacklog) WaitsView {
 	bySection := map[string][]WaitRow{}

@@ -51,6 +51,38 @@
   color: var(--hk-text-secondary);
 }
 
+.wt-jump-link {
+  color: var(--hk-text-primary);
+  text-decoration: none;
+}
+
+.wt-jump-link:hover {
+  text-decoration: underline;
+}
+
+.wt-disclosure > summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.wt-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.wt-disclosure > summary::before {
+  content: "▸";
+  color: var(--hk-text-muted);
+  font-size: var(--hk-type-meta);
+}
+
+.wt-disclosure[open] > summary::before {
+  content: "▾";
+}
+
+.wt-disclosure > summary .wt-section-title {
+  flex: 1;
+}
+
 .wt-section {
   display: flex;
   flex-direction: column;

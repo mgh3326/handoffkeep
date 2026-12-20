@@ -61,7 +61,7 @@ func TestOtherTaskIDRejectsNonCanonicalIDs(t *testing.T) {
 }
 
 func TestValidWaitSectionKeys(t *testing.T) {
-	for _, k := range []string{"", WaitSectionNeedsOperator, WaitSectionFailedStart, WaitSectionWaitingOn, WaitSectionIdleStarted} {
+	for _, k := range []string{"", WaitSectionNeedsOperator, WaitSectionFailedStart, WaitSectionWaitingOn, WaitSectionIdleStarted, WaitSectionSettledTask} {
 		if !validWaitSection(k) {
 			t.Fatalf("validWaitSection(%q)=false", k)
 		}
@@ -95,7 +95,7 @@ func TestBuildWaitsViewSectionsAndFilter(t *testing.T) {
 	backlog := WaitBacklog{Count: 1, Rows: []WaitBacklogRow{{TaskID: 9, Title: "plain"}}}
 
 	all := buildWaitsView(now, "", rows, idle, backlog)
-	if len(all.Sections) != 4 || all.Sections[0].Key != WaitSectionNeedsOperator || all.Sections[3].Key != WaitSectionIdleStarted {
+	if len(all.Sections) != 5 || all.Sections[0].Key != WaitSectionNeedsOperator || all.Sections[3].Key != WaitSectionIdleStarted || all.Sections[4].Key != WaitSectionSettledTask {
 		t.Fatalf("sections=%+v", all.Sections)
 	}
 	op := all.Sections[0]
@@ -154,7 +154,7 @@ func TestBuildWaitsViewEmptyRowsEncodeAsArrays(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if len(doc.Sections) != 4 {
+	if len(doc.Sections) != 5 {
 		t.Fatalf("sections=%d", len(doc.Sections))
 	}
 	for i, sec := range doc.Sections {

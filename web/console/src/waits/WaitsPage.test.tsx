@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WaitsPage } from "./WaitsPage";
 import type { WaitsResponse } from "./types";
@@ -95,6 +95,29 @@ const waitsPayload: WaitsResponse = {
         },
       ],
     },
+    {
+      key: "settled_task",
+      count: 1,
+      truncated: false,
+      rows: [
+        {
+          key: "wait:7",
+          section: "settled_task",
+          source: "session:tester",
+          task_id: 5140,
+          title: "Old wait on a merged task",
+          project: "handoffkeep",
+          lane: "handoffkeep-core",
+          state: "merged",
+          on_kind: "operator",
+          reason: "clear the old wait",
+          since: "2026-10-20T03:00:00Z",
+          age_seconds: 2505600,
+          next_action: "clear_wait",
+          grounds_link: "/ui/tasks/5140",
+        },
+      ],
+    },
   ],
   backlog: {
     count: 40,
@@ -132,7 +155,7 @@ describe("WaitsPage", () => {
     window.history.pushState(null, "", "/");
   });
 
-  it("renders the four sections in order with Korean headings, counts and the read time", async () => {
+  it("renders the five sections in order with Korean headings, counts and the read time", async () => {
     visit();
     const headings = (await screen.findAllByRole("heading", { level: 2 })).map((h) => h.textContent);
     expect(headings).toEqual([
@@ -140,6 +163,7 @@ describe("WaitsPage", () => {
       "시작에 실패해 멈춘 것",
       "다른 작업·레인·PR·배포를 기다리는 것",
       "진행 중이지만 활동이 없는 것",
+      "종료된 작업의 대기",
       "일반 백로그",
     ]);
 
@@ -151,6 +175,9 @@ describe("WaitsPage", () => {
     const waiting = screen.getByRole("region", { name: "다른 작업·레인·PR·배포를 기다리는 것" });
     expect(within(waiting).getByText("5건")).toBeTruthy();
     expect(within(waiting).getByText(/목록이 잘렸습니다/)).toBeTruthy();
+    const settled = screen.getByRole("region", { name: "종료된 작업의 대기" });
+    expect(within(settled).getByText("1건")).toBeTruthy();
+    expect(within(settled).getByText("대기 해제")).toBeTruthy();
 
     expect(screen.getByText("기준 시각")).toBeTruthy();
     const asOf = screen.getByText("2026-11-18 12:00 KST");
@@ -183,6 +210,45 @@ describe("WaitsPage", () => {
     expect(within(needs).getByText("운영자 답변 필요")).toBeTruthy();
     // The page is read-only: nothing on it is a button, answer or otherwise.
     expect(screen.queryAllByRole("button")).toEqual([]);
+  });
+
+  it("shows a jump link with each section's count to its heading id, and opens the collapsed settled_task disclosure", async () => {
+    visit();
+    const counts = await screen.findByRole("navigation", { name: "구획별 건수" });
+    const links = within(counts).getAllByRole("link");
+    expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+      ["운영자 답변 2건", "#waits-needs_operator"],
+      ["시작 실패 0건", "#waits-failed_start"],
+      ["대기 5건", "#waits-waiting_on"],
+      ["활동 없음 1건", "#waits-idle_started"],
+      ["종료된 작업 1건", "#waits-settled_task"],
+    ]);
+    expect(screen.getByRole("heading", { name: "운영자의 답변을 기다리는 것" }).id).toBe("waits-needs_operator");
+    expect(screen.getByRole("heading", { name: "시작에 실패해 멈춘 것" }).id).toBe("waits-failed_start");
+    expect(screen.getByRole("heading", { name: "다른 작업·레인·PR·배포를 기다리는 것" }).id).toBe("waits-waiting_on");
+    expect(screen.getByRole("heading", { name: "진행 중이지만 활동이 없는 것" }).id).toBe("waits-idle_started");
+    expect(screen.getByRole("heading", { name: "종료된 작업의 대기" }).id).toBe("waits-settled_task");
+
+    const settled = screen.getByRole("region", { name: "종료된 작업의 대기" });
+    const details = settled.querySelector("details");
+    expect(details).not.toBeNull();
+    expect(details?.open).toBe(false);
+    expect(within(settled).getByText("Old wait on a merged task")).toBeTruthy();
+
+    fireEvent.click(within(counts).getByRole("link", { name: "종료된 작업 1건" }));
+    expect(details?.open).toBe(true);
+    expect(details?.hasAttribute("open")).toBe(true);
+  });
+
+  it("settled_task can be opened from its own disclosure summary", async () => {
+    visit();
+    const settled = await screen.findByRole("region", { name: "종료된 작업의 대기" });
+    const summary = settled.querySelector("summary");
+    expect(summary).not.toBeNull();
+    const details = settled.querySelector("details");
+    expect(details?.open).toBe(false);
+    summary?.click();
+    expect(details?.open).toBe(true);
   });
 
   it("lists the ordinary backlog apart from the sections", async () => {

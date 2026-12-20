@@ -1,8 +1,8 @@
-// Payload of GET /ui/api/waits: what open tasks are waiting on, in four
+// Payload of GET /ui/api/waits: what open tasks are waiting on, in five
 // sections, plus the ordinary backlog (tasks with no wait).
 
-/** The four wait sections, in display order. */
-export const WAIT_SECTION_KEYS = ["needs_operator", "failed_start", "waiting_on", "idle_started"] as const;
+/** The five wait sections, in display order. */
+export const WAIT_SECTION_KEYS = ["needs_operator", "failed_start", "waiting_on", "idle_started", "settled_task"] as const;
 export type WaitSectionKey = (typeof WAIT_SECTION_KEYS)[number];
 
 export interface WaitAnswer {
@@ -65,7 +65,7 @@ export interface WaitsResponse {
   as_of: string;
   /** Present only when a section filter was requested. */
   section?: string;
-  /** Always the four sections, in WAIT_SECTION_KEYS order. */
+  /** Always the five sections, in WAIT_SECTION_KEYS order. */
   sections: WaitSection[];
   backlog: WaitBacklog;
 }

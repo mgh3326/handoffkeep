@@ -86,7 +86,7 @@ func (s Server) taskWaitClear(w http.ResponseWriter, r *http.Request) {
 	}{changed, wait})
 }
 
-// waitsList answers GET /v1/waits?section=<key>&open=true with the four waits
+// waitsList answers GET /v1/waits?section=<key>&open=true with the five waits
 // sections and the ordinary backlog at the read time. section filters the rows
 // to one section; open must be true when given, since every row is open.
 func (s Server) waitsList(w http.ResponseWriter, r *http.Request) {
