@@ -74,6 +74,12 @@ type Handler struct {
 	// csp is ConsoleCSP, plus the attachment object store origin that inline
 	// media redirects to (see consoleCSP).
 	csp string
+	// deployCache shares one built deploy-pending document across both routes
+	// and every viewer for deployPendingTTL (see deployPendingCache).
+	deployCache deployPendingCache
+	// deployStore overrides the store pendingDeploys reads; nil reads store.
+	// Tests inject a counting fake.
+	deployStore deployPendingStore
 }
 
 // readBuildInfo is a variable so tests can stamp or unstamp build info.
