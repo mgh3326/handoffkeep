@@ -3,6 +3,7 @@ package mcp
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -50,6 +51,97 @@ func TestInputSchemaDescriptions(t *testing.T) {
 		}
 		checkSchemaDescriptions(t, tool.Name, "", schema)
 	}
+}
+
+// TestInputSchemaLimitDescriptions fails when an input description stops
+// stating a byte limit from the store constant that enforces it.
+func TestInputSchemaLimitDescriptions(t *testing.T) {
+	s := newServer(&spyBackend{}, "schema-limit-test", true)
+	registerOperatorTools(s, api.Service{Store: &store.Store{}}, principal{})
+	registerDotsTools(s, api.Service{Store: &store.Store{}}, principal{})
+
+	a, b := gmcp.NewInMemoryTransports()
+	ss, err := s.Connect(t.Context(), a, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+	cs, err := gmcp.NewClient(&gmcp.Implementation{Name: "test", Version: "v0"}, nil).Connect(t.Context(), b, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+	listed, err := cs.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemas := map[string]map[string]any{}
+	for _, tool := range listed.Tools {
+		raw, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatalf("tool %s: marshaling input schema: %v", tool.Name, err)
+		}
+		var schema map[string]any
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatalf("tool %s: input schema is not JSON: %v", tool.Name, err)
+		}
+		schemas[tool.Name] = schema
+	}
+
+	for _, check := range []struct {
+		tool string
+		path string
+		want string
+	}{
+		{"dots_reply", "idempotency_key", strconv.Itoa(store.SourceRefMaxBytes)},
+		{"agent_reply", "idempotency_key", strconv.Itoa(store.SourceRefMaxBytes)},
+		{"decision_ask", "reason", strconv.Itoa(store.DecisionRequestReasonMaxBytes)},
+		{"decision_ask", "default_action", strconv.Itoa(store.DecisionRequestActionMaxBytes)},
+		{"decision_ask", "default_trigger", strconv.Itoa(store.DecisionRequestActionMaxBytes)},
+		{"decision_ask", "refs", strconv.Itoa(store.DecisionRequestMaxRefs)},
+		{"decision_ask", "refs", strconv.Itoa(store.DecisionRequestActionMaxBytes)},
+		{"decision_ask", "grounds", strconv.Itoa(store.DecisionRequestGroundMaxBytes)},
+		{"decision_ask", "question", strconv.Itoa(store.MaxBytes)},
+		{"decision_ask", "options[].label", strconv.Itoa(store.DecisionOptionLabelMaxBytes)},
+	} {
+		description, ok := schemaPropertyDescription(schemas[check.tool], check.path)
+		if !ok {
+			t.Errorf("tool %s input property %s not found in schema", check.tool, check.path)
+			continue
+		}
+		if !strings.Contains(description, check.want) {
+			t.Errorf("tool %s input property %s description %q does not state %s", check.tool, check.path, description, check.want)
+		}
+	}
+}
+
+// schemaPropertyDescription returns the description at a dot-separated path of
+// input schema properties; a segment ending in [] descends into array items.
+func schemaPropertyDescription(schema map[string]any, path string) (string, bool) {
+	var node any = schema
+	for _, part := range strings.Split(path, ".") {
+		obj, ok := node.(map[string]any)
+		if !ok {
+			return "", false
+		}
+		properties, _ := obj["properties"].(map[string]any)
+		name := strings.TrimSuffix(part, "[]")
+		prop, ok := properties[name].(map[string]any)
+		if !ok {
+			return "", false
+		}
+		if strings.HasSuffix(part, "[]") {
+			node = prop["items"]
+		} else {
+			node = prop
+		}
+	}
+	obj, ok := node.(map[string]any)
+	if !ok {
+		return "", false
+	}
+	description, ok := obj["description"].(string)
+	return description, ok
 }
 
 func checkSchemaDescriptions(t *testing.T, tool, path string, schema map[string]any) {

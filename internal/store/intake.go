@@ -114,8 +114,10 @@ type triageItem struct {
 	Priority          int
 }
 
+const SourceRefMaxBytes = 512
+
 func validSourceRef(x string) bool {
-	if x == "" || len(x) > 512 {
+	if x == "" || len(x) > SourceRefMaxBytes {
 		return false
 	}
 	for _, r := range x {
