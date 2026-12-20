@@ -276,9 +276,8 @@ func TestDecisionAnswerBatchRefusesInvalidRequestIDs(t *testing.T) {
 	}
 }
 
-// The batch input schema has no provenance fields, carries descriptions on
-// every property and is annotated as a write tool.
-func TestDecisionAnswerBatchSchemaHasDescriptionsAndNoProvenance(t *testing.T) {
+func inMemoryOperatorSession(t *testing.T) *gmcp.ClientSession {
+	t.Helper()
 	s := newServer(&spyBackend{}, "batch-schema-test", true)
 	registerOperatorTools(s, api.Service{Store: &store.Store{}}, principal{})
 	a, b := gmcp.NewInMemoryTransports()
@@ -286,12 +285,42 @@ func TestDecisionAnswerBatchSchemaHasDescriptionsAndNoProvenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ss.Close()
+	t.Cleanup(func() { _ = ss.Close() })
 	cs, err := gmcp.NewClient(&gmcp.Implementation{Name: "test", Version: "v0"}, nil).Connect(t.Context(), b, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cs.Close()
+	t.Cleanup(func() { _ = cs.Close() })
+	return cs
+}
+
+// Both tools refuse an answer with neither option nor text and the single
+// tool refuses an empty request_id, before reaching the store.
+func TestDecisionAnswerBatchRequiresAnswerChoice(t *testing.T) {
+	cs := inMemoryOperatorSession(t)
+	for _, tc := range []struct {
+		name string
+		tool string
+		args map[string]any
+		want string
+	}{
+		{"single empty request id", "decision_answer", map[string]any{"request_id": "", "option": "A"}, "request_id is required"},
+		{"single no option or text", "decision_answer", map[string]any{"request_id": "dr-1-1"}, "an option or text is required"},
+		{"batch no option or text", "decision_answer_batch", map[string]any{"request_ids": []string{"dr-1-1"}}, "an option or text is required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text, isError := toolText(t, cs, tc.tool, tc.args)
+			if !isError || text != tc.want {
+				t.Fatalf("%s: isError=%v text=%q, want %q", tc.tool, isError, text, tc.want)
+			}
+		})
+	}
+}
+
+// The batch input schema has no provenance fields, carries descriptions on
+// every property and is annotated as a write tool.
+func TestDecisionAnswerBatchSchemaHasDescriptionsAndNoProvenance(t *testing.T) {
+	cs := inMemoryOperatorSession(t)
 	tools, err := cs.ListTools(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
