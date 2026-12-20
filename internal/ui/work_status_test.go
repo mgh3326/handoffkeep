@@ -180,6 +180,7 @@ func TestWorkStatusBacklogQueryValidation(t *testing.T) {
 		"unassigned=",
 		"unassigned=true&project=alpha",
 		"unassigned=true&project=_none",
+		"unassigned=true&project=&project=alpha",
 		"offset=-1",
 		"offset=abc",
 		"offset=1.5",
@@ -405,6 +406,9 @@ func TestWorkStatusBacklogRouteHKAndYouTrack(t *testing.T) {
 func TestWorkStatusBacklogProjectNamedNone(t *testing.T) {
 	f := newYTRouteFixture(t)
 	project := "_none"
+	if _, err := f.st.AddTaskProject(context.Background(), project, "test"); err != nil {
+		t.Fatal(err)
+	}
 	named, err := f.st.CreateTask(context.Background(), store.Task{
 		Lane: "handoffkeep", Title: "named none", Kind: "implement", CreatedBy: "test", Project: &project,
 	})

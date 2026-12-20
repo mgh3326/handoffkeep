@@ -90,8 +90,10 @@ func (h *Handler) workStatusBacklog(w http.ResponseWriter, r *http.Request, iden
 // combined with project.
 func parseWorkStatusBacklogQuery(q url.Values) (project string, unassigned bool, offset, limit int, ok bool) {
 	project = q.Get("project")
-	if project != "" && !boardNameRE.MatchString(project) {
-		return "", false, 0, 0, false
+	for _, value := range q["project"] {
+		if value != "" && !boardNameRE.MatchString(value) {
+			return "", false, 0, 0, false
+		}
 	}
 	if values, present := q["unassigned"]; present {
 		if len(values) != 1 || values[0] != "true" {
@@ -99,8 +101,12 @@ func parseWorkStatusBacklogQuery(q url.Values) (project string, unassigned bool,
 		}
 		unassigned = true
 	}
-	if unassigned && project != "" {
-		return "", false, 0, 0, false
+	if unassigned {
+		for _, value := range q["project"] {
+			if value != "" {
+				return "", false, 0, 0, false
+			}
+		}
 	}
 	if raw := q.Get("offset"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
