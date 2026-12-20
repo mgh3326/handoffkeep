@@ -1,7 +1,8 @@
 // Inbox triage for Home and Work (hk 3343): the keyboard flow, the selection
-// and its bulk bar, the snooze picker, the shortcut help and the Cmd-K
+// and its bulk bar, the snooze picker, the shortcut help and the Cmd-Shift-K
 // palette, all built from the inbox action registry (./inbox). One page uses
-// the hook once, so every page renders the same keys and the same words.
+// the hook once, so every page renders the same keys and the same words. The
+// Shell's Cmd/Ctrl+K is global search; this page palette keeps its own chord.
 
 import { useEffect, useRef, useState } from "react";
 import { destinations } from "../../app/Shell";
@@ -349,9 +350,9 @@ export function useInboxTriage(rows: TriageRow[], reload: () => void) {
       // The command bar owns every key while it is open, including its own
       // Escape and arrow handling.
       if (command) return;
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "k") {
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "k") {
         // Capture phase and stopPropagation: the page-level palette owns
-        // Cmd-K, so a focused row's own palette never opens beside it.
+        // Cmd-Shift-K, so a focused row's own palette never opens beside it.
         event.preventDefault();
         event.stopPropagation();
         handlers.current.openPalette();
@@ -555,7 +556,8 @@ const SHORTCUTS: { keys: string; label: string }[] = [
   { keys: "h", label: "다시 알림" },
   { keys: "x", label: "선택 / 선택 해제" },
   { keys: "Shift+x", label: "범위 선택" },
-  { keys: "⌘K / Ctrl+K", label: "명령 팔레트" },
+  { keys: "⌘K / Ctrl+K", label: "전역 검색" },
+  { keys: "⌘⇧K / Ctrl+Shift+K", label: "명령 팔레트" },
   { keys: "/", label: "선택한 항목에 한 줄 명령" },
   { keys: "?", label: "단축키 도움말" },
 ];
@@ -589,8 +591,9 @@ function InboxPalette({ triage }: { triage: Triage }) {
           value={query}
           onChange={event => {
             const value = event.target.value;
-            // ">" switches the palette into the command bar, so Cmd-K can
-            // open it by typing a command instead of clicking a row.
+            // ">" switches the palette into the command bar, so the palette
+            // shortcut can open a command by typing it instead of clicking a
+            // row.
             if (value.startsWith(">")) {
               triage.openCommandFromPalette(value.slice(1));
               return;

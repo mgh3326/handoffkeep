@@ -116,7 +116,7 @@ func TestSearchAPIFindsTaskAndDocumentAcrossProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	alpha, beta := "alpha", "beta"
+	alpha, beta := "handoffkeep", "experiment"
 	taskA, err := st.CreateTask(ctx, store.Task{Lane: "lane-a", Title: "globalsearch alpha task", Kind: "implement", CreatedBy: "test", Project: &alpha})
 	if err != nil {
 		t.Fatal(err)
@@ -196,5 +196,24 @@ func TestSearchAPIFindsTaskAndDocumentAcrossProjects(t *testing.T) {
 	}
 	if len(one.Results) != 1 || !one.Truncated {
 		t.Fatalf("all limit=1 results=%+v truncated=%v, want one truncated row", one.Results, one.Truncated)
+	}
+
+	rec = searchRequest(h, query("limit", "2"), searchOperator)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("all limit=2 status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var mixed searchResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &mixed); err != nil {
+		t.Fatal(err)
+	}
+	if len(mixed.Results) != 2 || !mixed.Truncated {
+		t.Fatalf("all limit=2 results=%+v truncated=%v, want two truncated rows", mixed.Results, mixed.Truncated)
+	}
+	scopes := map[string]int{}
+	for _, row := range mixed.Results {
+		scopes[row.Scope]++
+	}
+	if scopes["tasks"] != 1 || scopes["docs"] != 1 {
+		t.Fatalf("all limit=2 scopes=%v, want one task and one document row", scopes)
 	}
 }

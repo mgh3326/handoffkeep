@@ -68,8 +68,9 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request, identity cfacce
 
 // searchRows runs Store.Search for one scope. Store.Search's all scope on the
 // database backend returns documents only (TestSearchTasksLaneFilterAndOtherScopes
-// holds that contract), so the console's all scope searches tasks and documents
-// and merges them under one page limit.
+// holds that contract), so the console's all scope searches tasks and documents,
+// interleaves them so neither scope starves the other, and applies the page
+// limit once to the merged page.
 func (h *Handler) searchRows(ctx context.Context, q, scope string, limit int) ([]store.SearchResult, error) {
 	if scope != "all" {
 		return h.store.Search(ctx, q, scope, "", limit)
@@ -83,8 +84,14 @@ func (h *Handler) searchRows(ctx context.Context, q, scope string, limit int) ([
 		return nil, err
 	}
 	rows := make([]store.SearchResult, 0, len(tasks)+len(docs))
-	rows = append(rows, tasks...)
-	rows = append(rows, docs...)
+	for i := 0; i < len(tasks) || i < len(docs); i++ {
+		if i < len(tasks) {
+			rows = append(rows, tasks[i])
+		}
+		if i < len(docs) {
+			rows = append(rows, docs[i])
+		}
+	}
 	if len(rows) > limit {
 		rows = rows[:limit]
 		for i := range rows {

@@ -186,11 +186,11 @@ it("z undoes the last write while a row has focus", async () => {
   expect(String(fetcher.mock.calls[1][0])).toBe("/ui/api/inbox/undo");
 });
 
-it("Cmd-K lists the selection's actions and the four destinations", () => {
+it("Cmd-Shift-K lists the selection's actions and the four destinations", () => {
   render(<Fixture rows={[taskRow("task:1"), taskRow("task:2")]} />);
   fireEvent.keyDown(focusRow("task:1"), { key: "x" });
   fireEvent.keyDown(focusRow("task:2"), { key: "x" });
-  fireEvent.keyDown(document.activeElement!, { key: "k", metaKey: true });
+  fireEvent.keyDown(document.activeElement!, { key: "k", metaKey: true, shiftKey: true });
   const dialog = screen.getByRole("dialog", { name: "명령 팔레트" });
   expect(within(dialog).getByText("완료")).toBeTruthy();
   expect(within(dialog).getByText("다시 알림")).toBeTruthy();
@@ -214,11 +214,11 @@ it('opens the command bar with "/" for the focused row', () => {
   expect(screen.queryByRole("dialog", { name: "명령 바" })).toBeNull();
 });
 
-it("opens the command bar from Cmd-K by typing a command after >", () => {
+it("opens the command bar from Cmd-Shift-K by typing a command after >", () => {
   render(<Fixture rows={[taskRow("task:1"), taskRow("task:2")]} />);
   fireEvent.keyDown(focusRow("task:1"), { key: "x" });
   fireEvent.keyDown(focusRow("task:2"), { key: "x" });
-  fireEvent.keyDown(document.activeElement!, { key: "k", metaKey: true });
+  fireEvent.keyDown(document.activeElement!, { key: "k", metaKey: true, shiftKey: true });
   const palette = screen.getByRole("dialog", { name: "명령 팔레트" });
   fireEvent.change(within(palette).getByRole("textbox"), { target: { value: ">우선순위 1" } });
   const bar = screen.getByRole("dialog", { name: "명령 바" });
@@ -240,7 +240,7 @@ it("runs a palette action for the rows it opened for, not the palette's focus", 
   render(<Fixture rows={[row("task:1"), row("task:2")]} />);
   fireEvent.keyDown(focusRow("task:1"), { key: "x" });
   fireEvent.keyDown(focusRow("task:2"), { key: "x" });
-  fireEvent.keyDown(document.activeElement!, { key: "k", metaKey: true });
+  fireEvent.keyDown(document.activeElement!, { key: "k", metaKey: true, shiftKey: true });
   const dialog = screen.getByRole("dialog", { name: "명령 팔레트" });
   within(dialog).getByRole("textbox").focus();
   const done = within(dialog).getByText("완료").closest("button");

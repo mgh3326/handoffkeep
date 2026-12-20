@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Shell } from "../app/Shell";
+import { TaskActions } from "../shared/actions/TaskActions";
+import { WorkPage } from "../work/WorkPage";
 import { GlobalSearch } from "./GlobalSearch";
 
 const attentionBody = {
@@ -59,6 +61,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  window.history.replaceState(null, "", "/ui");
 });
 
 describe("Shell global search shortcut", () => {
@@ -87,6 +90,74 @@ describe("Shell global search shortcut", () => {
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(field);
+  });
+
+  it("keeps both shortcuts reachable under Shell/WorkPage: Cmd+K global search, Cmd+Shift+K command palette", async () => {
+    vi.useRealTimers();
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    const task = {
+      id: 101,
+      title: "Task one",
+      lane: "x",
+      kind: "implement",
+      state: "developing",
+      priority: 2,
+      created_by: "test",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+      refs: {},
+      project: "a",
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "http://console.test").pathname;
+      if (path === "/ui/api/attention") return new Response(JSON.stringify(attentionBody));
+      if (path === "/ui/api/board/projects") return new Response(JSON.stringify({ projects: ["a"], owners: [{ name: "a", design_lane: "a-design", effective_owner: "a-design" }] }));
+      if (path === "/ui/api/board/tasks") return new Response(JSON.stringify({ tasks: [task], states: ["developing"], generated_at: "now", truncated: false }));
+      if (path === "/ui/api/inbox/state") return new Response(JSON.stringify({ items: [] }));
+      if (path === "/ui/api/search") return new Response(JSON.stringify({ results: [], truncated: false, partial: false }));
+      return new Response("", { status: 404 });
+    }));
+    window.history.replaceState(null, "", "/ui/work?project=a&view=active");
+    render(
+      <Shell current="work">
+        <WorkPage />
+      </Shell>,
+    );
+    expect(await screen.findByText("Task one")).toBeTruthy();
+
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    expect(screen.getByRole("dialog", { name: "전역 검색" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "명령 팔레트" })).toBeNull();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "전역 검색" })).toBeNull();
+
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true, shiftKey: true });
+    expect(screen.getByRole("dialog", { name: "명령 팔레트" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "전역 검색" })).toBeNull();
+  });
+
+  it("keeps a focused task-row palette reachable with Ctrl+Shift+K under Shell", () => {
+    vi.useRealTimers();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(attentionBody))));
+    render(
+      <Shell current={null}>
+        <div data-action-task="7">
+          <button type="button">row action</button>
+          <TaskActions target={{ id: 7, state: "developing", priority: 2 }} onPriority={() => {}} />
+        </div>
+      </Shell>,
+    );
+    const row = screen.getByRole("button", { name: "row action" });
+    row.focus();
+    fireEvent.keyDown(row, { key: "k", ctrlKey: true });
+    expect(screen.getByRole("dialog", { name: "전역 검색" })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    row.focus();
+    fireEvent.keyDown(row, { key: "k", ctrlKey: true, shiftKey: true });
+    expect(screen.getByRole("dialog", { name: "명령 팔레트" }).textContent).toContain("우선순위 변경");
+    expect(screen.queryByRole("dialog", { name: "전역 검색" })).toBeNull();
   });
 });
 
@@ -208,5 +279,33 @@ describe("GlobalSearch dialog", () => {
     await typeAndSearch(input, "queue");
     expect(screen.getByText("결과가 더 있습니다")).toBeTruthy();
     expect(screen.getByText(/시간 초과/)).toBeTruthy();
+  });
+
+  it("keeps the dialog open when Escape ends IME composition", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => searchResponse([])));
+    render(<GlobalSearch navigate={() => {}} />);
+    openSearch();
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }));
+    });
+    expect(screen.getByRole("dialog", { name: "전역 검색" })).toBeTruthy();
+  });
+
+  it("scrolls the highlighted result into view when keyboard moves it", async () => {
+    const scrollIntoView = vi.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, writable: true, value: scrollIntoView });
+    try {
+      vi.stubGlobal("fetch", vi.fn(async () => searchResponse([taskResult("42", "Queue task"), docResult("notes/guide", "notes/guide")])));
+      render(<GlobalSearch navigate={() => {}} />);
+      const input = openSearch();
+      await typeAndSearch(input, "queue");
+      scrollIntoView.mockClear();
+      fireEvent.keyDown(input, { key: "ArrowDown" });
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    } finally {
+      if (original === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      else HTMLElement.prototype.scrollIntoView = original;
+    }
   });
 });

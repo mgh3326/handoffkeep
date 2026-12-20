@@ -58,7 +58,7 @@ export function GlobalSearch({ navigate = (href: string) => window.location.assi
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
       if (event.isComposing) return;
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== "k") return;
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
       event.preventDefault();
       event.stopPropagation();
       if (open) {
@@ -97,6 +97,7 @@ function SearchDialog({ inputRef, onClose, navigate }: {
   const [state, setState] = useState<SearchState>(EMPTY_STATE);
   const [active, setActive] = useState(0);
   const request = useRef(0);
+  const activeOptionRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const q = query.trim();
@@ -136,7 +137,7 @@ function SearchDialog({ inputRef, onClose, navigate }: {
 
   useEffect(() => {
     const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
       onClose();
     };
@@ -154,6 +155,10 @@ function SearchDialog({ inputRef, onClose, navigate }: {
   const flat = groups.flatMap(group => group.items.map(item => item.result));
   const activeIndex = flat.length === 0 ? -1 : Math.min(active, flat.length - 1);
   const activeResult = activeIndex >= 0 ? flat[activeIndex] : null;
+
+  useEffect(() => {
+    activeOptionRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [activeIndex, flat.length]);
 
   const openResult = (result: SearchResult) => {
     const href = searchResultHref(result);
@@ -241,6 +246,7 @@ function SearchDialog({ inputRef, onClose, navigate }: {
                 {group.items.map(item => (
                   <button
                     key={item.index}
+                    ref={item.index === activeIndex ? activeOptionRef : undefined}
                     type="button"
                     role="option"
                     id={optionId(item.index)}
