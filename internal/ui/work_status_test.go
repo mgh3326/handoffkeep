@@ -93,11 +93,12 @@ func TestWorkStatusBacklogPagePagingAndFilters(t *testing.T) {
 			{ID: 3, Title: "empty project", Project: &empty},
 			{ID: 4, Title: "alpha two", Project: &alpha},
 			{ID: 5, Title: "beta one", Project: str("beta")},
+			{ID: 6, Title: "named none", Project: str("_none")},
 		},
 	}
 
-	first := workStatusBacklogPage(status, "", 0, 2)
-	if !first.GeneratedAt.Equal(generated) || first.Total != 5 || first.Offset != 0 || len(first.Tasks) != 2 ||
+	first := workStatusBacklogPage(status, "", false, 0, 2)
+	if !first.GeneratedAt.Equal(generated) || first.Total != 6 || first.Offset != 0 || len(first.Tasks) != 2 ||
 		first.Tasks[0].ID != 1 || first.Tasks[1].ID != 2 {
 		t.Fatalf("first page=%+v", first)
 	}
@@ -105,63 +106,81 @@ func TestWorkStatusBacklogPagePagingAndFilters(t *testing.T) {
 		t.Fatalf("first page next_offset=%v, want 2", first.NextOffset)
 	}
 
-	middle := workStatusBacklogPage(status, "", 2, 2)
-	if len(middle.Tasks) != 2 || middle.Tasks[0].ID != 3 || middle.Tasks[1].ID != 4 || middle.Total != 5 {
+	middle := workStatusBacklogPage(status, "", false, 2, 2)
+	if len(middle.Tasks) != 2 || middle.Tasks[0].ID != 3 || middle.Tasks[1].ID != 4 || middle.Total != 6 {
 		t.Fatalf("middle page=%+v", middle)
 	}
 	if middle.NextOffset == nil || *middle.NextOffset != 4 {
 		t.Fatalf("middle page next_offset=%v, want 4", middle.NextOffset)
 	}
 
-	last := workStatusBacklogPage(status, "", 4, 2)
-	if len(last.Tasks) != 1 || last.Tasks[0].ID != 5 || last.Total != 5 || last.Offset != 4 || last.NextOffset != nil {
+	last := workStatusBacklogPage(status, "", false, 4, 2)
+	if len(last.Tasks) != 2 || last.Tasks[0].ID != 5 || last.Tasks[1].ID != 6 || last.Total != 6 ||
+		last.Offset != 4 || last.NextOffset != nil {
 		t.Fatalf("last page=%+v, want next_offset nil", last)
 	}
 
-	past := workStatusBacklogPage(status, "", 20, 2)
-	if len(past.Tasks) != 0 || past.Tasks == nil || past.Total != 5 || past.Offset != 20 || past.NextOffset != nil {
+	past := workStatusBacklogPage(status, "", false, 20, 2)
+	if len(past.Tasks) != 0 || past.Tasks == nil || past.Total != 6 || past.Offset != 20 || past.NextOffset != nil {
 		t.Fatalf("past-end page=%+v", past)
 	}
 
-	alphaPage := workStatusBacklogPage(status, "alpha", 0, 1)
+	alphaPage := workStatusBacklogPage(status, "alpha", false, 0, 1)
 	if alphaPage.Total != 2 || len(alphaPage.Tasks) != 1 || alphaPage.Tasks[0].ID != 1 ||
 		alphaPage.NextOffset == nil || *alphaPage.NextOffset != 1 {
 		t.Fatalf("alpha page=%+v", alphaPage)
 	}
-	alphaLast := workStatusBacklogPage(status, "alpha", 1, 1)
+	alphaLast := workStatusBacklogPage(status, "alpha", false, 1, 1)
 	if alphaLast.Total != 2 || len(alphaLast.Tasks) != 1 || alphaLast.Tasks[0].ID != 4 || alphaLast.NextOffset != nil {
 		t.Fatalf("alpha last page=%+v", alphaLast)
 	}
 
-	none := workStatusBacklogPage(status, "_none", 0, 50)
-	if none.Total != 2 || len(none.Tasks) != 2 || none.Tasks[0].ID != 2 || none.Tasks[1].ID != 3 || none.NextOffset != nil {
-		t.Fatalf("_none page=%+v", none)
+	unassigned := workStatusBacklogPage(status, "", true, 0, 50)
+	if unassigned.Total != 2 || len(unassigned.Tasks) != 2 || unassigned.Tasks[0].ID != 2 ||
+		unassigned.Tasks[1].ID != 3 || unassigned.NextOffset != nil {
+		t.Fatalf("unassigned page=%+v", unassigned)
 	}
-	beta := workStatusBacklogPage(status, "beta", 0, 50)
+	namedNone := workStatusBacklogPage(status, "_none", false, 0, 50)
+	if namedNone.Total != 1 || len(namedNone.Tasks) != 1 || namedNone.Tasks[0].ID != 6 || namedNone.NextOffset != nil {
+		t.Fatalf("_none project page=%+v", namedNone)
+	}
+	beta := workStatusBacklogPage(status, "beta", false, 0, 50)
 	if beta.Total != 1 || len(beta.Tasks) != 1 || beta.Tasks[0].ID != 5 || beta.NextOffset != nil {
 		t.Fatalf("beta page=%+v", beta)
 	}
 }
 
 func TestWorkStatusBacklogQueryValidation(t *testing.T) {
-	parse := func(query string) (string, int, int, bool) {
+	parse := func(query string) (string, bool, int, int, bool) {
 		r := httptest.NewRequest(http.MethodGet, "/ui/api/work-status/backlog?"+query, nil)
 		return parseWorkStatusBacklogQuery(r.URL.Query())
 	}
-	if project, offset, limit, ok := parse(""); !ok || project != "" || offset != 0 || limit != 50 {
-		t.Fatalf("defaults=%q %d %d %v", project, offset, limit, ok)
+	if project, unassigned, offset, limit, ok := parse(""); !ok || project != "" || unassigned ||
+		offset != 0 || limit != 50 {
+		t.Fatalf("defaults=%q %v %d %d %v", project, unassigned, offset, limit, ok)
 	}
-	if project, offset, limit, ok := parse("project=_none&offset=12&limit=200"); !ok ||
-		project != "_none" || offset != 12 || limit != 200 {
-		t.Fatalf("valid query=%q %d %d %v", project, offset, limit, ok)
+	if project, unassigned, offset, limit, ok := parse("project=_none&offset=12&limit=200"); !ok ||
+		project != "_none" || unassigned || offset != 12 || limit != 200 {
+		t.Fatalf("valid query=%q %v %d %d %v", project, unassigned, offset, limit, ok)
 	}
-	if project, _, limit, ok := parse("project=handoffkeep.v2&limit=1"); !ok || project != "handoffkeep.v2" || limit != 1 {
+	if project, unassigned, offset, limit, ok := parse("unassigned=true&offset=3"); !ok ||
+		project != "" || !unassigned || offset != 3 || limit != 50 {
+		t.Fatalf("unassigned query=%q %v %d %d %v", project, unassigned, offset, limit, ok)
+	}
+	if project, _, _, limit, ok := parse("project=handoffkeep.v2&limit=1"); !ok || project != "handoffkeep.v2" || limit != 1 {
 		t.Fatalf("board-name project=%q limit=%d ok=%v", project, limit, ok)
 	}
 
 	bad := []string{
 		"project=bad%20name",
 		"project=a%2Fb",
+		"unassigned=yes",
+		"unassigned=false",
+		"unassigned=1",
+		"unassigned=",
+		"unassigned=true&project=alpha",
+		"unassigned=true&project=_none",
+		"unassigned=true&project=&project=alpha",
 		"offset=-1",
 		"offset=abc",
 		"offset=1.5",
@@ -361,9 +380,9 @@ func TestWorkStatusBacklogRouteHKAndYouTrack(t *testing.T) {
 	}
 
 	t.Run("hk", func(t *testing.T) { check(t, hHK, 2) })
-	t.Run("none", func(t *testing.T) {
+	t.Run("unassigned", func(t *testing.T) {
 		rec := httptest.NewRecorder()
-		hHK.workStatusBacklog(rec, httptest.NewRequest(http.MethodGet, "/ui/api/work-status/backlog?project=_none", nil), operator)
+		hHK.workStatusBacklog(rec, httptest.NewRequest(http.MethodGet, "/ui/api/work-status/backlog?unassigned=true", nil), operator)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 		}
@@ -372,7 +391,7 @@ func TestWorkStatusBacklogRouteHKAndYouTrack(t *testing.T) {
 			t.Fatal(err)
 		}
 		if page.Total != 1 || len(page.Tasks) != 1 || page.Tasks[0].ID != unassignedID {
-			t.Fatalf("_none page=%+v, want task %d", page, unassignedID)
+			t.Fatalf("unassigned page=%+v, want task %d", page, unassignedID)
 		}
 	})
 
@@ -382,6 +401,47 @@ func TestWorkStatusBacklogRouteHKAndYouTrack(t *testing.T) {
 	}
 	f.fake.set(issues...)
 	t.Run("youtrack", func(t *testing.T) { check(t, f.h, 3) })
+}
+
+func TestWorkStatusBacklogProjectNamedNone(t *testing.T) {
+	f := newYTRouteFixture(t)
+	project := "_none"
+	if _, err := f.st.AddTaskProject(context.Background(), project, "test"); err != nil {
+		t.Fatal(err)
+	}
+	named, err := f.st.CreateTask(context.Background(), store.Task{
+		Lane: "handoffkeep", Title: "named none", Kind: "implement", CreatedBy: "test", Project: &project,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unassignedID int64
+	f.queryRow(t, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at)
+		VALUES('handoffkeep','unassigned','implement','backlog','test',now(),now(),now()) RETURNING id`, &unassignedID)
+
+	h := &Handler{store: f.st}
+	get := func(query string) workStatusBacklogResponse {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.workStatusBacklog(rec, httptest.NewRequest(http.MethodGet, "/ui/api/work-status/backlog?"+query, nil), operator)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status=%d body=%s", query, rec.Code, rec.Body.String())
+		}
+		var page workStatusBacklogResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+
+	namedPage := get("project=_none")
+	if namedPage.Total != 1 || len(namedPage.Tasks) != 1 || namedPage.Tasks[0].ID != named.ID {
+		t.Fatalf("project=_none page=%+v, want task %d", namedPage, named.ID)
+	}
+	unassignedPage := get("unassigned=true")
+	if unassignedPage.Total != 1 || len(unassignedPage.Tasks) != 1 || unassignedPage.Tasks[0].ID != unassignedID {
+		t.Fatalf("unassigned page=%+v, want task %d", unassignedPage, unassignedID)
+	}
 }
 
 func TestWorkStatusSummaryViewMatchesFullYouTrack(t *testing.T) {

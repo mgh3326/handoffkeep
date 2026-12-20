@@ -2,6 +2,7 @@ import { getJSON } from "../shared/http";
 import type { TaskSpawn, TaskSpawnStart } from "../shared/spawn";
 import type {
   WorkStatusBacklogResponse,
+  WorkStatusBacklogSelection,
   WorkStatusBacklogTask,
   WorkStatusCounts,
   WorkStatusInWorkTask,
@@ -243,9 +244,13 @@ export async function loadWorkStatusSummary(): Promise<WorkStatusSummaryResponse
   return parseWorkStatusSummary(raw);
 }
 
-export async function loadWorkStatusBacklog(project: string, offset: number): Promise<WorkStatusBacklogResponse> {
+export async function loadWorkStatusBacklog(
+  selection: WorkStatusBacklogSelection,
+  offset: number,
+): Promise<WorkStatusBacklogResponse> {
   const params = new URLSearchParams();
-  if (project !== "") params.set("project", project);
+  if (selection.kind === "unassigned") params.set("unassigned", "true");
+  if (selection.kind === "project") params.set("project", selection.name);
   params.set("offset", String(offset));
   const raw = await getJSON<unknown>(`/ui/api/work-status/backlog?${params.toString()}`);
   return parseWorkStatusBacklog(raw);

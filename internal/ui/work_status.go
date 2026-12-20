@@ -64,13 +64,13 @@ func (h *Handler) workStatus(w http.ResponseWriter, r *http.Request, identity cf
 }
 
 // workStatusBacklog serves GET /ui/api/work-status/backlog: the backlog list
-// filtered by project and sliced by offset/limit.
+// filtered by project or unassigned and sliced by offset/limit.
 func (h *Handler) workStatusBacklog(w http.ResponseWriter, r *http.Request, identity cfaccess.Identity) {
 	if identity.ServiceName != "" {
 		writeJSONError(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	project, offset, limit, ok := parseWorkStatusBacklogQuery(r.URL.Query())
+	project, unassigned, offset, limit, ok := parseWorkStatusBacklogQuery(r.URL.Query())
 	if !ok {
 		writeJSONError(w, http.StatusBadRequest, "invalid_context")
 		return
@@ -80,21 +80,38 @@ func (h *Handler) workStatusBacklog(w http.ResponseWriter, r *http.Request, iden
 	if !ok {
 		return
 	}
-	writeBoardJSON(w, workStatusBacklogPage(status, project, offset, limit))
+	writeBoardJSON(w, workStatusBacklogPage(status, project, unassigned, offset, limit))
 }
 
 // parseWorkStatusBacklogQuery validates the backlog page query: empty project
-// is all, _none is tasks without a project, any other value is a board name;
-// offset is a non-negative integer and limit is 1..200.
-func parseWorkStatusBacklogQuery(q url.Values) (project string, offset, limit int, ok bool) {
+// is all, unassigned=true is tasks without a project, any other non-empty
+// project is a board name (including "_none"); offset is a non-negative
+// integer and limit is 1..200. unassigned may only be "true" and cannot be
+// combined with project.
+func parseWorkStatusBacklogQuery(q url.Values) (project string, unassigned bool, offset, limit int, ok bool) {
 	project = q.Get("project")
-	if project != "" && project != "_none" && !boardNameRE.MatchString(project) {
-		return "", 0, 0, false
+	for _, value := range q["project"] {
+		if value != "" && !boardNameRE.MatchString(value) {
+			return "", false, 0, 0, false
+		}
+	}
+	if values, present := q["unassigned"]; present {
+		if len(values) != 1 || values[0] != "true" {
+			return "", false, 0, 0, false
+		}
+		unassigned = true
+	}
+	if unassigned {
+		for _, value := range q["project"] {
+			if value != "" {
+				return "", false, 0, 0, false
+			}
+		}
 	}
 	if raw := q.Get("offset"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 0 {
-			return "", 0, 0, false
+			return "", false, 0, 0, false
 		}
 		offset = parsed
 	}
@@ -102,25 +119,25 @@ func parseWorkStatusBacklogQuery(q url.Values) (project string, offset, limit in
 	if raw := q.Get("limit"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 || parsed > workStatusBacklogMaxLimit {
-			return "", 0, 0, false
+			return "", false, 0, 0, false
 		}
 		limit = parsed
 	}
-	return project, offset, limit, true
+	return project, unassigned, offset, limit, true
 }
 
 // workStatusBacklogPage filters the document's backlog in its existing order
 // and slices the requested page.
-func workStatusBacklogPage(status *store.WorkStatus, project string, offset, limit int) workStatusBacklogResponse {
+func workStatusBacklogPage(status *store.WorkStatus, project string, unassigned bool, offset, limit int) workStatusBacklogResponse {
 	filtered := make([]store.WorkStatusBacklogTask, 0, len(status.Backlog))
 	for _, task := range status.Backlog {
-		switch project {
-		case "":
-			filtered = append(filtered, task)
-		case "_none":
+		switch {
+		case unassigned:
 			if task.Project == nil || *task.Project == "" {
 				filtered = append(filtered, task)
 			}
+		case project == "":
+			filtered = append(filtered, task)
 		default:
 			if task.Project != nil && *task.Project == project {
 				filtered = append(filtered, task)

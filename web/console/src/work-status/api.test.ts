@@ -89,7 +89,7 @@ it("rejects a status page payload carrying backlog rows", async () => {
   await expect(loadWorkStatusPage()).rejects.toThrow("malformed work-status payload");
 });
 
-it("loads the backlog page and its project query", async () => {
+it("loads the backlog page and its project or unassigned query", async () => {
   const task = {
     id: 7,
     title: "paged task",
@@ -109,8 +109,10 @@ it("loads the backlog page and its project query", async () => {
   };
   const fetcher = vi.fn(async () => new Response(JSON.stringify(payload)));
   vi.stubGlobal("fetch", fetcher);
-  expect(await loadWorkStatusBacklog("_none", 50)).toEqual(payload);
-  expect(fetcher).toHaveBeenCalledWith("/ui/api/work-status/backlog?project=_none&offset=50");
+  expect(await loadWorkStatusBacklog({ kind: "project", name: "_none" }, 50)).toEqual(payload);
+  expect(await loadWorkStatusBacklog({ kind: "unassigned" }, 0)).toEqual(payload);
+  expect(fetcher).toHaveBeenNthCalledWith(1, "/ui/api/work-status/backlog?project=_none&offset=50");
+  expect(fetcher).toHaveBeenNthCalledWith(2, "/ui/api/work-status/backlog?unassigned=true&offset=0");
 });
 
 it("rejects a malformed backlog payload", async () => {
@@ -122,6 +124,6 @@ it("rejects a malformed backlog payload", async () => {
     next_offset: "50",
   })));
   vi.stubGlobal("fetch", fetcher);
-  await expect(loadWorkStatusBacklog("", 0)).rejects.toThrow("malformed work-status payload");
+  await expect(loadWorkStatusBacklog({ kind: "all" }, 0)).rejects.toThrow("malformed work-status payload");
   expect(fetcher).toHaveBeenCalledWith("/ui/api/work-status/backlog?offset=0");
 });
