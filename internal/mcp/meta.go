@@ -25,6 +25,11 @@ func registerMetaTools(s *gmcp.Server, o operatorTools) {
 		Description: "Describe the hk task state machine: every state with its category, terminal and claimable flags, allowed manual transitions, and the closure requirement for settled states. The values are derived from the tables the store enforces.",
 		Annotations: readOnlyAnnotations(),
 	}, o.taskStates)
+	gmcp.AddTool(s, &gmcp.Tool{
+		Name:        "agent_assignments",
+		Description: "Show what every agent holds: services lists each MCP service's open requests oldest first (id, title, state, project, created_at, started and started_at as dots_inbox computes them) in the fixed order dots, duet, muse, pickle, gemini, and claimed groups open (non-settled) tasks with a non-empty claimed_by by claimed_by (id, title, lane, project, state, job_id, updated_at), groups ordered by claimed_by and tasks by updated_at then id. Each group carries count and truncated for its bounded list. agent narrows services when it names a service, or narrows claimed to that claimed_by value otherwise. limit caps entries per group (default 20, max 50); as_of is the server time of the read. Read-only.",
+		Annotations: readOnlyAnnotations(),
+	}, o.agentAssignments)
 }
 
 func (o operatorTools) projectsList(ctx context.Context, _ *gmcp.CallToolRequest, _ struct{}) (*gmcp.CallToolResult, any, error) {

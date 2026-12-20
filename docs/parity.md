@@ -167,6 +167,7 @@ because that path has an authenticated principal.
 | task_intake | write | HTTP | Task create |
 | projects_list | read | HTTP | Projects read |
 | task_states | read | HTTP | State machine |
+| agent_assignments | read | HTTP | Agent assignments: service open requests and claimed open tasks |
 | fleet_capacity | read | HTTP | Fleet quota and placement capacity evidence |
 | waits_list | read | HTTP | Waits read: four sections (needs_operator, failed_start, waiting_on, idle_started) and the ordinary backlog (hk 5128) |
 | task_wait | write | HTTP | Hand wait on a task: operator, lane, task, pr, ci or external (hk 5128) |
