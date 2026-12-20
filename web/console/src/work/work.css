@@ -82,6 +82,12 @@
 .work-enlarge-media { display: flex; flex: 1; align-items: center; justify-content: center; width: 100%; min-width: 0; min-height: 0; }
 .work-enlarge-media img, .work-enlarge-media video { display: block; max-width: 100%; max-height: 100%; object-fit: contain; background: var(--hk-surface-1); border-radius: var(--hk-radius-card); }
 
+/* A task comment form sits under the timeline. */
+.work-comment-form { display: flex; flex-direction: column; align-items: flex-start; gap: var(--hk-space-2); margin-top: var(--hk-space-3); }
+.work-comment-form label { color: var(--hk-text-secondary); font-size: var(--hk-type-meta); }
+.work-comment-form textarea { box-sizing: border-box; width: 100%; min-height: var(--hk-row-context); resize: vertical; }
+.work-comment-form p[role="alert"] { margin: 0; color: var(--hk-danger); }
+
 /* A comment renders as markdown; its time and author sit above it. */
 .work-timeline-comment { margin: var(--hk-space-3) 0; }
 .work-timeline-meta { margin: 0 0 var(--hk-space-1); color: var(--hk-text-muted); font-size: var(--hk-type-meta); }

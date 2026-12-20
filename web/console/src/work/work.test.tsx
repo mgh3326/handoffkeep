@@ -9,7 +9,18 @@ import { navKey } from "../app/routes";
 const task: BoardTask = { id: 101, title: "Example task", lane: "x", kind: "implement", state: "developing", priority: 2, created_by: "operator", created_at: "2026-11-05T00:00:00Z", updated_at: "2026-11-05T01:00:00Z", refs: {}, project: "a" };
 const detail = { task, events: [], dwell: [], participants: { task_ref: "hk:task/101", coverage: "not_collected", segments: [] }, origins: [], documents: [], documents_truncated: false, changes: [], jobs: [], origins_truncated: false, changes_truncated: false, jobs_truncated: false };
 const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+const csrfMeta = (value = "fixture") => {
+  document.querySelector('meta[name="hk-csrf"]')?.remove();
+  const meta = document.createElement("meta");
+  meta.name = "hk-csrf";
+  meta.content = value;
+  document.head.append(meta);
+};
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  document.querySelector('meta[name="hk-csrf"]')?.remove();
+});
 
 describe("Work", () => {
   it("W1 rejects malformed changes and shows a load error", async () => {
@@ -239,4 +250,68 @@ it("shows the receiving service on the task and the execution service on its ord
   render(<TaskRecord id={101} />);
   expect(await screen.findByText("수신 서비스: duet")).toBeTruthy();
   expect(screen.getByText(/실행 서비스: muse/)).toBeTruthy();
+});
+
+it("disables comment submit for blank text and while sending, clears and reloads on success", async () => {
+  csrfMeta();
+  let commentsLoaded = 0;
+  let finishPost: (response: Response) => void = () => {};
+  const fetcher = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === "POST") {
+      return new Promise<Response>(resolve => { finishPost = resolve; });
+    }
+    if (url.endsWith("/attachments")) return Promise.resolve(json({ attachments: [], truncated: false }));
+    if (url.endsWith("/comments")) {
+      commentsLoaded += 1;
+      return Promise.resolve(json({
+        comments: commentsLoaded === 1 ? [] : [{ id: 7, task_id: 101, body: "새 코멘트", author: "operator:test", created_at: "2026-11-05T02:00:00Z" }],
+        truncated: false,
+      }));
+    }
+    return Promise.resolve(json(detail));
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<TaskRecord id={101} />);
+  const textarea = await screen.findByLabelText("코멘트") as HTMLTextAreaElement;
+  const submit = screen.getByRole("button", { name: "코멘트 등록" }) as HTMLButtonElement;
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(textarea, { target: { value: "   " } });
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(textarea, { target: { value: "새 코멘트" } });
+  expect(submit.disabled).toBe(false);
+  fireEvent.click(submit);
+  await waitFor(() => expect(fetcher.mock.calls.some(call => (call[1] as RequestInit | undefined)?.method === "POST")).toBe(true));
+  const post = fetcher.mock.calls.find(call => (call[1] as RequestInit | undefined)?.method === "POST");
+  expect(post?.[0]).toBe("/ui/tasks/101/comments");
+  const form = new URLSearchParams(String((post?.[1] as RequestInit).body));
+  expect(form.get("body")).toBe("새 코멘트");
+  expect(form.get("csrf")).toBe("fixture");
+  expect((screen.getByRole("button", { name: "등록 중" }) as HTMLButtonElement).disabled).toBe(true);
+  finishPost(new Response(JSON.stringify({ id: 7, task_id: 101, body: "새 코멘트", author: "operator:test", created_at: "2026-11-05T02:00:00Z" }), { status: 201 }));
+  expect(await screen.findByText("새 코멘트")).toBeTruthy();
+  expect((screen.getByLabelText("코멘트") as HTMLTextAreaElement).value).toBe("");
+  await waitFor(() => expect(commentsLoaded).toBeGreaterThanOrEqual(2));
+  expect((screen.getByRole("button", { name: "코멘트 등록" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("keeps comment text and shows the error when the write fails", async () => {
+  csrfMeta();
+  const fetcher = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "POST") {
+      return Promise.resolve(new Response(JSON.stringify({ error: "comment_too_long" }), { status: 413 }));
+    }
+    if (String(input).endsWith("/attachments")) return Promise.resolve(json({ attachments: [], truncated: false }));
+    if (String(input).endsWith("/comments")) return Promise.resolve(json({ comments: [], truncated: false }));
+    return Promise.resolve(json(detail));
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<TaskRecord id={101} />);
+  const textarea = await screen.findByLabelText("코멘트") as HTMLTextAreaElement;
+  fireEvent.change(textarea, { target: { value: "너무 긴 코멘트" } });
+  fireEvent.click(screen.getByRole("button", { name: "코멘트 등록" }));
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toBe("코멘트가 너무 깁니다.");
+  expect(textarea.value).toBe("너무 긴 코멘트");
+  expect(fetcher.mock.calls.filter(call => String(call[0]).endsWith("/comments") && !(call[1] as RequestInit | undefined)?.method)).toHaveLength(1);
 });
