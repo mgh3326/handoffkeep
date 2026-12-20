@@ -60,13 +60,6 @@ still records what became of a result; answering the decision does not run it.
 
 On the authenticated ChatGPT connection, `dots_inbox` lists open requests in
 creation order. Use the returned `next_cursor` to fetch another page.
-The service-neutral names for `dots_inbox` and `dots_reply` are `agent_inbox`
-and `agent_reply`. Both are registered with the same handlers, inputs and
-annotations as `dots_inbox` and `dots_reply` and act for the calling verified
-service (`dots`, `duet`, `muse`, `pickle`, `gemini`). `dots_inbox` and
-`dots_reply` stay registered as the same tools kept for existing clients; a
-reply through either name is the same write, and its audit record keeps the
-tool name `dots_reply`.
 `dots_reply` takes `task_id`, structured `kind`, `body`, and an
 `idempotency_key`. Reuse the key only when retrying the same reply. For `START`,
 pass the task's `updated_at` from the inbox as `expected_updated_at`. START
@@ -316,14 +309,6 @@ Read tools set `readOnlyHint: true`. Write tools set `readOnlyHint: false` and
 priority and labels; the other write tools add decision or comment records,
 file tasks, or attach files.
 
-Every tool whose input names one task accepts both `id` and `task_id`: a tool
-documented with `id` also accepts `task_id`, and one documented with `task_id`
-also accepts `id`. Given both with different values the call is refused with
-`id and task_id differ`; given both equal it proceeds; given neither, the
-tool's existing missing-id error stands. Output fields do not change, and an
-`id` naming something other than a task (a request id, a document id or an
-attachment id) is untouched.
-
 | Tool | Kind | Arguments | Result |
 | --- | --- | --- | --- |
 | `task_search` | read | `query`, optional `state`/`lane`/`project`, `limit` ≤ 50 | Task summaries from the console search path, including Korean translations |
@@ -338,6 +323,7 @@ attachment id) is untouched.
 | `decisions_history` | read | optional `cursor`, `limit` | Closed structured requests plus session decisions with reading, verbatim quote, decision time and ground links; each closed request carries the same option attachments, `recommendation_reason`, `unverified` and `one_fix`. One `next_cursor` pages both lists. A cursor issued before session decisions were paged carries only the task position, so the session list restarts at its newest record once (bounded by `limit`, self-corrects on the next cursor) |
 | `operator_attention` | read | none | Counts and bounded items for open decisions and tasks awaiting a decision or stalled |
 | `decision_answer` | write | `request_id`, `option` or `text`, optional `note`, optional `idempotency_key`, and on the dots channel optional `provenance`/`operator_quote`/`decision_ref` for an operator-only request | Store result with channel `mcp` or `dots`; an operator-only request refuses a dots answer that lacks the operator's words and request id, keeping the refusal as an attempt; an already answered or stale request returns its error code |
+| `decision_answer_batch` | write | `request_ids` (1 to 20 distinct ids), `option` or `text`, optional `note`, optional `idempotency_key`; no `provenance`, `operator_quote` or `decision_ref` | One result per request id in input order: `{"request_id", "ok": true, "result", "task": {"id", "state", "console_url"}}` or `{"request_id", "ok": false, "error"}`, plus `answered` and `refused` counts. Each item goes through the same `decision_answer` path and writes its own `mcp_write_audit` row as `decision_answer`; one refusal does not stop or roll back the others. With `idempotency_key` K, request R uses key `K/R`, so a retry replays each item's first result without new audit rows. An `operator_only` request gets the same refusal as `decision_answer` without provenance and stays open; answer it with `decision_answer` and the operator's words |
 | `task_comment` | write | `id`, `body`, optional `idempotency_key` | The appended comment, its author, and `replayed` (a repeated key returns the comment it first made) |
 | `task_intake` | write | `title`, `body`, `project`, optional `lane`, optional `idempotency_key` | The triage task, `created`, and duplicate candidates found before filing; a repeated key returns the task that key first filed |
 | `task_update` | write | `id`, `expected_updated_at`, `idempotency_key`, one or more of `state`, `lane`, `priority`, optional `note` | `changed`, the new `revision`, `replayed`, `console_url` and `youtrack_sync`; a stale revision returns `revision_conflict` and writes nothing |
@@ -354,8 +340,7 @@ attachment id) is untouched.
 | `attachment_put_from_path` | stdio write only | `path`, optional `name`, `mime`, optional `ref` | Upload a local file; this tool is not exposed over HTTP |
 | `projects_list` | read | none | Every project with `design_lane`/`effective_owner`, status and dates, open task counts by state, and `health` (in_progress, waiting, blocked, done, overdue counts; assignees; top blocked and overdue tasks) with `as_of` |
 | `task_states` | read | none | The twelve states with category, terminal and claimable flags, allowed manual transitions and closure requirements |
-| `agent_inbox` | read | optional `cursor` (task id), `limit` ≤ 100 | Same as `dots_inbox` for the calling verified service (`dots`, `duet`, `muse`, `pickle`, `gemini`); `dots_inbox` is the same tool kept for existing clients |
-| `agent_reply` | write | `id` or `task_id`, `kind`, `body`, `idempotency_key`, optional `expected_updated_at`, `run_token`, `takeover`, `ask_operator`, `recommended`, `recommendation_reason`, `unverified`, `one_fix` | Same as `dots_reply`; a reply through either name is the same write and its audit record keeps the tool name `dots_reply` |
+| `agent_assignments` | read | optional `agent`, optional `limit` ≤ 50 | What each agent holds right now, with `as_of`: `services` is each MCP service (`dots`, `duet`, `muse`, `pickle`, `gemini` in that order) with its open requests oldest first (`id`, `title`, `state`, `project`, `created_at`, `started`, and `started_at` — the same started flag and active run token's issued time `dots_inbox` reports as `started` and `run_started_at`) and a group `count` plus `truncated`; `claimed` groups open (non-settled) tasks with a non-empty `claimed_by` by `claimed_by` (ordered by `claimed_by`, tasks by `updated_at` then `id`, each with `id`, `title`, `lane`, `project`, `state`, `job_id`, `updated_at`, `count`, `truncated`). `agent` narrows `services` to one service when it names one of the five, or narrows `claimed` to one `claimed_by` otherwise. `limit` caps entries per group (default 20, max 50); an unknown agent that matches nothing returns empty groups, not an error |
 
 The parity matrix — every console write route, `/v1` route, CLI command and MCP
 tool, with the MCP gaps grouped as follow-ups — is [parity.md](parity.md). The

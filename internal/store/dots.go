@@ -401,6 +401,16 @@ func (s *Store) DotsInbox(ctx context.Context, service string, after int64, limi
 	return tasks, rows.Err()
 }
 
+// DotsInboxCount returns the number of open hk requests one service has,
+// using the same rule as DotsInbox. It feeds agent_assignments' group count.
+func (s *Store) DotsInboxCount(ctx context.Context, service string) (int, error) {
+	var count int
+	err := s.db().QueryRow(ctx, s.orderSQL(`SELECT COUNT(*) FROM tasks
+		WHERE source='dots' AND source_ref LIKE 'hk-%' AND state NOT IN (`+settledStatesSQL+`)
+		AND (target_service=$1 OR ($2='dots' AND target_service IS NULL AND lane='dots'))`), service, service).Scan(&count)
+	return count, err
+}
+
 // DotsReplyInput is a structured reply to one hk request.
 type DotsReplyInput struct {
 	TaskID            int64      `json:"task_id"`
