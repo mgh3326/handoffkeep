@@ -716,6 +716,8 @@ describe("FleetStatusPage active jobs", () => {
     expect([...hosts.querySelectorAll(".fs-host-name")].map((el) => el.textContent)).toEqual(["node-a", "node-b", "기타 호스트"]);
     const other = hostCard(hosts, "기타 호스트");
     expect(other.textContent).toContain("활성 작업 2");
+    expect(within(other).getByText("ghost-host")).toBeTruthy();
+    expect(within(other).getByText("ghost-two")).toBeTruthy();
     expect(within(other).getByText("job-ghost-1")).toBeTruthy();
     expect(within(other).getByText("job-ghost-2")).toBeTruthy();
     expect(within(other).getByRole("link", { name: "Ghost task one" }).getAttribute("href")).toBe("/ui/tasks/9");
@@ -734,6 +736,32 @@ describe("FleetStatusPage active jobs", () => {
     const hosts = await screen.findByRole("region", { name: "호스트" });
     expect(within(hosts).getByText("활성 작업을 불러오지 못했습니다.")).toBeTruthy();
     expect(within(hosts).getByText("node-a")).toBeTruthy();
+    const cardA = hostCard(hosts, "node-a");
+    expect(cardA.textContent).toContain("활성 작업 —");
+    expect(cardA.textContent).not.toContain("활성 작업 0");
+  });
+
+  it("hides earlier active jobs and marks their count unknown when a refresh fails", async () => {
+    serve({
+      ...withSnapshot(goldenSnapshot),
+      active_jobs: [activeJob()],
+    });
+    render(<FleetStatusPage />);
+    const hosts = await screen.findByRole("region", { name: "호스트" });
+    expect(within(hostCard(hosts, "node-a")).getByText("job-live-1")).toBeTruthy();
+
+    serve({ error: "internal_error" }, 500);
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(within(hostCard(hosts, "node-a")).queryByText("job-live-1")).toBeNull());
+    expect(within(hosts).getByText("활성 작업을 불러오지 못했습니다.")).toBeTruthy();
+    const cardA = hostCard(hosts, "node-a");
+    expect(cardA.textContent).toContain("활성 작업 —");
+    expect(cardA.textContent).not.toContain("활성 작업 0");
   });
 
   it("shows 200+ when active_jobs_truncated is set", async () => {

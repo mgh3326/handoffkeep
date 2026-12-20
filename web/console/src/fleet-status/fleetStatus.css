@@ -144,6 +144,10 @@
   color: var(--hk-text-secondary);
 }
 
+.fs-live-job-host {
+  color: var(--hk-text-secondary);
+}
+
 .fs-live-job-id {
   color: var(--hk-text-heading);
 }

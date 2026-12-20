@@ -250,12 +250,13 @@ function AcceptChip({ verdict }: { verdict: AcceptVerdict }) {
   }
 }
 
-function LiveJobList({ jobs }: { jobs: FleetStatusActiveJob[] }) {
+function LiveJobList({ jobs, showHost = false }: { jobs: FleetStatusActiveJob[]; showHost?: boolean }) {
   if (jobs.length === 0) return null;
   return (
     <ul className="fs-live-jobs">
       {jobs.map((job) => (
         <li key={job.job_id} className="fs-live-job">
+          {showHost ? <Mono className="fs-live-job-host">{job.host || "호스트 없음"}</Mono> : null}
           <Mono className="fs-live-job-id">{job.job_id}</Mono>
           {job.task_id > 0 ? (
             <a className="fs-live-job-task" href={`/ui/tasks/${job.task_id}`}>
@@ -281,12 +282,14 @@ function HostCard({
   live,
   parkedCount,
   jobs,
+  unavailable,
   onChanged,
 }: {
   host: FleetStatusHost;
   live: LivePower;
   parkedCount: number;
   jobs: FleetStatusActiveJob[];
+  unavailable: boolean;
   onChanged: () => void;
 }) {
   const row = live.state === "live" ? live.row : null;
@@ -320,8 +323,8 @@ function HostCard({
         <span>
           레인 <Mono>{host.lanes_used}</Mono>/<Mono>{host.lanes_cap}</Mono>
         </span>
-        <span>
-          활성 작업 <Mono>{jobs.length}</Mono>
+        <span title={unavailable ? "활성 작업 수를 알 수 없습니다" : undefined}>
+          활성 작업 <Mono>{unavailable ? "—" : jobs.length}</Mono>
         </span>
         {host.version ? <span className="fs-host-version">{host.version}</span> : null}
       </div>
@@ -332,18 +335,18 @@ function HostCard({
   );
 }
 
-function OtherHostsCard({ jobs }: { jobs: FleetStatusActiveJob[] }) {
+function OtherHostsCard({ jobs, unavailable }: { jobs: FleetStatusActiveJob[]; unavailable: boolean }) {
   return (
     <div className="fs-card fs-host fs-other-hosts">
       <div className="fs-host-head">
         <span className="fs-host-name">기타 호스트</span>
       </div>
       <div className="fs-host-meta">
-        <span>
-          활성 작업 <Mono>{jobs.length}</Mono>
+        <span title={unavailable ? "활성 작업 수를 알 수 없습니다" : undefined}>
+          활성 작업 <Mono>{unavailable ? "—" : jobs.length}</Mono>
         </span>
       </div>
-      <LiveJobList jobs={jobs} />
+      <LiveJobList jobs={jobs} showHost />
     </div>
   );
 }
@@ -408,10 +411,11 @@ function HostsSection({
               live={livePowerFor(power, host.host)}
               parkedCount={parkedCounts.get(host.host) ?? 0}
               jobs={jobsByHost.get(host.host) ?? []}
+              unavailable={unavailable}
               onChanged={onChanged}
             />
           ))}
-          {otherJobs.length > 0 ? <OtherHostsCard jobs={otherJobs} /> : null}
+          {otherJobs.length > 0 ? <OtherHostsCard jobs={otherJobs} unavailable={unavailable} /> : null}
         </div>
       )}
     </section>
@@ -666,9 +670,9 @@ function SnapshotView({
         snapshot={snapshot}
         power={refreshFailed ? { ok: false, error: "refresh_failed", hosts: [] } : power}
         parkedCounts={parkedCounts}
-        jobs={activeJobs}
-        truncated={activeJobsTruncated}
-        unavailable={activeJobsUnavailable}
+        jobs={refreshFailed ? [] : activeJobs}
+        truncated={refreshFailed ? false : activeJobsTruncated}
+        unavailable={refreshFailed || activeJobsUnavailable}
         onChanged={onChanged}
       />
       <QuotaSection snapshot={snapshot} snapAge={snapAge} />

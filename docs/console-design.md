@@ -197,7 +197,7 @@ shows 200+; the 배터리에서도 스폰 수락 switch on laptops writes
 `POST /ui/api/nodes/{machine}/battery-spawn`), 호스트별 쿼터 (account, window
 utilization, freshness and selected grade) and 지금 배정된다면 (the current
 dry-run placement per grade, changing nothing). A failed refresh keeps the last
-snapshot with a warning and hides the live power values; until the hub records a
+snapshot with a warning and hides the live power values and live jobs; until the hub records a
 snapshot the page says so.
 
 ## Task record and document viewer

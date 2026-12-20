@@ -53,6 +53,12 @@ func liveJobsCase(t *testing.T, s *Store) {
 			t.Fatalf("ClaimJob(%s) = %v", job.id, err)
 		}
 		update := JobUpdate{Role: &job.role, Profile: &job.profile, Model: &job.model}
+		if job.state == "completed" {
+			spawned := "spawned"
+			if _, err := s.UpdateJob(ctx, job.id, JobUpdate{State: &spawned}); err != nil {
+				t.Fatalf("UpdateJob(%s spawned) = %v", job.id, err)
+			}
+		}
 		if job.state != "claimed" {
 			state := job.state
 			update.State = &state
