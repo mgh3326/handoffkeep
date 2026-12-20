@@ -100,7 +100,7 @@ export function TaskActions({
     if (openOnMount === null) { handledOpen.current = null; return; }
     if (!target || handledOpen.current === openOnMount) return;
     handledOpen.current = openOnMount;
-    if (openOnMount === "priority") setOpen(true); else setMenu(true);
+    if (openOnMount === "priority") { if (!actions[0].disabledReason(target)) setOpen(true); } else setMenu(true);
     onOpenMountHandled?.();
   }, [target, openOnMount, onOpenMountHandled]);
   const id = target?.id ?? taskId;
