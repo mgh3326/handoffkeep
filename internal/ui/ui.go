@@ -80,6 +80,9 @@ type Handler struct {
 	// deployStore overrides the store pendingDeploys reads; nil reads store.
 	// Tests inject a counting fake.
 	deployStore deployPendingStore
+	// boardNow is the request-timing clock for board task reads; nil reads
+	// time.Now. Tests inject a deterministic clock.
+	boardNow func() time.Time
 }
 
 // readBuildInfo is a variable so tests can stamp or unstamp build info.

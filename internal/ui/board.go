@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"mime"
@@ -212,10 +213,76 @@ func projectBoardTask(task store.Task) boardTask {
 	}
 }
 
+// boardTasksTiming records each step of one board page read. The clock is
+// injectable so tests can drive step durations without sleeping.
+type boardTasksTiming struct {
+	now     func() time.Time
+	start   time.Time
+	ytRan   bool
+	yt      time.Duration
+	tasks   time.Duration
+	boards  time.Duration
+	jobs    time.Duration
+	tr      time.Duration
+	total   time.Duration
+	rows    int
+	project string
+}
+
+func newBoardTasksTiming(now func() time.Time) *boardTasksTiming {
+	if now == nil {
+		now = time.Now
+	}
+	return &boardTasksTiming{now: now, start: now()}
+}
+
+func (t *boardTasksTiming) stepStart() time.Time { return t.now() }
+func (t *boardTasksTiming) stepSince(started time.Time) time.Duration {
+	return t.now().Sub(started)
+}
+
+func (t *boardTasksTiming) finish(rows int, project string) {
+	t.total = t.now().Sub(t.start)
+	t.rows = rows
+	t.project = project
+}
+
+func boardTasksMillis(d time.Duration) float64 {
+	return float64(d) / float64(time.Millisecond)
+}
+
+// serverTiming renders one entry per step that ran, in step order. Only the
+// step name and its duration leave the server; never response data values.
+func (t *boardTasksTiming) serverTiming() string {
+	entries := make([]string, 0, 6)
+	add := func(name string, d time.Duration) {
+		entries = append(entries, fmt.Sprintf("%s;dur=%.1f", name, boardTasksMillis(d)))
+	}
+	if t.ytRan {
+		add("yt", t.yt)
+	}
+	add("tasks", t.tasks)
+	add("boards", t.boards)
+	add("jobs", t.jobs)
+	add("tr", t.tr)
+	add("total", t.total)
+	return strings.Join(entries, ", ")
+}
+
+// logSlow emits one line when the whole read took at least one second.
+func (t *boardTasksTiming) logSlow() {
+	if t.total < time.Second {
+		return
+	}
+	log.Printf("ui.board_tasks_slow total_ms=%.1f yt_ms=%.1f tasks_ms=%.1f boards_ms=%.1f jobs_ms=%.1f tr_ms=%.1f rows=%d project=%q",
+		boardTasksMillis(t.total), boardTasksMillis(t.yt), boardTasksMillis(t.tasks), boardTasksMillis(t.boards), boardTasksMillis(t.jobs), boardTasksMillis(t.tr), t.rows, t.project)
+}
+
 // boardTasks pages the complete task set in stable id order. The client owns
 // state grouping and priority ordering; the page size is bounded while the
 // after_id cursor lets the client traverse the complete set.
 func (h *Handler) boardTasks(w http.ResponseWriter, r *http.Request) {
+	timing := newBoardTasksTiming(h.boardNow)
 	q := r.URL.Query()
 	lane := strings.TrimSpace(q.Get("lane"))
 	project := strings.TrimSpace(q.Get("project"))
@@ -248,7 +315,7 @@ func (h *Handler) boardTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.ytTasks != nil {
-		h.boardTasksYouTrack(w, r, lane, state, parentLane, project, afterID, limit)
+		h.boardTasksYouTrack(w, r, timing, lane, state, parentLane, project, afterID, limit)
 		return
 	}
 	var projectFilter *string
@@ -256,7 +323,9 @@ func (h *Handler) boardTasks(w http.ResponseWriter, r *http.Request) {
 		projectFilter = &project
 	}
 	// One extra row distinguishes "page is full" from "result set is complete".
+	stepStart := timing.stepStart()
 	tasks, err := h.store.ListTasksPage(r.Context(), lane, state, parentLane, projectFilter, nil, afterID, limit+1)
+	timing.tasks = timing.stepSince(stepStart)
 	if err != nil {
 		http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
 		return
@@ -265,7 +334,7 @@ func (h *Handler) boardTasks(w http.ResponseWriter, r *http.Request) {
 	if truncated {
 		tasks = tasks[:limit]
 	}
-	h.writeBoardTasks(w, r, tasks, truncated, nil)
+	h.writeBoardTasks(w, r, timing, tasks, truncated, project, nil)
 }
 
 // boardTaskChunk is how many YouTrack tasks one hk read joins; TasksByIDs
@@ -276,12 +345,15 @@ const boardTaskChunk = 500
 // same filters and cursor as the hk read. Lane, state and project filter on
 // YouTrack's values; parent_lane is hk's. An issue whose task hk does not know
 // is left out: its hk-only fields cannot be joined.
-func (h *Handler) boardTasksYouTrack(w http.ResponseWriter, r *http.Request, lane, state, parentLane, project string, afterID int64, limit int) {
+func (h *Handler) boardTasksYouTrack(w http.ResponseWriter, r *http.Request, timing *boardTasksTiming, lane, state, parentLane, project string, afterID int64, limit int) {
+	stepStart := timing.stepStart()
 	snap, err := h.ytTasks.snapshot(r.Context())
+	timing.yt = timing.stepSince(stepStart)
 	if err != nil {
 		youTrackReadFailed(w, r, err)
 		return
 	}
+	timing.ytRan = true
 	var candidates []youtrack.TaskIssue
 	for _, t := range snap.Tasks {
 		if t.TaskID <= afterID || (lane != "" && t.Lane != lane) || (state != "" && t.State != state) || (project != "" && t.Project != project) {
@@ -297,7 +369,9 @@ func (h *Handler) boardTasksYouTrack(w http.ResponseWriter, r *http.Request, lan
 		for _, t := range chunk {
 			ids = append(ids, t.TaskID)
 		}
+		fetchStart := timing.stepStart()
 		rows, err := h.store.TasksByIDs(r.Context(), ids)
+		timing.tasks += timing.stepSince(fetchStart)
 		if err != nil {
 			youTrackReadFailed(w, r, err)
 			return
@@ -322,13 +396,13 @@ func (h *Handler) boardTasksYouTrack(w http.ResponseWriter, r *http.Request, lan
 	if truncated {
 		tasks = tasks[:limit]
 	}
-	h.writeBoardTasks(w, r, tasks, truncated, issues)
+	h.writeBoardTasks(w, r, timing, tasks, truncated, project, issues)
 }
 
 // writeBoardTasks joins hk's work board, active job and title translation to
 // each task and writes the page. issues is the YouTrack issue of each task on
 // the YouTrack-backed board, nil on the hk one.
-func (h *Handler) writeBoardTasks(w http.ResponseWriter, r *http.Request, tasks []store.Task, truncated bool, issues map[int64]youtrack.TaskIssue) {
+func (h *Handler) writeBoardTasks(w http.ResponseWriter, r *http.Request, timing *boardTasksTiming, tasks []store.Task, truncated bool, project string, issues map[int64]youtrack.TaskIssue) {
 	response := boardTasksResponse{
 		GeneratedAt: time.Now().UTC(),
 		States:      taskStates,
@@ -338,7 +412,9 @@ func (h *Handler) writeBoardTasks(w http.ResponseWriter, r *http.Request, tasks 
 	if issues != nil {
 		response.Source = taskSourceYouTrack
 	}
+	stepStart := timing.stepStart()
 	workBoards, err := h.store.ReadTaskWorkBoards(r.Context(), tasks)
+	timing.boards = timing.stepSince(stepStart)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -347,7 +423,9 @@ func (h *Handler) writeBoardTasks(w http.ResponseWriter, r *http.Request, tasks 
 	for _, task := range tasks {
 		ids = append(ids, task.ID)
 	}
+	stepStart = timing.stepStart()
 	activeJobs, err := h.store.ReadActiveJobs(r.Context(), ids)
+	timing.jobs = timing.stepSince(stepStart)
 	if err != nil {
 		log.Printf("ui.board_jobs_failed err=%q", err)
 		writeJSONError(w, http.StatusInternalServerError, "internal_error")
@@ -357,7 +435,9 @@ func (h *Handler) writeBoardTasks(w http.ResponseWriter, r *http.Request, tasks 
 	for _, task := range tasks {
 		titleSources = append(titleSources, store.TranslationSource{EntityID: strconv.FormatInt(task.ID, 10), Field: "title", Original: task.Title})
 	}
+	stepStart = timing.stepStart()
 	translations, err := h.store.ListTranslations(r.Context(), "task", titleSources)
+	timing.tr = timing.stepSince(stepStart)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -382,6 +462,9 @@ func (h *Handler) writeBoardTasks(w http.ResponseWriter, r *http.Request, tasks 
 		response.Tasks = append(response.Tasks, row)
 		response.NextAfterID = task.ID
 	}
+	timing.finish(len(tasks), project)
+	w.Header().Set("Server-Timing", timing.serverTiming())
+	timing.logSlow()
 	writeBoardJSON(w, response)
 }
 
