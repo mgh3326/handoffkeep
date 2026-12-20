@@ -157,8 +157,10 @@ func (h *Handler) assetURL(p string) string {
 
 // redirectLocation maps the console's two slashed entry paths to their one
 // canonical form. API and static routes keep their slash and are never
-// redirected; the query string is preserved verbatim.
+// redirected. The escaped path is trimmed as is, so escaped separators survive,
+// and the query string is preserved verbatim, including a bare '?'.
 func redirectLocation(r *http.Request) (string, bool) {
+	escaped := r.URL.EscapedPath()
 	p := r.URL.Path
 	var targetPath string
 	switch {
@@ -166,12 +168,17 @@ func redirectLocation(r *http.Request) (string, bool) {
 		targetPath = "/ui"
 	case strings.HasPrefix(p, "/ui/api/"), strings.HasPrefix(p, "/ui/static/"), strings.HasPrefix(p, "/ui/files/"):
 		return "", false
-	case strings.HasPrefix(p, "/ui/") && strings.HasSuffix(p, "/"):
-		targetPath = strings.TrimSuffix(p, "/")
+	case strings.HasPrefix(p, "/ui/") && strings.HasSuffix(escaped, "/"):
+		targetPath = strings.TrimSuffix(escaped, "/")
+	case strings.HasPrefix(p, "/ui/") && (strings.HasSuffix(escaped, "%2F") || strings.HasSuffix(escaped, "%2f")):
+		targetPath = escaped[:len(escaped)-3]
 	default:
 		return "", false
 	}
-	return (&url.URL{Path: targetPath, RawQuery: r.URL.RawQuery}).String(), true
+	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+		return targetPath + "?" + r.URL.RawQuery, true
+	}
+	return targetPath, true
 }
 
 // ServeHTTP keeps the UI authentication and method boundary separate from the
