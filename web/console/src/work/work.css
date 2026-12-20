@@ -18,6 +18,7 @@
 .work-row-title { display: flex; align-items: center; gap: var(--hk-space-1); min-width: 0; font-size: var(--hk-type-row); line-height: var(--hk-line-row); }
 .work-row-title > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work-row-title svg { width: 16px; height: 16px; flex: none; }
+.work-row-id { flex: none; min-width: var(--hk-id-width); white-space: nowrap; }
 .work-row-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--hk-space-1); min-width: 0; }
 .work-job { overflow: hidden; text-overflow: ellipsis; display: block; max-width: 100%; }
 .work-row-meta time { color: var(--hk-text-muted); font-size: var(--hk-type-meta); }
