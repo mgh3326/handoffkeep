@@ -84,7 +84,7 @@ func applyChangeStateMySQL(ctx context.Context, tx transaction, c changeLock, w 
 		setCol{"merged_at", "", mergedAt}, setCol{"draft", "", draft}, setCol{"base_ref", "", pick(w.BaseRef, c.baseRef)},
 		setCol{"title", "", title}, setCol{"author", "", pick(w.Author, c.author)}, setCol{"state_observed_at", "", w.ObservedAt},
 		setCol{"state_source", "", w.Source}, setCol{"state_delivery_id", "", nullStr(w.DeliveryID)})
-	return ChangeSectionResult{Applied: true, Redacted: redacted}, err
+	return ChangeSectionResult{Applied: true, Redacted: redacted, movedToClosed: state == ChangeClosed && c.state != ChangeClosed}, err
 }
 
 func markGoneMySQL(ctx context.Context, tx transaction, table string, changeID int64, observed time.Time, source string, keyColumn string, keys []string, head string) error {

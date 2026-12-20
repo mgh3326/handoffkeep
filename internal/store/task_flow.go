@@ -361,6 +361,121 @@ func (s *Store) ReopenTask(ctx context.Context, id int64, by, reason string) (Ta
 	return s.transitionTask(ctx, id, TransitionInput{To: StateUnstarted, By: by, Note: reason}, true)
 }
 
+// ReturnTaskFromClosedChanges returns a reviewing task to unstarted when every
+// implements change linked to it is closed: no implements change is open or
+// merged. It is the per-task rule a PR state write applies when a PR closes
+// without merging, and the entry point a manual return calls. The claim is
+// cleared as ReopenTask clears it; the change_tasks links stay. changed is
+// false when the task is not reviewing or still has an open or merged
+// implements change.
+func (s *Store) ReturnTaskFromClosedChanges(ctx context.Context, taskID int64, by string) (Task, bool, error) {
+	return s.returnTaskFromClosedChanges(ctx, taskID, by, nil)
+}
+
+func (s *Store) returnTaskFromClosedChanges(ctx context.Context, taskID int64, by string, closed *ChangeRef) (Task, bool, error) {
+	if taskID < 1 || by == "" || !validText(by, 128) {
+		return Task{}, false, errors.New("invalid task return")
+	}
+	var out Task
+	var changed bool
+	err := s.retryTx(ctx, func() error {
+		tx, release, err := s.begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+		defer tx.Rollback(ctx)
+		if err = s.lockTx(ctx, tx, flowTaskMutationLockID); err != nil {
+			return err
+		}
+		var x Task
+		if err = scanTask(tx.QueryRow(ctx, s.q(`SELECT `+taskColumns+` FROM tasks WHERE id=$1 FOR UPDATE`, `SELECT `+taskColumns+` FROM tasks WHERE id=? FOR UPDATE`), taskID), &x); err != nil {
+			if errors.Is(err, ErrNoRows) {
+				return ErrTaskNotFound
+			}
+			return err
+		}
+		out, changed = x, false
+		if x.State != StateReviewing {
+			return nil
+		}
+		var blocked bool
+		if err = tx.QueryRow(ctx, sqlFor(tx, `SELECT EXISTS(SELECT 1 FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=$1 AND ct.relation=$2 AND c.state IN ($3,$4))`,
+			`SELECT EXISTS(SELECT 1 FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=? AND ct.relation=? AND c.state IN (?,?))`),
+			taskID, ChangeImplements, ChangeOpen, ChangeMerged).Scan(&blocked); err != nil {
+			return err
+		}
+		if blocked {
+			return nil
+		}
+		ref := closed
+		if ref == nil {
+			var repo string
+			var n int
+			if err = tx.QueryRow(ctx, sqlFor(tx, `SELECT c.repo,c.pr_number FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=$1 AND ct.relation=$2 AND c.state=$3 ORDER BY c.updated_at DESC,c.id DESC LIMIT 1`,
+				`SELECT c.repo,c.pr_number FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=? AND ct.relation=? AND c.state=? ORDER BY c.updated_at DESC,c.id DESC LIMIT 1`),
+				taskID, ChangeImplements, ChangeClosed).Scan(&repo, &n); err != nil {
+				if errors.Is(err, ErrNoRows) {
+					return nil
+				}
+				return err
+			}
+			ref = &ChangeRef{Repo: repo, PR: n}
+		}
+		previousJob := x.Refs.JobID
+		if previousJob == "" {
+			previousJob = "none"
+		}
+		note := fmt.Sprintf("PR %s#%d closed without merge; returned from reviewing (previous job %s)", ref.Repo, ref.PR, previousJob)
+		if !validText(note, MaxBytes) {
+			return errors.New("invalid task return: note is too long")
+		}
+		if err = guard.Reject(note); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		decisionBefore := decisionBeforeOf(x)
+		from := x.State
+		x.ClaimedBy = ""
+		x.Refs.JobID = ""
+		setTaskPR(&x, "", now)
+		x.Refs.HeadSHA = ""
+		x.Refs.ReportPath = ""
+		if err = s.supersedeDotsRunTokensFlowTx(ctx, tx, x, now); err != nil {
+			return err
+		}
+		x.AwaitingDecision = false
+		x.State = StateUnstarted
+		if err = applyLifecycle(&x, from, StateUnstarted, now, nil); err != nil {
+			return err
+		}
+		x.UpdatedAt = now
+		if x, err = writeTaskTx(ctx, tx, x); err != nil {
+			return err
+		}
+		if _, moved, err := insertEvent(ctx, tx, taskEventInput{TaskID: taskID, From: from, To: StateUnstarted, By: by, Note: note, Refs: x.Refs, At: now}); err != nil {
+			return err
+		} else if moved {
+			x.LastActivityAt = now.Truncate(time.Microsecond)
+		}
+		if err = s.mirrorTaskDecisionsFlowTx(ctx, tx, decisionBefore, x, by, note, 0, now); err != nil {
+			return err
+		}
+		if err = s.afterStateChangeTx(ctx, tx, x, from, by, now); err != nil {
+			return err
+		}
+		if err = tx.Commit(ctx); err != nil {
+			return err
+		}
+		out, changed = x, true
+		return nil
+	})
+	if err != nil {
+		return Task{}, false, err
+	}
+	return out, changed, nil
+}
+
 // TransitionTaskWith applies one manual transition. A settled task leaves
 // only through ReopenTask.
 func (s *Store) TransitionTaskWith(ctx context.Context, id int64, in TransitionInput) (Task, error) {
@@ -926,12 +1041,14 @@ func allowedNextStates(from string) string {
 }
 
 // implementCompletionBlockers names what keeps an implement task from
-// completing: each change it implements that is not merged, and each sub-task
-// not yet completed or canceled. It returns "" when nothing blocks it.
+// completing: each implements change that is still open, and each sub-task
+// not yet completed or canceled. A merged change delivered its work; a closed
+// change delivered nothing; neither blocks (closed never blocks, the same
+// rule as fixCompletionBlockers). It returns "" when nothing blocks it.
 func implementCompletionBlockers(ctx context.Context, tx transaction, taskID int64) (string, error) {
 	var parts []string
-	rows, err := tx.Query(ctx, sqlFor(tx, `SELECT c.repo,c.pr_number,c.state FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=$1 AND ct.relation=$2 AND c.state<>$3 ORDER BY c.repo,c.pr_number`,
-		`SELECT c.repo,c.pr_number,c.state FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=? AND ct.relation=? AND c.state<>? ORDER BY c.repo,c.pr_number`), taskID, ChangeImplements, ChangeMerged)
+	rows, err := tx.Query(ctx, sqlFor(tx, `SELECT c.repo,c.pr_number,c.state FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=$1 AND ct.relation=$2 AND c.state=$3 ORDER BY c.repo,c.pr_number`,
+		`SELECT c.repo,c.pr_number,c.state FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=? AND ct.relation=? AND c.state=? ORDER BY c.repo,c.pr_number`), taskID, ChangeImplements, ChangeOpen)
 	if err != nil {
 		return "", err
 	}
