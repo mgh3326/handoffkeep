@@ -143,10 +143,10 @@ type decisionAskInput struct {
 	ID             int64               `json:"id,omitempty" jsonschema:"Optional alias for task_id; one of id or task_id is required unless new_task is true. hk task id to record the request on; when both id and task_id are given they must be equal."`
 	TaskID         int64               `json:"task_id,omitempty" jsonschema:"Optional; one of id or task_id is required unless new_task is true. hk task id to record the request on; both given must be equal or the call is refused with id and task_id differ. Example: 9406."`
 	IdempotencyKey string              `json:"idempotency_key" jsonschema:"Required. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key returns the first result. Example: ask-1."`
-	Question       string              `json:"question" jsonschema:"Required. Decision question shown to the operator; nonblank valid text."`
+	Question       string              `json:"question" jsonschema:"Required. Decision question shown to the operator; nonblank valid text of at most 65536 bytes."`
 	Options        []decisionOptionArg `json:"options" jsonschema:"Required. One to six answer options the operator chooses among; keys are single letters A through F."`
 	NoFreeAnswer   bool                `json:"no_free_answer,omitempty" jsonschema:"Optional. When true only declared option keys are accepted (allow_free false); defaults to false, which also accepts free text."`
-	Reason         string              `json:"reason,omitempty" jsonschema:"Optional. One-line reason or recommendation rationale shown with the question; at most 300 bytes."`
+	Reason         string              `json:"reason,omitempty" jsonschema:"Optional. One-line reason or recommendation rationale shown with the question; at most 500 bytes."`
 	DefaultAction  string              `json:"default_action" jsonschema:"Required. One line of at most 300 bytes naming what happens if the operator does not answer; write 자동 적용 없음 when nothing is applied on silence. Example: hold."`
 	DefaultOption  string              `json:"default_option,omitempty" jsonschema:"Optional. Option key used by the default action; must name a supplied option. Example: A."`
 	DefaultTrigger string              `json:"default_trigger,omitempty" jsonschema:"Optional. One line of at most 300 bytes naming when the default action triggers."`

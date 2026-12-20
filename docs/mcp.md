@@ -365,7 +365,9 @@ console write routes in that matrix are enforced by a test in
 `internal/parity`.
 
 An `idempotency_key` is at most 128 bytes and contains no NUL byte. A write
-refuses any other key with `invalid_mcp_write` before it writes anything.
+refuses any other key with `invalid_mcp_write` before it writes anything. The
+`dots_reply`/`agent_reply` `idempotency_key` is the exception: 1 to 512 bytes
+with no control characters.
 
 Every task result carries `console_url`
 (`https://console.robinco.dev/ui/tasks/<id>`) and, when the task has a YouTrack
