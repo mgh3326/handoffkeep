@@ -288,11 +288,39 @@ it("disables comment submit for blank text and while sending, clears and reloads
   expect(form.get("body")).toBe("새 코멘트");
   expect(form.get("csrf")).toBe("fixture");
   expect((screen.getByRole("button", { name: "등록 중" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByLabelText("코멘트") as HTMLTextAreaElement).disabled).toBe(true);
   finishPost(new Response(JSON.stringify({ id: 7, task_id: 101, body: "새 코멘트", author: "operator:test", created_at: "2026-11-05T02:00:00Z" }), { status: 201 }));
   expect(await screen.findByText("새 코멘트")).toBeTruthy();
   expect((screen.getByLabelText("코멘트") as HTMLTextAreaElement).value).toBe("");
   await waitFor(() => expect(commentsLoaded).toBeGreaterThanOrEqual(2));
   expect((screen.getByRole("button", { name: "코멘트 등록" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("clears a comments load error after a successful post reloads the task", async () => {
+  csrfMeta();
+  let commentsLoaded = 0;
+  const fetcher = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === "POST") {
+      return Promise.resolve(new Response(JSON.stringify({ id: 7, task_id: 101, body: "다시 불러온 댓글", author: "operator:test", created_at: "2026-11-05T02:00:00Z" }), { status: 201 }));
+    }
+    if (url.endsWith("/attachments")) return Promise.resolve(json({ attachments: [], truncated: false }));
+    if (url.endsWith("/comments")) {
+      commentsLoaded += 1;
+      return commentsLoaded === 1
+        ? Promise.reject(new Error("offline"))
+        : Promise.resolve(json({ comments: [], truncated: false }));
+    }
+    return Promise.resolve(json(detail));
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<TaskRecord id={101} />);
+  const textarea = await screen.findByLabelText("코멘트") as HTMLTextAreaElement;
+  expect(await screen.findByText("댓글을 불러오지 못했습니다.")).toBeTruthy();
+  fireEvent.change(textarea, { target: { value: "다시 불러온 댓글" } });
+  fireEvent.click(screen.getByRole("button", { name: "코멘트 등록" }));
+  await waitFor(() => expect(commentsLoaded).toBe(2));
+  await waitFor(() => expect(screen.queryByText("댓글을 불러오지 못했습니다.")).toBeNull());
 });
 
 it("keeps comment text and shows the error when the write fails", async () => {
