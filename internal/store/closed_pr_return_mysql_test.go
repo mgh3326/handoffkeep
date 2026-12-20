@@ -23,7 +23,10 @@ func TestMySQLClosedPRStateWriteReturnsReviewingTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.mysqlPool.ExecContext(ctx, `UPDATE tasks SET state=?,claimed_by='seed-worker',refs=JSON_OBJECT('job_id','seed-job') WHERE id=?`, StateReviewing, x.ID); err != nil {
+	if x, err = s.ClaimTask(ctx, x.ID, "seed-worker", "seed-job", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.TransitionTaskWith(ctx, x.ID, TransitionInput{To: StateReviewing, By: "tester", Note: "ready for review"}); err != nil {
 		t.Fatal(err)
 	}
 	prn := 9301
