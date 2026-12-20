@@ -923,6 +923,9 @@ func (s *Store) AnswerDotsQuestion(ctx context.Context, taskID int64, caller str
 			return err
 		}
 		out = res
+		if res.Request != nil {
+			s.returnReviewingTaskFromClosedChangesAfterDecision(ctx, taskID, caller)
+		}
 		afterCommit()
 		return nil
 	})

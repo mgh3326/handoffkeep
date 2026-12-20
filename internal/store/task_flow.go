@@ -551,6 +551,9 @@ func (s *Store) transitionTask(ctx context.Context, id int64, in TransitionInput
 	if err != nil {
 		return Task{}, err
 	}
+	if !x.AwaitingDecision && x.State == StateReviewing && (in.ClearOnly || in.To == legacyClaimed) {
+		s.returnReviewingTaskFromClosedChangesAfterDecision(ctx, id, in.By)
+	}
 	return x, nil
 }
 
