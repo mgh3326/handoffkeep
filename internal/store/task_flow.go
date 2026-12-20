@@ -383,10 +383,10 @@ func clearCycleRefs(x *Task, now time.Time) {
 // until the decision is answered. A non-empty reason is appended to the
 // transition note.
 func (s *Store) ReturnTaskFromClosedChanges(ctx context.Context, taskID int64, by, reason string) (Task, bool, error) {
-	return s.returnTaskFromClosedChanges(ctx, taskID, by, nil, strings.TrimSpace(reason))
+	return s.returnTaskFromClosedChanges(ctx, taskID, by, nil, strings.TrimSpace(reason), nil)
 }
 
-func (s *Store) returnTaskFromClosedChanges(ctx context.Context, taskID int64, by string, closed *ChangeRef, reason string) (Task, bool, error) {
+func (s *Store) returnTaskFromClosedChanges(ctx context.Context, taskID int64, by string, closed *ChangeRef, reason string, expected *Task) (Task, bool, error) {
 	if taskID < 1 || by == "" || !validText(by, 128) {
 		return Task{}, false, errors.New("invalid task return")
 	}
@@ -410,6 +410,11 @@ func (s *Store) returnTaskFromClosedChanges(ctx context.Context, taskID int64, b
 			return err
 		}
 		out, changed = x, false
+		if expected != nil && (!x.UpdatedAt.Equal(expected.UpdatedAt) || x.State != expected.State || x.AwaitingDecision != expected.AwaitingDecision ||
+			x.ClaimedBy != expected.ClaimedBy || x.Refs.JobID != expected.Refs.JobID || x.Refs.PR != expected.Refs.PR ||
+			x.Refs.HeadSHA != expected.Refs.HeadSHA || x.Refs.ReportPath != expected.Refs.ReportPath) {
+			return nil
+		}
 		if x.State != StateReviewing {
 			return nil
 		}
@@ -538,6 +543,7 @@ func resolveTransitionTarget(x Task, to string) (transitionAction, string, error
 func (s *Store) transitionTask(ctx context.Context, id int64, in TransitionInput, reopen bool) (x Task, err error) {
 	clearedFlag := false
 	err = s.retryTx(ctx, func() error {
+		clearedFlag = false
 		tx, release, err := s.begin(ctx)
 		if err != nil {
 			return err

@@ -134,3 +134,24 @@ func TestLegacyClaimedWithoutFlagDoesNotReturnReviewingWork(t *testing.T) {
 		t.Fatalf("legacy claimed changed the work cycle: state=%s claim=%q refs=%+v", got.State, got.ClaimedBy, got.Refs)
 	}
 }
+
+// TestDecisionFollowUpSkipsANewerReviewingCycle verifies the follow-up cannot
+// return a work cycle started after the decision write committed.
+func TestDecisionFollowUpSkipsANewerReviewingCycle(t *testing.T) {
+	s := schemaStore(t, "decision_followup_new_cycle")
+	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	prn := 95108
+	linkPRToTask(t, s, x.ID, prn)
+	if _, err := s.pool.Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=$1`, prn); err != nil {
+		t.Fatal(err)
+	}
+	answerSnapshot := stateOf(t, s, x.ID)
+	if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET state=$2,claimed_by='new-worker',refs=refs||'{"job_id":"new-job"}'::jsonb,updated_at=$3 WHERE id=$1`, x.ID, StateReviewing, time.Now().UTC().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	got, changed := s.returnReviewingTaskFromClosedChangesAfterDecision(t.Context(), answerSnapshot, "director-1")
+	if changed || got.State != StateReviewing || got.ClaimedBy != "new-worker" || got.Refs.JobID != "new-job" {
+		t.Fatalf("stale follow-up changed newer cycle: changed=%t state=%s claim=%q job=%q", changed, got.State, got.ClaimedBy, got.Refs.JobID)
+	}
+}
