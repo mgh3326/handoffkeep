@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WaitsPage } from "./WaitsPage";
 import type { WaitsResponse } from "./types";
@@ -140,8 +140,8 @@ function serve(body: unknown, status = 200) {
   );
 }
 
-function visit(search = "") {
-  window.history.pushState(null, "", `/ui/waits${search}`);
+function visit(search = "", hash = "") {
+  window.history.pushState(null, "", `/ui/waits${search}${hash}`);
   return render(<WaitsPage />);
 }
 
@@ -281,6 +281,56 @@ describe("WaitsPage", () => {
     expect(row?.getAttribute("data-focus")).toBe("true");
     expect(row?.id).toBe("wait-decision:dr-5128-1");
     expect(screen.getByText("Confirm the rollout order").closest("li")?.getAttribute("data-focus")).toBeNull();
+  });
+
+  it("?section=settled_task starts with the settled_task disclosure open and its rows visible", async () => {
+    visit("?section=settled_task");
+    const settled = await screen.findByRole("region", { name: "종료된 작업의 대기" });
+    const details = settled.querySelector("details");
+    expect(details?.open).toBe(true);
+    expect(details?.hasAttribute("open")).toBe(true);
+    expect(within(settled).getByText("Old wait on a merged task")).toBeTruthy();
+  });
+
+  it("a #waits-settled_task hash starts with the settled_task disclosure open", async () => {
+    visit("", "#waits-settled_task");
+    const settled = await screen.findByRole("region", { name: "종료된 작업의 대기" });
+    const details = settled.querySelector("details");
+    expect(details?.open).toBe(true);
+    expect(details?.hasAttribute("open")).toBe(true);
+  });
+
+  it("?item= of a settled row opens the disclosure and focuses the row after it opens", async () => {
+    const original = HTMLElement.prototype.scrollIntoView;
+    let openAtScroll: boolean | null = null;
+    const scroll = vi.fn(() => {
+      openAtScroll = document.querySelector("details")?.open ?? null;
+    });
+    HTMLElement.prototype.scrollIntoView = scroll;
+    try {
+      visit("?item=wait:7");
+      const title = await screen.findByText("Old wait on a merged task");
+      const row = title.closest("li");
+      expect(row?.id).toBe("wait-wait:7");
+      expect(row?.getAttribute("data-focus")).toBe("true");
+      const settled = screen.getByRole("region", { name: "종료된 작업의 대기" });
+      expect(settled.querySelector("details")?.open).toBe(true);
+      await waitFor(() => expect(scroll).toHaveBeenCalledWith({ block: "center" }));
+      expect(openAtScroll).toBe(true);
+    } finally {
+      HTMLElement.prototype.scrollIntoView = original;
+    }
+  });
+
+  it("under a section filter only the visible section is a jump link", async () => {
+    visit("?section=waiting_on");
+    const counts = await screen.findByRole("navigation", { name: "구획별 건수" });
+    const links = within(counts).getAllByRole("link");
+    expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+      ["대기 5건", "#waits-waiting_on"],
+    ]);
+    expect(within(counts).getByText("운영자 답변 2건").tagName).toBe("SPAN");
+    expect(within(counts).getByText("종료된 작업 1건").tagName).toBe("SPAN");
   });
 
   it("?item= that matches no row says it cannot be found", async () => {

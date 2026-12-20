@@ -253,7 +253,9 @@ export function WaitsPage() {
   const focusKey = params.get("item");
   const sectionFilter = WAIT_SECTION_KEYS.find((k) => k === rawSection) ?? null;
   const unknownSection = rawSection !== null && rawSection !== "" && sectionFilter === null;
-  const [settledOpen, setSettledOpen] = useState(() => window.location.hash === "#waits-settled_task");
+  const [settledOpen, setSettledOpen] = useState(
+    () => window.location.hash === "#waits-settled_task" || sectionFilter === "settled_task",
+  );
   useEffect(() => {
     const openOnHash = () => {
       if (window.location.hash === "#waits-settled_task") setSettledOpen(true);
@@ -272,14 +274,22 @@ export function WaitsPage() {
     () => (focusKey ? visible.some((s) => s.rows.some((r) => r.key === focusKey)) : false),
     [visible, focusKey],
   );
+  const focusInSettled = useMemo(
+    () => (focusKey ? visible.some((s) => s.key === "settled_task" && s.rows.some((r) => r.key === focusKey)) : false),
+    [visible, focusKey],
+  );
+  useEffect(() => {
+    if (focusInSettled) setSettledOpen(true);
+  }, [focusInSettled]);
   useEffect(() => {
     if (!focusKey || !focusFound || scrolled.current) return;
+    if (focusInSettled && !settledOpen) return;
     const el = document.getElementById(rowDomId(focusKey));
     if (el) {
       scrolled.current = true;
       el.scrollIntoView?.({ block: "center" });
     }
-  }, [focusKey, focusFound, data]);
+  }, [focusKey, focusFound, focusInSettled, settledOpen, data]);
 
   const header = (
     <header className="wt-header">
@@ -327,18 +337,28 @@ export function WaitsPage() {
       ) : null}
 
       <nav className="wt-counts" aria-label="구획별 건수">
-        {WAIT_SECTION_KEYS.map((key) => (
-          <a
-            key={key}
-            className="wt-count-item wt-jump-link"
-            href={`#waits-${key}`}
-            onClick={() => {
-              if (key === "settled_task") setSettledOpen(true);
-            }}
-          >
-            {SECTION_SHORT[key] ?? key} {byKey.get(key)?.count ?? 0}건
-          </a>
-        ))}
+        {WAIT_SECTION_KEYS.map((key) => {
+          const label = `${SECTION_SHORT[key] ?? key} ${byKey.get(key)?.count ?? 0}건`;
+          if (sectionFilter && key !== sectionFilter) {
+            return (
+              <span key={key} className="wt-count-item">
+                {label}
+              </span>
+            );
+          }
+          return (
+            <a
+              key={key}
+              className="wt-count-item wt-jump-link"
+              href={`#waits-${key}`}
+              onClick={() => {
+                if (key === "settled_task") setSettledOpen(true);
+              }}
+            >
+              {label}
+            </a>
+          );
+        })}
         <span className="wt-count-item">일반 백로그 {data.backlog.count}건</span>
       </nav>
 
