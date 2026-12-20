@@ -1,8 +1,10 @@
 package mcp
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -63,10 +65,28 @@ func TestDiscordReadEmptyAllowlistDeniesEveryToolWithoutRequest(t *testing.T) {
 	}
 }
 
+func TestDiscordListChannelsReturnsOnlyConfiguredChannelMetadata(t *testing.T) {
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		_, _ = w.Write([]byte(`{"id":"123","name":"general","type":0,"guild_id":"456"}`))
+	}))
+	defer srv.Close()
+	out := callDiscordTool(t, DiscordReadConfig{Token: "private", Channels: []string{"123"}, BaseURL: srv.URL}, "discord_list_channels", nil)
+	channels := out["channels"].([]any)
+	if len(channels) != 1 || len(paths) != 1 || paths[0] != "/channels/123" {
+		t.Fatalf("channels=%#v paths=%v", channels, paths)
+	}
+	ch := channels[0].(map[string]any)
+	if ch["id"] != "123" || ch["name"] != "general" || ch["type"] != float64(0) || ch["guild_id"] != "456" {
+		t.Fatalf("channel=%#v", ch)
+	}
+}
+
 func TestDiscordReadMessagesAllowlistPagingAndRedaction(t *testing.T) {
 	secret := "token-never-return-this"
 	var methods atomic.Int32
-	var gotQuery url.Values
+	var gotQueries []url.Values
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		methods.Add(1)
 		if r.Method != http.MethodGet {
@@ -79,10 +99,10 @@ func TestDiscordReadMessagesAllowlistPagingAndRedaction(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"123","name":"general","type":0,"guild_id":"456"}`))
 			return
 		}
-		gotQuery = r.URL.Query()
+		gotQueries = append(gotQueries, r.URL.Query())
 		messages := make([]string, 100)
 		for i := range messages {
-			messages[i] = fmt.Sprintf(`{"id":"%d","author":{"username":"person","bot":false},"timestamp":"2026-12-21T00:00:00Z","content":"%s","attachments":[{"filename":"x.txt","size":3,"content_type":"text/plain","url":"https://secret.invalid"}],"message_reference":{"message_id":"9"}}`, 900-i, strings.Repeat("x", 4001))
+			messages[i] = fmt.Sprintf(`{"id":"%d","author":{"username":"person","bot":false},"timestamp":"2026-12-21T00:00:00Z","content":"%s%s","attachments":[{"filename":"%s.txt","size":3,"content_type":"text/plain","url":"https://secret.invalid"}],"message_reference":{"message_id":"9"}}`, 900-i, secret, strings.Repeat("x", 4001), secret)
 		}
 		_, _ = w.Write([]byte("[" + strings.Join(messages, ",") + "]"))
 	}))
@@ -92,12 +112,20 @@ func TestDiscordReadMessagesAllowlistPagingAndRedaction(t *testing.T) {
 	if ch["error"] != "discord_channel_not_allowed" {
 		t.Fatalf("deny=%#v", ch)
 	}
-	out := callDiscordTool(t, cfg, "discord_read_channel", map[string]any{"channel_id": "123", "limit": 1000, "before": "789", "after": "456"})
+	both := callDiscordTool(t, cfg, "discord_read_channel", map[string]any{"channel_id": "123", "before": "789", "after": "456"})
+	if both["error"] != "discord_invalid_cursor" || methods.Load() != 0 {
+		t.Fatalf("both cursors=%#v requests=%d", both, methods.Load())
+	}
+	out := callDiscordTool(t, cfg, "discord_read_channel", map[string]any{"channel_id": "123", "limit": 1000, "before": "789"})
 	if out["reference_data"] != true || out["notice"] != discordReadNotice || out["error"] != "<nil>" && out["error"] != nil {
 		t.Fatalf("response=%#v", out)
 	}
-	if gotQuery.Get("limit") != "100" || gotQuery.Get("before") != "789" || gotQuery.Get("after") != "456" {
-		t.Fatalf("query=%v", gotQuery)
+	if len(gotQueries) != 1 || gotQueries[0].Get("limit") != "100" || gotQueries[0].Get("before") != "789" || gotQueries[0].Get("after") != "" {
+		t.Fatalf("queries=%v", gotQueries)
+	}
+	after := callDiscordTool(t, cfg, "discord_read_channel", map[string]any{"channel_id": "123", "after": "456"})
+	if after["error"] != nil || len(gotQueries) != 2 || gotQueries[1].Get("after") != "456" || gotQueries[1].Get("before") != "" {
+		t.Fatalf("after response=%#v queries=%v", after, gotQueries)
 	}
 	msgs := out["messages"].([]any)
 	if len(msgs) == 0 {
@@ -122,10 +150,10 @@ func TestDiscordReadMessagesAllowlistPagingAndRedaction(t *testing.T) {
 		t.Fatalf("message=%#v", m)
 	}
 	b, _ := json.Marshal(out)
-	if strings.Contains(string(b), secret) {
+	if strings.Contains(string(b), secret) || !strings.Contains(string(b), "[REDACTED]") {
 		t.Fatalf("token in response")
 	}
-	if methods.Load() != 1 {
+	if methods.Load() != 2 {
 		t.Fatalf("requests=%d", methods.Load())
 	}
 }
@@ -137,7 +165,7 @@ func TestDiscordReadThreadChecksAllowlistedParent(t *testing.T) {
 		if strings.HasSuffix(r.URL.Path, "/messages") {
 			_, _ = w.Write([]byte("[]"))
 		} else {
-			_, _ = w.Write([]byte(`{"parent_id":"321"}`))
+			_, _ = w.Write([]byte(`{"parent_id":"321","type":11}`))
 		}
 	}))
 	defer srv.Close()
@@ -145,6 +173,35 @@ func TestDiscordReadThreadChecksAllowlistedParent(t *testing.T) {
 	out := callDiscordTool(t, cfg, "discord_read_thread", map[string]any{"thread_id": "654"})
 	if out["error"] != nil || out["reference_data"] != true || requests.Load() != 2 {
 		t.Fatalf("out=%#v requests=%d", out, requests.Load())
+	}
+}
+
+func TestDiscordReadThreadDoesNotInheritFromCategory(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(`{"parent_id":"321","type":0}`))
+	}))
+	defer srv.Close()
+	out := callDiscordTool(t, DiscordReadConfig{Token: "private", Channels: []string{"321"}, BaseURL: srv.URL}, "discord_read_thread", map[string]any{"thread_id": "654"})
+	if out["error"] != "discord_channel_not_allowed" || requests.Load() != 1 {
+		t.Fatalf("out=%#v requests=%d", out, requests.Load())
+	}
+}
+
+func TestDecodeDiscordMessagesKeepsCompleteItemsAtInputCap(t *testing.T) {
+	body := `[{"id":"1","content":"kept"},{"id":"2","content":"` + strings.Repeat("x", discordReadMessagesMaxBytes) + `"}]`
+	messages, truncated, err := decodeDiscordReadMessages([]byte(body[:discordReadMessagesMaxBytes]), true)
+	if err != nil || !truncated || len(messages) != 1 || messages[0].ID != "1" {
+		t.Fatalf("messages=%d truncated=%v err=%v", len(messages), truncated, err)
+	}
+}
+
+func TestTruncateDiscordMessageAtUTF8Boundary(t *testing.T) {
+	content := strings.Repeat("a", 3999) + "🎯tail"
+	got := truncateUTF8(content, 4000)
+	if len(got) != 3999 || !json.Valid([]byte(`"`+got+`"`)) {
+		t.Fatalf("length=%d valid=%v", len(got), json.Valid([]byte(`"`+got+`"`)))
 	}
 }
 
@@ -179,13 +236,17 @@ func TestDiscordReadRateLimitRetryAndRefusal(t *testing.T) {
 
 func TestDiscordReadErrorsDoNotEchoToken(t *testing.T) {
 	secret := "super-secret-discord-token"
+	var logs bytes.Buffer
+	oldWriter := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(oldWriter)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failure "+secret, http.StatusInternalServerError)
 	}))
 	defer srv.Close()
 	out := callDiscordTool(t, DiscordReadConfig{Token: secret, Channels: []string{"123"}, BaseURL: srv.URL}, "discord_read_channel", map[string]any{"channel_id": "123"})
 	b, _ := json.Marshal(out)
-	if strings.Contains(string(b), secret) || out["error"] != "discord_unavailable" {
+	if strings.Contains(string(b), secret) || strings.Contains(logs.String(), secret) || out["error"] != "discord_unavailable" {
 		t.Fatalf("response=%s", b)
 	}
 }

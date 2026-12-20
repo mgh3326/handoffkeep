@@ -1855,8 +1855,9 @@ func decisionNotifierFromEnv(st *store.Store) (backgroundWorker, error) {
 // taskThreadPosterFromEnv builds the Discord task-thread poster (hk 3990,
 // hk 4040, docs/task-threads.md). It posts as the bot
 // HANDOFFKEEP_DISCORD_BOT_TOKEN into the forum
-// HANDOFFKEEP_DISCORD_TASKS_FORUM_ID: both unset is off (nil), and exactly
-// one set or a forum id that is not a Discord id stops the server.
+// HANDOFFKEEP_DISCORD_TASKS_FORUM_ID: an unset forum id keeps posting off
+// even when the shared bot token is configured for another Discord feature;
+// a forum id without a token or an invalid forum id stops the server.
 // HANDOFFKEEP_DISCORD_TASKS_PROJECTS is a comma list of task projects
 // (default store.DefaultTaskThreadProjects); the console URL and operator
 // user id are the decisions channel's. No message quotes a value; the token
@@ -1864,13 +1865,11 @@ func decisionNotifierFromEnv(st *store.Store) (backgroundWorker, error) {
 func taskThreadPosterFromEnv(st *store.Store) (*api.TaskThreadPoster, error) {
 	token := strings.TrimSpace(os.Getenv("HANDOFFKEEP_DISCORD_BOT_TOKEN"))
 	forum := strings.TrimSpace(os.Getenv("HANDOFFKEEP_DISCORD_TASKS_FORUM_ID"))
-	switch {
-	case token == "" && forum == "":
+	if forum == "" {
 		return nil, nil
-	case token == "":
+	}
+	if token == "" {
 		return nil, errors.New("HANDOFFKEEP_DISCORD_BOT_TOKEN must be set when HANDOFFKEEP_DISCORD_TASKS_FORUM_ID is")
-	case forum == "":
-		return nil, errors.New("HANDOFFKEEP_DISCORD_TASKS_FORUM_ID must be set when HANDOFFKEEP_DISCORD_BOT_TOKEN is")
 	}
 	forum, err := api.ParseDiscordSnowflake("HANDOFFKEEP_DISCORD_TASKS_FORUM_ID", forum)
 	if err != nil {
