@@ -61,7 +61,7 @@ function CommentForm({ id, onPosted }: { id: number; onPosted: () => void }) {
   return (
     <form className="work-comment-form" onSubmit={event => void submit(event)}>
       <label htmlFor={`work-comment-${id}`}>코멘트</label>
-      <textarea id={`work-comment-${id}`} className="hk-input" value={text} onChange={event => setText(event.target.value)} />
+      <textarea id={`work-comment-${id}`} className="hk-input" value={text} onChange={event => setText(event.target.value)} disabled={sending} />
       <button type="submit" className="hk-button hk-button--primary" disabled={sending || text.trim() === ""}>
         {sending ? "등록 중" : "코멘트 등록"}
       </button>
@@ -89,6 +89,7 @@ export function TaskRecord({ id }: { id: number }) {
       loadedID.current = id;
       setData(null); setComments([]); setCommentsError(false); setAttachments([]); setAttachmentsLoaded(false); setAttachmentsTruncated(false); setAttachmentsError(false);
     }
+    setCommentsError(false);
     setError(null);
     void fetchTaskDetail(id).then(value => { if (active) { setData(value); setAttachmentsLoaded(false); setAttachmentsTruncated(false); setAttachmentsError(false); void fetchTaskComments(id).then(result => { if (active) setComments(result.comments); }).catch(() => { if (active) setCommentsError(true); }); void fetchTaskAttachments(id).then(result => { if (active) { setAttachments(result.attachments); setAttachmentsTruncated(result.truncated); setAttachmentsError(false); setAttachmentsLoaded(true); } }).catch(() => { if (active) { setAttachmentsTruncated(false); setAttachmentsError(true); setAttachmentsLoaded(true); } }); } }).catch((e: unknown) => { if (active) setError(e instanceof HttpError ? e.status : 500); });
     return () => { active = false; };

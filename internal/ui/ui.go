@@ -160,21 +160,18 @@ func (h *Handler) assetURL(p string) string {
 // redirected; the query string is preserved verbatim.
 func redirectLocation(r *http.Request) (string, bool) {
 	p := r.URL.Path
-	var target string
+	var targetPath string
 	switch {
 	case p == "/" || p == "/ui/":
-		target = "/ui"
-	case strings.HasPrefix(p, "/ui/api/"), strings.HasPrefix(p, "/ui/static/"):
+		targetPath = "/ui"
+	case strings.HasPrefix(p, "/ui/api/"), strings.HasPrefix(p, "/ui/static/"), strings.HasPrefix(p, "/ui/files/"):
 		return "", false
 	case strings.HasPrefix(p, "/ui/") && strings.HasSuffix(p, "/"):
-		target = strings.TrimSuffix(r.URL.EscapedPath(), "/")
+		targetPath = strings.TrimSuffix(p, "/")
 	default:
 		return "", false
 	}
-	if r.URL.RawQuery != "" || r.URL.ForceQuery {
-		target += "?" + r.URL.RawQuery
-	}
-	return target, true
+	return (&url.URL{Path: targetPath, RawQuery: r.URL.RawQuery}).String(), true
 }
 
 // ServeHTTP keeps the UI authentication and method boundary separate from the

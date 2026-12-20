@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,11 +88,30 @@ func TestServeHTTPRedirectsGetAndHeadTrailingSlash(t *testing.T) {
 		{http.MethodGet, "/ui/work/?project=x", "/ui/work?project=x"},
 		{http.MethodGet, "/ui/work//?project=x", "/ui/work/?project=x"},
 		{http.MethodGet, "/ui/doc/guide/example/?tab=open", "/ui/doc/guide/example?tab=open"},
+		{http.MethodGet, "/ui/work%2F", "/ui/work"},
+		{http.MethodGet, "/ui/tasks/101%2F?x=1", "/ui/tasks/101?x=1"},
 	} {
 		rec := fixture.serve(tc.method, tc.target)
 		if rec.Code != http.StatusFound || rec.Header().Get("Location") != tc.want {
 			t.Errorf("%s %s: status=%d location=%q want 302 %q", tc.method, tc.target, rec.Code, rec.Header().Get("Location"), tc.want)
 		}
+	}
+}
+
+func TestServeHTTPEncodedSlashRedirectDoesNotRepeatAndFilesKeepShape(t *testing.T) {
+	fixture := newServeHTTPFixture(t)
+	rec := fixture.serve(http.MethodGet, "/ui/work%2F")
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") == "/ui/work%2F" {
+		t.Fatalf("encoded slash: status=%d location=%q", rec.Code, rec.Header().Get("Location"))
+	}
+	next := fixture.serve(http.MethodGet, rec.Header().Get("Location"))
+	if next.Code == http.StatusFound {
+		t.Fatalf("canonical target redirected again: status=%d location=%q", next.Code, next.Header().Get("Location"))
+	}
+
+	file := fixture.serve(http.MethodGet, "/ui/files/"+strings.Repeat("a", 64)+"/")
+	if file.Code != http.StatusNotFound || file.Header().Get("Location") != "" {
+		t.Fatalf("file with trailing slash: status=%d location=%q want 404 without redirect", file.Code, file.Header().Get("Location"))
 	}
 }
 
