@@ -329,8 +329,8 @@ func TestReturnTaskFromClosedChangesLeavesOpenDecisionRequestReviewing(t *testin
 		t.Fatalf("setup: awaiting=%t request=%+v", before.AwaitingDecision, before.Refs.DecisionRequest)
 	}
 	got, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator")
-	if err != nil || changed || got.State != StateReviewing || len(got.Events) != len(before.Events) {
-		t.Fatalf("return with an open request: state=%s changed=%t events %d -> %d err=%v", got.State, changed, len(before.Events), len(got.Events), err)
+	if err != nil || changed || got.State != StateReviewing {
+		t.Fatalf("return with an open request: state=%s changed=%t err=%v", got.State, changed, err)
 	}
 	if after := stateOf(t, s, x.ID); after.State != StateReviewing || after.AwaitingDecision || after.Refs.DecisionRequest == nil || after.Refs.DecisionRequest.ID != req.Request.ID || after.Refs.DecisionRequest.Status != DecisionRequestOpen || len(after.Events) != len(before.Events) {
 		t.Fatalf("open-request return changed the task: state=%s awaiting=%t request=%+v events %d -> %d", after.State, after.AwaitingDecision, after.Refs.DecisionRequest, len(before.Events), len(after.Events))
@@ -357,7 +357,10 @@ func TestReturnTaskFromClosedChangesLeavesFlaggedTaskReviewing(t *testing.T) {
 		t.Fatalf("setup: awaiting=%t request=%+v", before.AwaitingDecision, before.Refs.DecisionRequest)
 	}
 	got, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator")
-	if err != nil || changed || got.State != StateReviewing || !got.AwaitingDecision || len(got.Events) != len(before.Events) {
-		t.Fatalf("return of a flagged task: state=%s changed=%t awaiting=%t events %d -> %d err=%v", got.State, changed, got.AwaitingDecision, len(before.Events), len(got.Events), err)
+	if err != nil || changed || got.State != StateReviewing || !got.AwaitingDecision {
+		t.Fatalf("return of a flagged task: state=%s changed=%t awaiting=%t err=%v", got.State, changed, got.AwaitingDecision, err)
+	}
+	if after := stateOf(t, s, x.ID); after.State != StateReviewing || !after.AwaitingDecision || len(after.Events) != len(before.Events) {
+		t.Fatalf("flagged-task return changed the task: state=%s awaiting=%t events %d -> %d", after.State, after.AwaitingDecision, len(before.Events), len(after.Events))
 	}
 }
