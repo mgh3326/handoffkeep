@@ -282,6 +282,7 @@ function HostCard({
   live,
   parkedCount,
   jobs,
+  truncated,
   unavailable,
   onChanged,
 }: {
@@ -289,6 +290,7 @@ function HostCard({
   live: LivePower;
   parkedCount: number;
   jobs: FleetStatusActiveJob[];
+  truncated: boolean;
   unavailable: boolean;
   onChanged: () => void;
 }) {
@@ -324,7 +326,7 @@ function HostCard({
           레인 <Mono>{host.lanes_used}</Mono>/<Mono>{host.lanes_cap}</Mono>
         </span>
         <span title={unavailable ? "활성 작업 수를 알 수 없습니다" : undefined}>
-          활성 작업 <Mono>{unavailable ? "—" : jobs.length}</Mono>
+          활성 작업 <Mono>{unavailable ? "—" : `${jobs.length}${truncated ? "+" : ""}`}</Mono>
         </span>
         {host.version ? <span className="fs-host-version">{host.version}</span> : null}
       </div>
@@ -335,7 +337,7 @@ function HostCard({
   );
 }
 
-function OtherHostsCard({ jobs, unavailable }: { jobs: FleetStatusActiveJob[]; unavailable: boolean }) {
+function OtherHostsCard({ jobs, truncated, unavailable }: { jobs: FleetStatusActiveJob[]; truncated: boolean; unavailable: boolean }) {
   return (
     <div className="fs-card fs-host fs-other-hosts">
       <div className="fs-host-head">
@@ -343,7 +345,7 @@ function OtherHostsCard({ jobs, unavailable }: { jobs: FleetStatusActiveJob[]; u
       </div>
       <div className="fs-host-meta">
         <span title={unavailable ? "활성 작업 수를 알 수 없습니다" : undefined}>
-          활성 작업 <Mono>{unavailable ? "—" : jobs.length}</Mono>
+          활성 작업 <Mono>{unavailable ? "—" : `${jobs.length}${truncated ? "+" : ""}`}</Mono>
         </span>
       </div>
       <LiveJobList jobs={jobs} showHost />
@@ -411,11 +413,12 @@ function HostsSection({
               live={livePowerFor(power, host.host)}
               parkedCount={parkedCounts.get(host.host) ?? 0}
               jobs={jobsByHost.get(host.host) ?? []}
+              truncated={truncated}
               unavailable={unavailable}
               onChanged={onChanged}
             />
           ))}
-          {otherJobs.length > 0 ? <OtherHostsCard jobs={otherJobs} unavailable={unavailable} /> : null}
+          {otherJobs.length > 0 ? <OtherHostsCard jobs={otherJobs} truncated={truncated} unavailable={unavailable} /> : null}
         </div>
       )}
     </section>
