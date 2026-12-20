@@ -239,7 +239,7 @@ export function TaskRecord({ id }: { id: number }) {
     ))}
     {docRefs.map(d => <DocRow key={`ref:${d.key}`} doc={d} reference />)}
   </> : <p>기록 없음</p> });
-  specs.push({ title: "첨부", count: attachmentsLoaded ? attachments.length : undefined, truncated: attachmentsTruncated, children: attachmentsError ? <p role="alert">첨부를 불러오지 못했습니다.</p> : !attachmentsLoaded ? <p role="status">첨부 불러오는 중…</p> : <TaskAttachments attachments={attachments} /> });
+  specs.push({ title: "첨부", count: attachmentsLoaded && !attachmentsError ? attachments.length : undefined, truncated: attachmentsTruncated, children: attachmentsError ? <p role="alert">첨부를 불러오지 못했습니다.</p> : !attachmentsLoaded ? <p role="status">첨부 불러오는 중…</p> : <TaskAttachments attachments={attachments} /> });
   specs.push({ title: "변경", count: changes.length, truncated: data.changes_truncated, children: changes.length ? changes.map(c => <div key={c.id}><p><a href={c.pr}>{c.pr}</a> · {c.state} · {c.head_sha?.slice(0, 7)} · {c.merged_at && formatMinuteKST(c.merged_at)} · {c.hold_reason} {c.depends_on_change_id && `depends on #${c.depends_on_change_id} ${c.depends_on_state || ""}`}</p>{c.reviews?.map(r => <p key={r.id}>{r.lens} · {r.round}/{r.pass} · {r.family}/{r.model} · {r.verdict} · c {r.critical ?? "?"} h {r.high ?? "?"} m {r.medium ?? "?"} l {r.low ?? "?"}</p>)}</div>) : <p>기록 없음</p> });
   if (data.spawn) specs.push({ title: "실행 요청", children: <SpawnBlock spawn={data.spawn} /> });
   specs.push({ title: "작업 실행", count: jobs.length, truncated: data.jobs_truncated, children: jobs.length ? jobs.map(j => <JobRunView key={j.job_id} job={j} pr={j.job_id === task.refs.job_id ? task.refs.pr : undefined} />) : <p>기록 없음</p> });
