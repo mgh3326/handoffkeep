@@ -47,39 +47,44 @@ func registerTaskContextTool(s *gmcp.Server, o operatorTools) {
 }
 
 type taskContextInput struct {
-	ID int64 `json:"id"`
+	ID     int64 `json:"id,omitempty" jsonschema:"Optional; one of id or task_id is required. hk task id to read with its working context; when both id and task_id are given they must be equal. Example: 9406."`
+	TaskID int64 `json:"task_id,omitempty" jsonschema:"Optional alias for id; one of id or task_id is required. Same hk task id; both given must be equal or the call is refused with id and task_id differ."`
 }
 
 func (o operatorTools) taskContext(ctx context.Context, _ *gmcp.CallToolRequest, in taskContextInput) (*gmcp.CallToolResult, any, error) {
-	if in.ID < 1 {
+	taskID, err := taskIDArg(in.ID, in.TaskID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if taskID < 1 {
 		return nil, nil, errors.New("id must be positive")
 	}
 	now := time.Now().UTC()
-	task, err := o.taskGetView(ctx, in.ID)
+	task, err := o.taskGetView(ctx, taskID)
 	if err != nil {
 		return nil, nil, err
 	}
 	openDecisions, err := o.service.Store.ListDecisionRecords(ctx, store.DecisionRecordFilter{
-		Status: store.DecisionStatusOpen, TaskID: in.ID, IncludeSnoozed: true, Limit: taskContextDecisionsLimit,
+		Status: store.DecisionStatusOpen, TaskID: taskID, IncludeSnoozed: true, Limit: taskContextDecisionsLimit,
 	}, now)
 	if err != nil {
 		return nil, nil, err
 	}
 	answeredDecisions, err := o.service.Store.ListDecisionRecords(ctx, store.DecisionRecordFilter{
-		Status: store.DecisionStatusAnswered, TaskID: in.ID, Limit: taskContextDecisionsLimit, NewestFirst: true,
+		Status: store.DecisionStatusAnswered, TaskID: taskID, Limit: taskContextDecisionsLimit, NewestFirst: true,
 	}, now)
 	if err != nil {
 		return nil, nil, err
 	}
-	attempts, err := o.service.Store.ListDecisionAttempts(ctx, in.ID, taskContextAttemptsLimit)
+	attempts, err := o.service.Store.ListDecisionAttempts(ctx, taskID, taskContextAttemptsLimit)
 	if err != nil {
 		return nil, nil, err
 	}
-	documents, err := o.service.Store.ListDocuments(ctx, "", "", "", in.ID, nil, taskContextDocumentsLimit)
+	documents, err := o.service.Store.ListDocuments(ctx, "", "", "", taskID, nil, taskContextDocumentsLimit)
 	if err != nil {
 		return nil, nil, err
 	}
-	changes, err := o.service.Store.ListChangesByTask(ctx, in.ID, nil, taskContextChangesLimit+1)
+	changes, err := o.service.Store.ListChangesByTask(ctx, taskID, nil, taskContextChangesLimit+1)
 	if err != nil {
 		return nil, nil, err
 	}

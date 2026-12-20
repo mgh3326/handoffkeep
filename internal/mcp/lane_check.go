@@ -21,9 +21,9 @@ func registerLaneCheckTools(s *gmcp.Server, o operatorTools) {
 }
 
 type laneLookInput struct {
-	Lane   string `json:"lane"`
-	Notice string `json:"notice"`
-	Note   string `json:"note,omitempty"`
+	Lane   string `json:"lane" jsonschema:"Required. Design lane being looked at. Example: handoffkeep-design."`
+	Notice string `json:"notice" jsonschema:"Required. lane_check notice event id in the form lanecheck-<lane>-<sha8>-<bucket> from the wake notice. Example: lanecheck-handoffkeep-design-ab12cd34-20261220T0930."`
+	Note   string `json:"note,omitempty" jsonschema:"Optional. Free-text note about the look."`
 }
 
 func (o operatorTools) laneLook(ctx context.Context, _ *gmcp.CallToolRequest, in laneLookInput) (*gmcp.CallToolResult, any, error) {

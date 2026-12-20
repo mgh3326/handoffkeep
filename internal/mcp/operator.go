@@ -247,11 +247,11 @@ func stateMatches(task store.Task, filter store.StateFilter) bool {
 }
 
 type taskSearchInput struct {
-	Query   string `json:"query"`
-	State   string `json:"state,omitempty"`
-	Lane    string `json:"lane,omitempty"`
-	Project string `json:"project,omitempty"`
-	Limit   int    `json:"limit,omitempty"`
+	Query   string `json:"query" jsonschema:"Required. Text to search in task titles, bodies and Korean translations; blank is refused. Example: inbox."`
+	State   string `json:"state,omitempty" jsonschema:"Optional. State filter; allowed values: triage, backlog, unstarted, researching, developing, reviewing, merged, deployed, completed, dropped, duplicate, icebox; legacy aliases claimed, in_progress, verifying, join, hold, needs_decision and reopened are accepted; empty means every state. Example: backlog."`
+	Lane    string `json:"lane,omitempty" jsonschema:"Optional. Restrict to tasks in this lane; empty means every lane. Example: dots."`
+	Project string `json:"project,omitempty" jsonschema:"Optional. Restrict to tasks in this project name; empty means every project. Example: handoffkeep."`
+	Limit   int    `json:"limit,omitempty" jsonschema:"Optional. Maximum results to return; values below 1 use the default of 20 and values above 50 are clamped to 50."`
 }
 
 func (o operatorTools) taskSearch(ctx context.Context, _ *gmcp.CallToolRequest, in taskSearchInput) (*gmcp.CallToolResult, any, error) {
@@ -333,7 +333,8 @@ func (o operatorTools) taskSearch(ctx context.Context, _ *gmcp.CallToolRequest, 
 }
 
 type taskShowInput struct {
-	ID int64 `json:"id"`
+	ID     int64 `json:"id,omitempty" jsonschema:"Optional; one of id or task_id is required. hk task id to show; when both id and task_id are given they must be equal. Example: 9406."`
+	TaskID int64 `json:"task_id,omitempty" jsonschema:"Optional alias for id; one of id or task_id is required. Same hk task id; both given must be equal or the call is refused with id and task_id differ."`
 }
 
 type taskEventView struct {
@@ -351,10 +352,14 @@ type taskEventView struct {
 }
 
 func (o operatorTools) taskShow(ctx context.Context, _ *gmcp.CallToolRequest, in taskShowInput) (*gmcp.CallToolResult, any, error) {
-	if in.ID < 1 {
+	taskID, err := taskIDArg(in.ID, in.TaskID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if taskID < 1 {
 		return nil, nil, errors.New("id must be positive")
 	}
-	task, found, err := o.service.GetTask(ctx, in.ID)
+	task, found, err := o.service.GetTask(ctx, taskID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -440,12 +445,12 @@ func (o operatorTools) lastComments(ctx context.Context, taskID int64, limit int
 }
 
 type taskListInput struct {
-	State        string  `json:"state,omitempty"`
-	Lane         string  `json:"lane,omitempty"`
-	Project      string  `json:"project,omitempty"`
-	Limit        int     `json:"limit,omitempty"`
-	Cursor       *string `json:"cursor,omitempty"`
-	UpdatedSince string  `json:"updated_since,omitempty"`
+	State        string  `json:"state,omitempty" jsonschema:"Optional. State filter; allowed values: triage, backlog, unstarted, researching, developing, reviewing, merged, deployed, completed, dropped, duplicate, icebox; legacy aliases claimed, in_progress, verifying, join, hold, needs_decision and reopened are accepted; empty means every state. Example: developing."`
+	Lane         string  `json:"lane,omitempty" jsonschema:"Optional. Restrict to tasks in this lane; empty means every lane. Example: dots."`
+	Project      string  `json:"project,omitempty" jsonschema:"Optional. Restrict to tasks in this project name; empty means every project. Example: handoffkeep."`
+	Limit        int     `json:"limit,omitempty" jsonschema:"Optional. Maximum tasks per page; values below 1 use the default of 20 and values above 100 are clamped to 100."`
+	Cursor       *string `json:"cursor,omitempty" jsonschema:"Optional. Opaque pagination cursor returned as next_cursor by the previous page; send an empty string for the first page. Never construct or parse one. Example: eyJrIjoidGFza19saXN0IiwidCI6IjIwMjYtMTItMjBUMDk6MzA6MDBaIiwiaSI6NDJ9."`
+	UpdatedSince string  `json:"updated_since,omitempty" jsonschema:"Optional. RFC3339 timestamp with a timezone offset; returns tasks updated at or after it. Example: 2026-12-20T09:30:00Z."`
 }
 
 func (o operatorTools) taskList(ctx context.Context, _ *gmcp.CallToolRequest, in taskListInput) (*gmcp.CallToolResult, any, error) {
@@ -820,19 +825,19 @@ func sameOptionKeys(a []decisionOptionView, b []store.DecisionOption) bool {
 }
 
 type decisionAnswerInput struct {
-	RequestID string `json:"request_id"`
-	Option    string `json:"option,omitempty"`
-	Text      string `json:"text,omitempty"`
-	Note      string `json:"note,omitempty"`
+	RequestID string `json:"request_id" jsonschema:"Required. Open decision request id in the form dr-<task>-<revision>. Example: dr-9406-1."`
+	Option    string `json:"option,omitempty" jsonschema:"Optional; one of option or text is required. Chosen option key, a single letter A through F from the request options. Example: A."`
+	Text      string `json:"text,omitempty" jsonschema:"Optional; one of option or text is required. Free-text answer, valid text within the server decision answer limit."`
+	Note      string `json:"note,omitempty" jsonschema:"Optional. Note appended to text, or used as text when text is empty."`
 	// On the dots channel, a request marked operator_only (operator_direct)
 	// closes only as the operator's own answer: provenance operator_decided,
 	// operator_quote with the operator's verbatim words, and decision_ref with
 	// the exact request id. Absent, the answer is dots' own judgement and the
 	// request refuses it. Any other channel refuses a claim.
-	Provenance     string `json:"provenance,omitempty"`
-	OperatorQuote  string `json:"operator_quote,omitempty"`
-	DecisionRef    string `json:"decision_ref,omitempty"`
-	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	Provenance     string `json:"provenance,omitempty" jsonschema:"Optional. Who decided; allowed values: operator_decided or assistant_judgement; empty means assistant_judgement. Use operator_decided only with the operator's words for an operator_only request. Example: operator_decided."`
+	OperatorQuote  string `json:"operator_quote,omitempty" jsonschema:"Optional. The operator's verbatim words; required with provenance operator_decided for an operator_only request and refused otherwise; at most 2000 bytes."`
+	DecisionRef    string `json:"decision_ref,omitempty" jsonschema:"Optional. Exact request id the operator quote answers, in the form dr-<task>-<revision>; required with provenance operator_decided for an operator_only request. Example: dr-9406-1."`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key and answer returns the first result, a different answer is refused. Example: answer-hk9406-1."`
 }
 
 func (o operatorTools) decisionAnswer(ctx context.Context, _ *gmcp.CallToolRequest, in decisionAnswerInput) (*gmcp.CallToolResult, any, error) {
@@ -904,13 +909,18 @@ func (o operatorTools) decisionAnswer(ctx context.Context, _ *gmcp.CallToolReque
 const decisionOperatorOnlyCode = "decision_operator_only"
 
 type taskCommentInput struct {
-	ID             int64  `json:"id"`
-	Body           string `json:"body"`
-	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	ID             int64  `json:"id,omitempty" jsonschema:"Optional; one of id or task_id is required. hk task id to comment on; when both id and task_id are given they must be equal. Example: 9406."`
+	TaskID         int64  `json:"task_id,omitempty" jsonschema:"Optional alias for id; one of id or task_id is required. Same hk task id; both given must be equal or the call is refused with id and task_id differ."`
+	Body           string `json:"body" jsonschema:"Required. Comment body; nonblank, valid UTF-8, no NUL byte, within YouTrack's text bound, and not secret-like."`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key returns the first comment with replayed true. Example: comment-hk9406-1."`
 }
 
 func (o operatorTools) taskComment(ctx context.Context, _ *gmcp.CallToolRequest, in taskCommentInput) (*gmcp.CallToolResult, any, error) {
-	if in.ID < 1 {
+	taskID, err := taskIDArg(in.ID, in.TaskID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if taskID < 1 {
 		return nil, nil, errors.New("id must be positive")
 	}
 	if err := store.CheckTaskCommentBody(in.Body); err != nil {
@@ -920,24 +930,24 @@ func (o operatorTools) taskComment(ctx context.Context, _ *gmcp.CallToolRequest,
 	if err != nil {
 		return nil, nil, err
 	}
-	comment, replayed, err := o.service.Store.CreateMCPTaskCommentProjected(ctx, in.ID, in.Body, write)
+	comment, replayed, err := o.service.Store.CreateMCPTaskCommentProjected(ctx, taskID, in.Body, write)
 	if err != nil {
 		return nil, nil, err
 	}
 	return jsonResult(map[string]any{
 		"comment": comment.TaskComment, "replayed": replayed, "actor": o.principal.Actor, "channel": o.principal.Channel,
 		"author": writeAuthor(o.principal), "client": o.principal.Client, "client_source": clientSourceText,
-		"console_url":         taskURL(in.ID),
+		"console_url":         taskURL(taskID),
 		"youtrack_projection": comment.YouTrackProjection,
 	})
 }
 
 type taskIntakeInput struct {
-	Title          string `json:"title"`
-	Body           string `json:"body"`
-	Project        string `json:"project"`
-	Lane           string `json:"lane,omitempty"`
-	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	Title          string `json:"title" jsonschema:"Required. New task title; nonblank valid text. Example: MCP tool surface follow-up."`
+	Body           string `json:"body" jsonschema:"Required. New task body text; valid UTF-8 without a NUL byte. Example: Describe the task body and acceptance here."`
+	Project        string `json:"project" jsonschema:"Required. Existing hk project name to file the task into. Example: handoffkeep."`
+	Lane           string `json:"lane,omitempty" jsonschema:"Optional. Lane name for the new task; empty uses the store intake lane triage. Example: dots."`
+	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional. Client-chosen idempotency key of at most 128 bytes with no NUL byte; a repeat returns the task that key filed. Example: intake-hk9406-1."`
 }
 
 func (o operatorTools) taskIntake(ctx context.Context, _ *gmcp.CallToolRequest, in taskIntakeInput) (*gmcp.CallToolResult, any, error) {

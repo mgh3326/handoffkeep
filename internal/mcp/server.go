@@ -133,10 +133,10 @@ func newServer(service Backend, client string, allowPathUpload bool) *gmcp.Serve
 		return &gmcp.CallToolResult{Content: []gmcp.Content{&gmcp.TextContent{Text: string(b)}}}, nil, nil
 	}
 	gmcp.AddTool(s, &gmcp.Tool{Name: "search_context", Description: "Search documents or tasks.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
-		Q       string `json:"q"`
-		Scope   string `json:"scope,omitempty"`
-		Session string `json:"session,omitempty"`
-		Limit   int    `json:"limit,omitempty"`
+		Q       string `json:"q" jsonschema:"Required. Search text matched against documents or tasks; at most 512 bytes. Example: MCP tool surface."`
+		Scope   string `json:"scope,omitempty" jsonschema:"Optional. Search scope; allowed values: all, docs, tasks, ctx. Defaults to all. Example: tasks."`
+		Session string `json:"session,omitempty" jsonschema:"Optional. Restrict matches to this session name; at most 128 bytes; empty searches every session. Example: hk9406-mcp-tool-surface."`
+		Limit   int    `json:"limit,omitempty" jsonschema:"Optional. Maximum results to return; values below 1 use the default of 20 and values above 100 are clamped to 100."`
 	}) (*gmcp.CallToolResult, any, error) {
 		if x.Scope == "" {
 			x.Scope = "all"
@@ -148,7 +148,7 @@ func newServer(service Backend, client string, allowPathUpload bool) *gmcp.Serve
 		return result(api.SearchBody(page))
 	})
 	gmcp.AddTool(s, &gmcp.Tool{Name: "get_document", Description: "Get a document by key.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
-		Key string `json:"key"`
+		Key string `json:"key" jsonschema:"Required. Document key to read. Example: design/2026-11-07/youtrack-first-operator-ui."`
 	}) (*gmcp.CallToolResult, any, error) {
 		v, ok, e := service.GetDocument(ctx, x.Key)
 		if e != nil {
@@ -157,11 +157,11 @@ func newServer(service Backend, client string, allowPathUpload bool) *gmcp.Serve
 		return result(map[string]any{"found": ok, "document": v})
 	})
 	gmcp.AddTool(s, &gmcp.Tool{Name: "put_document", Description: "Create or update a document.", Annotations: writeAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
-		Key     string `json:"key"`
-		Kind    string `json:"kind"`
-		Body    string `json:"body"`
-		Session string `json:"session,omitempty"`
-		Job     string `json:"job,omitempty"`
+		Key     string `json:"key" jsonschema:"Required. Document key to create or update; must not start with /, contain .. or a NUL byte. Example: reports/hk9406-mcp-tool-surface/report."`
+		Kind    string `json:"kind" jsonschema:"Required. Document kind; allowed values: brief, report, answer, handoff, note, other, decision, research, design, policy, evidence. Example: report."`
+		Body    string `json:"body" jsonschema:"Required. Document body text; valid UTF-8 without a NUL byte and within the server document size limit."`
+		Session string `json:"session,omitempty" jsonschema:"Optional. Session name associated with the document; at most 128 bytes. Example: hk9406-mcp-tool-surface."`
+		Job     string `json:"job,omitempty" jsonschema:"Optional. Job id associated with the document; at most 128 bytes."`
 	}) (*gmcp.CallToolResult, any, error) {
 		v, changed, e := service.PutDocument(ctx, client, store.Document{Key: x.Key, Kind: x.Kind, Body: x.Body, Session: x.Session, Job: x.Job})
 		if e != nil {
@@ -170,10 +170,10 @@ func newServer(service Backend, client string, allowPathUpload bool) *gmcp.Serve
 		return result(map[string]any{"document": v, "changed": changed})
 	})
 	gmcp.AddTool(s, &gmcp.Tool{Name: "list_documents", Description: "List document metadata.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
-		Prefix  string `json:"prefix,omitempty"`
-		Kind    string `json:"kind,omitempty"`
-		Session string `json:"session,omitempty"`
-		Limit   int    `json:"limit,omitempty"`
+		Prefix  string `json:"prefix,omitempty" jsonschema:"Optional. Return only documents whose key starts with this prefix. Example: reports/hk9406-mcp-tool-surface/."`
+		Kind    string `json:"kind,omitempty" jsonschema:"Optional. Restrict to one document kind; allowed values when set: brief, report, answer, handoff, note, other, decision, research, design, policy, evidence. Example: report."`
+		Session string `json:"session,omitempty" jsonschema:"Optional. Restrict to documents recorded under this session name. Example: hk9406-mcp-tool-surface."`
+		Limit   int    `json:"limit,omitempty" jsonschema:"Optional. Maximum documents to return."`
 	}) (*gmcp.CallToolResult, any, error) {
 		v, _, e := service.ListDocuments(ctx, x.Prefix, x.Kind, x.Session, 0, nil, x.Limit)
 		if e != nil {
@@ -182,8 +182,8 @@ func newServer(service Backend, client string, allowPathUpload bool) *gmcp.Serve
 		return result(map[string]any{"documents": v})
 	})
 	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_list", Description: "List immutable attachment metadata, optionally by reference.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
-		Ref   string `json:"ref,omitempty"`
-		Limit int    `json:"limit,omitempty"`
+		Ref   string `json:"ref,omitempty" jsonschema:"Optional. Reference filter in the form document:<key>, memory:<agent>/<name>, task:<id>, or none; empty lists every attachment. Example: task:12."`
+		Limit int    `json:"limit,omitempty" jsonschema:"Optional. Maximum attachments to return."`
 	}) (*gmcp.CallToolResult, any, error) {
 		v, e := service.ListAttachments(ctx, x.Ref, x.Limit)
 		if e != nil {
@@ -192,7 +192,7 @@ func newServer(service Backend, client string, allowPathUpload bool) *gmcp.Serve
 		return result(map[string]any{"attachments": v})
 	})
 	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_get_url", Description: "Create a ten-minute private presigned attachment URL.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
-		SHA256 string `json:"sha256"`
+		SHA256 string `json:"sha256" jsonschema:"Required. Lowercase hex SHA-256 of the attachment bytes, 64 characters, as attachment_list and attachment_read report it. Example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855."`
 	}) (*gmcp.CallToolResult, any, error) {
 		v, e := service.AttachmentURL(ctx, x.SHA256)
 		if e != nil {
@@ -204,7 +204,7 @@ func newServer(service Backend, client string, allowPathUpload bool) *gmcp.Serve
 		return result(map[string]any{"url": v, "expires_in_seconds": 600})
 	})
 	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_read", Description: attachmentReadDescription, Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
-		SHA256 string `json:"sha256"`
+		SHA256 string `json:"sha256" jsonschema:"Required. Lowercase hex SHA-256 of the attachment bytes, 64 characters, as attachment_list reports it. Example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855."`
 	}) (*gmcp.CallToolResult, any, error) {
 		v, body, e := service.GetAttachment(ctx, x.SHA256)
 		if e != nil {
@@ -217,10 +217,10 @@ func newServer(service Backend, client string, allowPathUpload bool) *gmcp.Serve
 		return attachmentRead(v, body)
 	})
 	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_put", Description: attachmentPutDescription, Annotations: writeAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
-		ContentBase64 string `json:"content_base64"`
-		Name          string `json:"name"`
-		MIME          string `json:"mime,omitempty"`
-		Ref           string `json:"ref,omitempty"`
+		ContentBase64 string `json:"content_base64" jsonschema:"Required. Standard padded base64 of the file bytes; at most 10 MiB raw (13981016 base64 characters); larger files use attachment_upload_begin and attachment_upload_complete."`
+		Name          string `json:"name" jsonschema:"Required. Original file name including its extension. Example: diagram.png."`
+		MIME          string `json:"mime,omitempty" jsonschema:"Optional. MIME type; allowed default values: image/png, image/jpeg, image/gif, image/webp, text/html, text/plain, text/markdown, application/json, application/pdf, text/csv, application/x-ndjson, text/x-log; omitted or empty sniffs the type. Example: image/png."`
+		Ref           string `json:"ref,omitempty" jsonschema:"Optional. Binding reference: document:<key>, memory:<agent>/<name>, task:<id>, or none; defaults to none. Example: task:12."`
 	}) (*gmcp.CallToolResult, any, error) {
 		// The base64 length is checked before decoding so an oversized payload
 		// is refused without allocating its decoded form.
@@ -244,11 +244,11 @@ func newServer(service Backend, client string, allowPathUpload bool) *gmcp.Serve
 		return result(attachmentPutResponse(v, created))
 	})
 	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_upload_begin", Description: attachmentUploadBeginDescription, Annotations: writeAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
-		Name   string `json:"name"`
-		MIME   string `json:"mime"`
-		Size   int64  `json:"size"`
-		SHA256 string `json:"sha256"`
-		Ref    string `json:"ref,omitempty"`
+		Name   string `json:"name" jsonschema:"Required. Original file name including its extension. Example: diagram.png."`
+		MIME   string `json:"mime" jsonschema:"Required. Declared MIME type; allowed default values: image/png, image/jpeg, image/gif, image/webp, text/html, text/plain, text/markdown, application/json, application/pdf, text/csv, application/x-ndjson, text/x-log. Example: image/png."`
+		Size   int64  `json:"size" jsonschema:"Required. File size in bytes; positive and within the server per-file limit (the OCI object ceiling is 50 GiB; text types complete up to 256 MiB)."`
+		SHA256 string `json:"sha256" jsonschema:"Required. Lowercase hex SHA-256 of the bytes to upload, 64 characters. Example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855."`
+		Ref    string `json:"ref,omitempty" jsonschema:"Optional. Binding reference: document:<key>, memory:<agent>/<name>, task:<id>, or none; defaults to none. Example: task:12."`
 	}) (*gmcp.CallToolResult, any, error) {
 		t, e := service.BeginAttachmentUpload(ctx, client, x.Name, x.MIME, x.Size, x.SHA256, x.Ref)
 		if e != nil {
@@ -257,7 +257,7 @@ func newServer(service Backend, client string, allowPathUpload bool) *gmcp.Serve
 		return result(t)
 	})
 	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_upload_complete", Description: attachmentUploadCompleteDescription, Annotations: writeAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
-		UploadID string `json:"upload_id"`
+		UploadID string `json:"upload_id" jsonschema:"Required. Upload id returned by attachment_upload_begin for the staging upload to finish."`
 	}) (*gmcp.CallToolResult, any, error) {
 		v, created, e := service.CompleteAttachmentUpload(ctx, client, x.UploadID)
 		if e != nil {
@@ -267,10 +267,10 @@ func newServer(service Backend, client string, allowPathUpload bool) *gmcp.Serve
 	})
 	if allowPathUpload {
 		gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_put_from_path", Description: "stdio only: upload a local file as a private attachment.", Annotations: writeAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
-			Path string `json:"path"`
-			Name string `json:"name,omitempty"`
-			MIME string `json:"mime"`
-			Ref  string `json:"ref,omitempty"`
+			Path string `json:"path" jsonschema:"Required. Local filesystem path of the file to read and upload; stdio transport only. Example: /tmp/diagram.png."`
+			Name string `json:"name,omitempty" jsonschema:"Optional. Original file name; defaults to the base name of path. Example: diagram.png."`
+			MIME string `json:"mime" jsonschema:"Required. MIME type; allowed default values: image/png, image/jpeg, image/gif, image/webp, text/html, text/plain, text/markdown, application/json, application/pdf, text/csv, application/x-ndjson, text/x-log. Example: image/png."`
+			Ref  string `json:"ref,omitempty" jsonschema:"Optional. Binding reference: document:<key>, memory:<agent>/<name>, task:<id>, or none; defaults to none. Example: task:12."`
 		}) (*gmcp.CallToolResult, any, error) {
 			b, e := os.ReadFile(x.Path)
 			if e != nil {

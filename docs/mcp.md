@@ -60,6 +60,13 @@ still records what became of a result; answering the decision does not run it.
 
 On the authenticated ChatGPT connection, `dots_inbox` lists open requests in
 creation order. Use the returned `next_cursor` to fetch another page.
+The service-neutral names for `dots_inbox` and `dots_reply` are `agent_inbox`
+and `agent_reply`. Both are registered with the same handlers, inputs and
+annotations as `dots_inbox` and `dots_reply` and act for the calling verified
+service (`dots`, `duet`, `muse`, `pickle`, `gemini`). `dots_inbox` and
+`dots_reply` stay registered as the same tools kept for existing clients; a
+reply through either name is the same write, and its audit record keeps the
+tool name `dots_reply`.
 `dots_reply` takes `task_id`, structured `kind`, `body`, and an
 `idempotency_key`. Reuse the key only when retrying the same reply. For `START`,
 pass the task's `updated_at` from the inbox as `expected_updated_at`. START
@@ -309,6 +316,14 @@ Read tools set `readOnlyHint: true`. Write tools set `readOnlyHint: false` and
 priority and labels; the other write tools add decision or comment records,
 file tasks, or attach files.
 
+Every tool whose input names one task accepts both `id` and `task_id`: a tool
+documented with `id` also accepts `task_id`, and one documented with `task_id`
+also accepts `id`. Given both with different values the call is refused with
+`id and task_id differ`; given both equal it proceeds; given neither, the
+tool's existing missing-id error stands. Output fields do not change, and an
+`id` naming something other than a task (a request id, a document id or an
+attachment id) is untouched.
+
 | Tool | Kind | Arguments | Result |
 | --- | --- | --- | --- |
 | `task_search` | read | `query`, optional `state`/`lane`/`project`, `limit` ≤ 50 | Task summaries from the console search path, including Korean translations |
@@ -339,6 +354,8 @@ file tasks, or attach files.
 | `attachment_put_from_path` | stdio write only | `path`, optional `name`, `mime`, optional `ref` | Upload a local file; this tool is not exposed over HTTP |
 | `projects_list` | read | none | Every project with `design_lane`/`effective_owner`, status and dates, open task counts by state, and `health` (in_progress, waiting, blocked, done, overdue counts; assignees; top blocked and overdue tasks) with `as_of` |
 | `task_states` | read | none | The twelve states with category, terminal and claimable flags, allowed manual transitions and closure requirements |
+| `agent_inbox` | read | optional `cursor` (task id), `limit` ≤ 100 | Same as `dots_inbox` for the calling verified service (`dots`, `duet`, `muse`, `pickle`, `gemini`); `dots_inbox` is the same tool kept for existing clients |
+| `agent_reply` | write | `id` or `task_id`, `kind`, `body`, `idempotency_key`, optional `expected_updated_at`, `run_token`, `takeover`, `ask_operator`, `recommended`, `recommendation_reason`, `unverified`, `one_fix` | Same as `dots_reply`; a reply through either name is the same write and its audit record keeps the tool name `dots_reply` |
 
 The parity matrix — every console write route, `/v1` route, CLI command and MCP
 tool, with the MCP gaps grouped as follow-ups — is [parity.md](parity.md). The
