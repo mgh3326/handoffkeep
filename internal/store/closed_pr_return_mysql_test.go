@@ -122,7 +122,7 @@ func TestMySQLClosedPRStateWriteLeavesAwaitingDecisionReviewing(t *testing.T) {
 	if got.State != StateReviewing || !got.AwaitingDecision || got.Refs.DecisionRequest == nil || got.Refs.DecisionRequest.ID != req.Request.ID || got.Refs.DecisionRequest.Status != DecisionRequestOpen || len(got.Events) != len(before.Events) {
 		t.Fatalf("task after closed write: state=%s awaiting=%t request=%+v events %d -> %d", got.State, got.AwaitingDecision, got.Refs.DecisionRequest, len(before.Events), len(got.Events))
 	}
-	again, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator")
+	again, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator", "")
 	if err != nil || changed || again.State != StateReviewing || !again.AwaitingDecision {
 		t.Fatalf("manual return while awaiting: state=%s changed=%t awaiting=%t err=%v", again.State, changed, again.AwaitingDecision, err)
 	}

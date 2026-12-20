@@ -366,8 +366,11 @@ func (s *Store) ReopenTask(ctx context.Context, id int64, by, reason string) (Ta
 // merged. It is the per-task rule a PR state write applies when a PR closes
 // without merging, and the entry point a manual return calls. The claim is
 // cleared as ReopenTask clears it; the change_tasks links stay. changed is
-// false when the task is not reviewing or still has an open or merged
-// implements change. A non-empty reason is appended to the transition note.
+// false when the task is not reviewing, still has an open or merged
+// implements change, or awaits a decision (its awaiting_decision flag is set
+// or it has an open structured decision request); the task stays reviewing
+// until the decision is answered. A non-empty reason is appended to the
+// transition note.
 func (s *Store) ReturnTaskFromClosedChanges(ctx context.Context, taskID int64, by, reason string) (Task, bool, error) {
 	return s.returnTaskFromClosedChanges(ctx, taskID, by, nil, strings.TrimSpace(reason))
 }

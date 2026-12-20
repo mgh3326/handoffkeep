@@ -299,7 +299,7 @@ func TestClosedPRStateWriteLeavesTaskAwaitingDecisionReviewing(t *testing.T) {
 	if err := s.pool.QueryRow(ctx, `SELECT status FROM decision_requests WHERE task_id=$1 AND source=$2 AND source_ref=$3`, x.ID, DecisionSourceTaskRequest, req.Request.ID).Scan(&status); err != nil || status != DecisionStatusOpen {
 		t.Fatalf("decision_requests row status=%q err=%v, want open", status, err)
 	}
-	again, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator")
+	again, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator", "")
 	if err != nil || changed || again.State != StateReviewing || !again.AwaitingDecision {
 		t.Fatalf("manual return while awaiting: state=%s changed=%t awaiting=%t err=%v", again.State, changed, again.AwaitingDecision, err)
 	}
@@ -328,7 +328,7 @@ func TestReturnTaskFromClosedChangesLeavesOpenDecisionRequestReviewing(t *testin
 	if before.AwaitingDecision || before.Refs.DecisionRequest == nil || before.Refs.DecisionRequest.ID != req.Request.ID || before.Refs.DecisionRequest.Status != DecisionRequestOpen {
 		t.Fatalf("setup: awaiting=%t request=%+v", before.AwaitingDecision, before.Refs.DecisionRequest)
 	}
-	got, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator")
+	got, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator", "")
 	if err != nil || changed || got.State != StateReviewing {
 		t.Fatalf("return with an open request: state=%s changed=%t err=%v", got.State, changed, err)
 	}
@@ -356,7 +356,7 @@ func TestReturnTaskFromClosedChangesLeavesFlaggedTaskReviewing(t *testing.T) {
 	if !before.AwaitingDecision || before.Refs.DecisionRequest != nil {
 		t.Fatalf("setup: awaiting=%t request=%+v", before.AwaitingDecision, before.Refs.DecisionRequest)
 	}
-	got, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator")
+	got, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator", "")
 	if err != nil || changed || got.State != StateReviewing || !got.AwaitingDecision {
 		t.Fatalf("return of a flagged task: state=%s changed=%t awaiting=%t err=%v", got.State, changed, got.AwaitingDecision, err)
 	}
