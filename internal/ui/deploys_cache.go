@@ -21,8 +21,9 @@ const (
 	deployPendingFlightKey = "deploy-pending"
 	// deployPendingBuildTimeout bounds one build's store reads. The build is
 	// detached from its first caller's cancellation so concurrent callers
-	// share it, but a stuck read must not hold the flight forever.
-	deployPendingBuildTimeout = 30 * time.Second
+	// share it, but a stuck read must not hold the flight forever. 20s matches
+	// the CLI command store-read bounds in cmd/handoffkeep.
+	deployPendingBuildTimeout = 20 * time.Second
 )
 
 // deployPendingStore is the part of the store pendingDeploys reads.
@@ -52,6 +53,16 @@ type deployPendingCache struct {
 	group singleflight.Group
 	// now is the clock; nil reads the wall clock in UTC. Tests inject it.
 	now func() time.Time
+	// timeout bounds one build; zero uses deployPendingBuildTimeout. Tests
+	// shrink it to exercise the timeout without a 20s wait.
+	timeout time.Duration
+}
+
+func (c *deployPendingCache) buildTimeout() time.Duration {
+	if c.timeout > 0 {
+		return c.timeout
+	}
+	return deployPendingBuildTimeout
 }
 
 func (c *deployPendingCache) clock() time.Time {
@@ -99,23 +110,25 @@ func (h *Handler) deployPendingSource() deployPendingStore {
 // pendingDeploys returns the deploy-pending document shared by
 // /ui/api/deploy-pending and /ui/api/attention. A call within deployPendingTTL
 // of a successful build returns the cached document; a call after it joins or
-// starts the one build in flight. The build runs on the first caller's context
-// with cancellation removed and bounded by deployPendingBuildTimeout, so a
-// caller leaving does not fail the others and a stuck read cannot hold the
-// flight forever.
+// starts the one build in flight. The build runs in the singleflight goroutine
+// on the first caller's context with cancellation removed and bounded by
+// deployPendingBuildTimeout, so a caller leaving does not fail the others and a
+// stuck read cannot hold the flight forever. Each caller waits on its own
+// request context and returns its error if it ends while the build continues.
 func (h *Handler) pendingDeploys(r *http.Request) (deployPendingResponse, error) {
 	cache := &h.deployCache
 	if response, ok := cache.fresh(cache.clock()); ok {
 		return response, nil
 	}
-	value, err, _ := cache.group.Do(deployPendingFlightKey, func() (any, error) {
-		// A caller may reach Do just after a previous flight stored a fresh
+	detached := context.WithoutCancel(r.Context())
+	ch := cache.group.DoChan(deployPendingFlightKey, func() (any, error) {
+		// A caller may reach DoChan just after a previous flight stored a fresh
 		// document; re-check so it does not start a second build.
 		now := cache.clock()
 		if response, ok := cache.fresh(now); ok {
 			return response, nil
 		}
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), deployPendingBuildTimeout)
+		ctx, cancel := context.WithTimeout(detached, cache.buildTimeout())
 		defer cancel()
 		response, err := h.buildPendingDeploys(ctx, now)
 		cache.record(response, now, err)
@@ -124,8 +137,13 @@ func (h *Handler) pendingDeploys(r *http.Request) (deployPendingResponse, error)
 		}
 		return response, nil
 	})
-	if err != nil {
-		return deployPendingResponse{}, err
+	select {
+	case result := <-ch:
+		if result.Err != nil {
+			return deployPendingResponse{}, result.Err
+		}
+		return result.Val.(deployPendingResponse), nil
+	case <-r.Context().Done():
+		return deployPendingResponse{}, r.Context().Err()
 	}
-	return value.(deployPendingResponse), nil
 }

@@ -348,14 +348,19 @@ func TestPendingDeploysFailedBuildIsNotCached(t *testing.T) {
 	}
 }
 
-// (e) One caller canceling its context does not fail a concurrent caller.
+// (e) One caller canceling its context returns on cancellation while the build
+// continues for a concurrent caller.
 func TestPendingDeploysCanceledCallerDoesNotFailOthers(t *testing.T) {
 	src := newDeployPendingTestStore()
 	release := make(chan struct{})
 	started := make(chan struct{})
+	var unblockOnce sync.Once
+	unblock := func() { unblockOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
 	src.block = release
 	src.started = started
-	h, _ := newDeployPendingTestHandler(src)
+	h, clock := newDeployPendingTestHandler(src)
+	base := clock.Now()
 
 	type contextKey struct{}
 	ctxA, cancelA := context.WithCancel(context.WithValue(context.Background(), contextKey{}, "request-value"))
@@ -373,18 +378,23 @@ func TestPendingDeploysCanceledCallerDoesNotFailOthers(t *testing.T) {
 	<-started
 	cancelA()
 
+	select {
+	case firstResult := <-first:
+		if !errors.Is(firstResult.err, context.Canceled) {
+			t.Fatalf("canceled caller err = %v, want context.Canceled", firstResult.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled caller kept waiting for the in-flight build")
+	}
+
+	// The build is still running after the first caller left; a concurrent
+	// caller gets its result.
 	second := make(chan result, 1)
 	go func() {
 		response, err := callPendingDeploys(h, context.Background())
 		second <- result{response, err}
 	}()
-	time.Sleep(20 * time.Millisecond)
-	close(release)
-
-	firstResult := <-first
-	if firstResult.err != nil {
-		t.Fatalf("canceled caller err = %v", firstResult.err)
-	}
+	unblock()
 	secondResult := <-second
 	if secondResult.err != nil {
 		t.Fatalf("concurrent caller err = %v", secondResult.err)
@@ -392,8 +402,8 @@ func TestPendingDeploysCanceledCallerDoesNotFailOthers(t *testing.T) {
 	if builds := src.buildCount(); builds != 1 {
 		t.Fatalf("builds = %d, want 1", builds)
 	}
-	if !reflect.DeepEqual(firstResult.response, secondResult.response) {
-		t.Fatalf("callers got different documents:\nfirst=%+v\nsecond=%+v", firstResult.response, secondResult.response)
+	if len(secondResult.response.Services) != 1 || !secondResult.response.GeneratedAt.Equal(base) {
+		t.Fatalf("concurrent caller document = %+v, want build generated_at %v", secondResult.response, base)
 	}
 	seen := src.seenContext()
 	if seen == nil {
@@ -471,5 +481,57 @@ func TestPendingDeploysBuildContextIsBounded(t *testing.T) {
 	remaining := time.Until(deadline)
 	if remaining <= 0 || remaining > time.Minute {
 		t.Fatalf("build deadline is %v away, want within a minute", remaining)
+	}
+}
+
+// A build past its deadline fails its caller, is not cached, and the next call
+// rebuilds.
+func TestPendingDeploysBuildTimeoutFailsAndIsNotCached(t *testing.T) {
+	src := newDeployPendingTestStore()
+	release := make(chan struct{})
+	started := make(chan struct{})
+	var unblockOnce sync.Once
+	unblock := func() { unblockOnce.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+	src.block = release
+	src.started = started
+	h, clock := newDeployPendingTestHandler(src)
+	h.deployCache.timeout = 25 * time.Millisecond
+	base := clock.Now()
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := callPendingDeploys(h, context.Background())
+		done <- err
+	}()
+	<-started
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("build did not fail on its timeout")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timed-out build err = %v, want context.DeadlineExceeded", err)
+	}
+	unblock()
+	if builds := src.buildCount(); builds != 1 {
+		t.Fatalf("builds for timed-out build = %d, want 1", builds)
+	}
+	if ctxErr := src.contextError(); !errors.Is(ctxErr, context.DeadlineExceeded) {
+		t.Fatalf("store context err = %v, want context.DeadlineExceeded", ctxErr)
+	}
+
+	src.clearBlockAndFail()
+	clock.Advance(time.Second)
+	response, err := callPendingDeploys(h, context.Background())
+	if err != nil {
+		t.Fatalf("next call err = %v, want rebuild success", err)
+	}
+	if builds := src.buildCount(); builds != 2 {
+		t.Fatalf("builds after timed-out call = %d, want 2", builds)
+	}
+	if want := base.Add(time.Second); !response.GeneratedAt.Equal(want) {
+		t.Fatalf("generated_at = %v, want %v", response.GeneratedAt, want)
 	}
 }
