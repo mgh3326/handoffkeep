@@ -65,3 +65,21 @@ func TestTaskThreadPosterFromEnv(t *testing.T) {
 		}
 	}
 }
+
+func TestDiscordReadConfigFromEnvValidatesAllowlist(t *testing.T) {
+	t.Setenv("HANDOFFKEEP_DISCORD_BOT_TOKEN", "read-test-token")
+	t.Setenv("HANDOFFKEEP_DISCORD_READ_CHANNELS", " 123 ,456 ")
+	cfg, err := discordReadConfigFromEnv()
+	if err != nil || len(cfg.Channels) != 2 || cfg.Channels[0] != "123" || cfg.Channels[1] != "456" || cfg.Token != "read-test-token" {
+		t.Fatalf("config=%+v err=%v", cfg, err)
+	}
+	t.Setenv("HANDOFFKEEP_DISCORD_READ_CHANNELS", "123,not-a-snowflake")
+	if _, err := discordReadConfigFromEnv(); err == nil || !strings.Contains(err.Error(), "HANDOFFKEEP_DISCORD_READ_CHANNELS") {
+		t.Fatalf("invalid allowlist error=%v", err)
+	}
+	t.Setenv("HANDOFFKEEP_DISCORD_READ_CHANNELS", "")
+	cfg, err = discordReadConfigFromEnv()
+	if err != nil || len(cfg.Channels) != 0 {
+		t.Fatalf("empty allowlist config=%+v err=%v", cfg, err)
+	}
+}

@@ -1695,7 +1695,11 @@ func serve(args []string, errout io.Writer) error {
 	if e != nil {
 		return e
 	}
-	handler := serverHandler(api.Server{Service: svc, Tokens: tokens, QuotaAccounts: quotaAccounts, HostGrants: hostGrants, JobOwners: jobOwners, UI: uiHandler, ClientRevisions: api.NewClientRevisions()}, monitor, mcpAccess, mcpAccessServices)
+	discordRead, e := discordReadConfigFromEnv()
+	if e != nil {
+		return e
+	}
+	handler := serverHandler(api.Server{Service: svc, Tokens: tokens, QuotaAccounts: quotaAccounts, HostGrants: hostGrants, JobOwners: jobOwners, UI: uiHandler, ClientRevisions: api.NewClientRevisions()}, monitor, mcpAccess, mcpAccessServices, discordRead)
 	addresses := []string{*listen}
 	if *tail != "" {
 		addresses = append(addresses, *tail)
@@ -1718,9 +1722,9 @@ func serve(args []string, errout io.Writer) error {
 	return runServer(ctx, serveOptions{bindings: bindings, workers: workers, store: st})
 }
 
-func serverHandler(server api.Server, monitor *telemetry.Monitor, mcpAccess *cfaccess.Verifier, mcpAccessServices map[string]string) http.Handler {
+func serverHandler(server api.Server, monitor *telemetry.Monitor, mcpAccess *cfaccess.Verifier, mcpAccessServices map[string]string, discord ...hkmcp.DiscordReadConfig) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", hkmcp.HTTPHandler(server.Service, server.Tokens, mcpAccess, mcpAccessServices))
+	mux.Handle("/mcp", hkmcp.HTTPHandler(server.Service, server.Tokens, mcpAccess, mcpAccessServices, discord...))
 	mux.Handle("/", server.Handler())
 	return monitor.Handler(mux)
 }
@@ -1893,6 +1897,21 @@ func taskThreadPosterFromEnv(st *store.Store) (*api.TaskThreadPoster, error) {
 	return p, nil
 }
 
+func discordReadConfigFromEnv() (hkmcp.DiscordReadConfig, error) {
+	raw := strings.TrimSpace(os.Getenv("HANDOFFKEEP_DISCORD_READ_CHANNELS"))
+	var channels []string
+	if raw != "" {
+		for _, id := range strings.Split(raw, ",") {
+			id = strings.TrimSpace(id)
+			if _, err := api.ParseDiscordSnowflake("HANDOFFKEEP_DISCORD_READ_CHANNELS", id); err != nil {
+				return hkmcp.DiscordReadConfig{}, err
+			}
+			channels = append(channels, id)
+		}
+	}
+	return hkmcp.DiscordReadConfig{Token: strings.TrimSpace(os.Getenv("HANDOFFKEEP_DISCORD_BOT_TOKEN")), Channels: channels}, nil
+}
+
 // parseTaskThreadProjects reads the comma list of projects with threads;
 // blank means store.DefaultTaskThreadProjects.
 func parseTaskThreadProjects(raw string) ([]string, error) {
@@ -1957,7 +1976,11 @@ func runMCP() error {
 	if err := remote.CFAccessPairError(c.CFAccessClientID, c.CFAccessClientSecret); err != nil {
 		return err
 	}
-	return hkmcp.NewStdio(c, "stdio").Run(context.Background(), &mcp.StdioTransport{})
+	discordRead, err := discordReadConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	return hkmcp.NewStdio(c, "stdio", discordRead).Run(context.Background(), &mcp.StdioTransport{})
 }
 
 // reportError writes the one stderr line for a failed command. A store the
