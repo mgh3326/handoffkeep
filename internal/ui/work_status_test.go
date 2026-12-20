@@ -288,11 +288,10 @@ func TestWorkStatusBacklogRouteHKAndYouTrack(t *testing.T) {
 		}
 		tasks = append(tasks, task)
 	}
-	unassigned, err := f.st.CreateTask(context.Background(), store.Task{Lane: "handoffkeep", Title: "third", Kind: "implement", CreatedBy: "test"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tasks = append(tasks, unassigned)
+	var unassignedID int64
+	f.queryRow(t, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at)
+		VALUES('handoffkeep','third','implement','backlog','test',now(),now(),now()) RETURNING id`, &unassignedID)
+	tasks = append(tasks, store.Task{ID: unassignedID, Title: "third", Project: nil})
 
 	hHK := &Handler{store: f.st}
 	check := func(t *testing.T, h *Handler, wantProjectTotal int) {
@@ -372,8 +371,8 @@ func TestWorkStatusBacklogRouteHKAndYouTrack(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
 			t.Fatal(err)
 		}
-		if page.Total != 1 || len(page.Tasks) != 1 || page.Tasks[0].ID != unassigned.ID {
-			t.Fatalf("_none page=%+v, want task %d", page, unassigned.ID)
+		if page.Total != 1 || len(page.Tasks) != 1 || page.Tasks[0].ID != unassignedID {
+			t.Fatalf("_none page=%+v, want task %d", page, unassignedID)
 		}
 	})
 
