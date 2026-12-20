@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"regexp"
 	"strings"
@@ -209,6 +210,9 @@ type ChangeSectionResult struct {
 	Applied  bool   `json:"applied"`
 	Reason   string `json:"reason,omitempty"`
 	Redacted bool   `json:"redacted,omitempty"`
+	// movedToClosed records that this state write changed the stored state to
+	// closed from another state; it is not part of the wire result.
+	movedToClosed bool
 }
 
 // ChangeWriteResult answers a write: the change and one result per section
@@ -678,7 +682,7 @@ func applyStateTx(ctx context.Context, tx pgx.Tx, c changeLock, w ChangeStateWri
 		setCol{"base_ref", "text", pick(w.BaseRef, c.baseRef)}, setCol{"title", "text", title}, setCol{"author", "text", pick(w.Author, c.author)},
 		setCol{"state_observed_at", "timestamptz", w.ObservedAt}, setCol{"state_source", "text", w.Source},
 		setCol{"state_delivery_id", "text", nullStr(w.DeliveryID)})
-	return ChangeSectionResult{Applied: true, Redacted: redacted}, err
+	return ChangeSectionResult{Applied: true, Redacted: redacted, movedToClosed: state == ChangeClosed && c.state != ChangeClosed}, err
 }
 
 // applyChecksTx upserts the checks with per-check freshness (hk 7050): a
@@ -985,7 +989,42 @@ func (s *Store) ApplyChangeBatch(ctx context.Context, b ChangeBatch) (ChangeWrit
 		}
 		return tx.Commit(ctx)
 	})
+	if rerr == nil && out.Sections[SectionState].movedToClosed {
+		s.returnTasksFromClosedChange(ctx, out.ChangeID, b.ChangeRef)
+	}
 	return out, rerr
+}
+
+// returnTasksFromClosedChange returns the reviewing tasks that implement a
+// PR whose state write just closed it. It runs after the batch transaction
+// has committed, in each task's own transaction (ReturnTaskFromClosedChanges
+// re-checks the task under its row lock), so the change batch never locks a
+// task row. A failure is logged and never fails the PR write.
+func (s *Store) returnTasksFromClosedChange(ctx context.Context, changeID int64, ref ChangeRef) {
+	rows, err := s.db().Query(ctx, s.q(`SELECT task_id FROM change_tasks WHERE change_id=$1 AND relation=$2 ORDER BY task_id`,
+		`SELECT task_id FROM change_tasks WHERE change_id=? AND relation=? ORDER BY task_id`), changeID, ChangeImplements)
+	if err != nil {
+		logClosedPRTaskReturnFailed(changeID, 0, err)
+		return
+	}
+	ids, err := collectRows(rows, func(r row) (int64, error) {
+		var id int64
+		err := r.Scan(&id)
+		return id, err
+	})
+	if err != nil {
+		logClosedPRTaskReturnFailed(changeID, 0, err)
+		return
+	}
+	for _, id := range ids {
+		if _, _, err := s.returnTaskFromClosedChanges(ctx, id, "hk", &ref); err != nil {
+			logClosedPRTaskReturnFailed(changeID, id, err)
+		}
+	}
+}
+
+func logClosedPRTaskReturnFailed(changeID, taskID int64, err error) {
+	log.Printf("change.closed_pr_task_return_failed change_id=%d task_id=%d err=%q", changeID, taskID, err.Error())
 }
 
 // ApplyChangeState writes the state section of a PR.
