@@ -31,7 +31,7 @@ function initialLoadFiles() {
 }
 
 describe("shell initial bundle size", () => {
-  it("keeps the entry and its transitive static imports at or below 500 kB", () => {
+  it("checks no single file in the initial static-import set exceeds 500 KiB", () => {
     expect(readdirSync(bundleDir)).toContain("shell.js");
 
     const files = initialLoadFiles();

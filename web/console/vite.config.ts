@@ -10,7 +10,7 @@ export default defineConfig({
   base: "/ui/static/console/",
   build: {
     // Mermaid and diagram renderer chunks are lazy; the initial shell load is
-    // guarded by initialBundleSize.test.ts instead.
+    // guarded by src/shared/initialBundleSize.test.mjs instead.
     chunkSizeWarningLimit: 1500,
     modulePreload: true,
     sourcemap: false,
