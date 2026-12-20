@@ -153,8 +153,25 @@ describe("WaitsPage", () => {
     expect(within(waiting).getByText(/목록이 잘렸습니다/)).toBeTruthy();
 
     expect(screen.getByText("기준 시각")).toBeTruthy();
-    expect(screen.getByText("2026-11-18 03:00 UTC").tagName).toBe("TIME");
+    const asOf = screen.getByText("2026-11-18 12:00 KST");
+    expect(asOf.tagName).toBe("TIME");
+    expect(asOf.getAttribute("title")).toBe("2026-11-18 03:00 UTC");
     expect(within(needs).getByText("3일 4시간")).toBeTruthy();
+  });
+
+  it("shows KST row, answer and backlog times with the UTC instant in title", async () => {
+    visit();
+    const needs = await screen.findByRole("region", { name: "운영자의 답변을 기다리는 것" });
+    const since = within(needs).getByText("2026-11-15 12:00 KST");
+    expect(since.tagName).toBe("TIME");
+    expect(since.getAttribute("title")).toBe("2026-11-15 03:00 UTC");
+    const answered = within(needs).getByText("2026-11-17 17:00 KST");
+    expect(answered.tagName).toBe("TIME");
+    expect(answered.getAttribute("title")).toBe("2026-11-17 08:00 UTC");
+    const backlog = screen.getByRole("region", { name: "일반 백로그" });
+    const created = within(backlog).getByText("2026-11-12 10:00 KST");
+    expect(created.tagName).toBe("TIME");
+    expect(created.getAttribute("title")).toBe("2026-11-12 01:00 UTC");
   });
 
   it("shows an answer row's words and actor with the confirmation label, and no button", async () => {

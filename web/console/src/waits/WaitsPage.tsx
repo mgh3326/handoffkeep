@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePoll } from "../shared/usePoll";
-import { formatAge, formatMinuteUTC } from "../shared/time";
+import { formatAge, formatMinuteKST, formatMinuteUTC } from "../shared/time";
 import { stateLabel, type ChipGroup } from "../shared/states";
 import { Chip } from "../shared/ui/Chip";
 import { Mono } from "../shared/ui/Mono";
@@ -68,7 +68,7 @@ function rowDomId(key: string): string {
 }
 
 function formatTime(iso: string): string {
-  return formatMinuteUTC(iso) ?? iso;
+  return formatMinuteKST(iso) ?? iso;
 }
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {
@@ -116,7 +116,7 @@ function WaitRowItem({ row, focused }: { row: WaitRow; focused: boolean }) {
         ) : null}
         <Fact label="사유">{row.reason}</Fact>
         <Fact label="시작">
-          <time dateTime={row.since}>{formatTime(row.since)}</time>
+          <time dateTime={row.since} title={formatMinuteUTC(row.since) ?? row.since}>{formatTime(row.since)}</time>
         </Fact>
         <Fact label="경과">{formatAge(row.age_seconds)}</Fact>
         <Fact label="상태">{stateLabel(row.state)}</Fact>
@@ -131,7 +131,7 @@ function WaitRowItem({ row, focused }: { row: WaitRow; focused: boolean }) {
         <div className="wt-answer">
           <p className="wt-answer-words">답변: {row.answer.words}</p>
           <p className="wt-answer-meta">
-            기록한 사람 {row.answer.actor} · <time dateTime={row.answer.at}>{formatTime(row.answer.at)}</time>
+            기록한 사람 {row.answer.actor} · <time dateTime={row.answer.at} title={formatMinuteUTC(row.answer.at) ?? row.answer.at}>{formatTime(row.answer.at)}</time>
           </p>
         </div>
       ) : null}
@@ -195,7 +195,7 @@ function BacklogBlock({ data }: { data: WaitsResponse }) {
               </a>
               <div className="wt-backlog-meta">
                 {row.lane ? <Chip kind="lane" lane={row.lane} /> : null}
-                <time dateTime={row.created_at}>{formatTime(row.created_at)}</time>
+                <time dateTime={row.created_at} title={formatMinuteUTC(row.created_at) ?? row.created_at}>{formatTime(row.created_at)}</time>
               </div>
             </li>
           ))}
@@ -239,7 +239,7 @@ export function WaitsPage() {
       <h1 className="wt-page-title">운영자와 대기 상태</h1>
       {data ? (
         <div className="wt-time">
-          기준 시각 <time dateTime={data.as_of}>{formatTime(data.as_of)}</time>
+          기준 시각 <time dateTime={data.as_of} title={formatMinuteUTC(data.as_of) ?? data.as_of}>{formatTime(data.as_of)}</time>
         </div>
       ) : null}
     </header>
@@ -275,7 +275,7 @@ export function WaitsPage() {
 
       {failed ? (
         <p className="wt-notice" role="alert">
-          갱신에 실패했습니다. 아래는 기준 시각 {formatTime(data.as_of)}의 자료입니다.
+          갱신에 실패했습니다. 아래는 기준 시각 <time dateTime={data.as_of} title={formatMinuteUTC(data.as_of) ?? data.as_of}>{formatTime(data.as_of)}</time>의 자료입니다.
         </p>
       ) : null}
 

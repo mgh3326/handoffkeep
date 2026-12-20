@@ -4,7 +4,7 @@ import { loadWorkStatus } from "./api";
 import { StateIcon } from "../shared/StateIcon";
 import { Chip } from "../shared/ui/Chip";
 import { Mono } from "../shared/ui/Mono";
-import { formatMinuteUTC } from "../shared/time";
+import { formatDayKST, formatMinuteKST, formatMinuteUTC } from "../shared/time";
 import { stateLabel } from "../shared/states";
 import { SpawnBlock } from "../shared/SpawnBlock";
 import "./workStatus.css";
@@ -87,7 +87,7 @@ export function WorkStatusPage() {
       <header className="ws-header">
         <h1 className="ws-title">작업 현황</h1>
         <div className="ws-time">
-          기준 시각: <time dateTime={data.generated_at}>{formatMinuteUTC(data.generated_at) ?? data.generated_at}</time>
+          기준 시각: <time dateTime={data.generated_at} title={formatMinuteUTC(data.generated_at) ?? data.generated_at}>{formatMinuteKST(data.generated_at) ?? data.generated_at}</time>
         </div>
       </header>
 
@@ -353,8 +353,8 @@ export function WorkStatusPage() {
                   ) : null}
                   {task.project ? <Chip kind="lane" lane={task.project} /> : null}
                   <Chip kind="priority" value={task.priority} urgent={task.priority <= 2} />
-                  <time title={formatMinuteUTC(task.created_at) ?? task.created_at}>
-                    {task.created_at.slice(0, 10)}
+                  <time dateTime={task.created_at} title={formatMinuteUTC(task.created_at) ?? task.created_at}>
+                    {formatDayKST(task.created_at)}
                   </time>
                 </div>
               </li>
