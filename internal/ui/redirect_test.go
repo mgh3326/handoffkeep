@@ -89,7 +89,11 @@ func TestServeHTTPRedirectsGetAndHeadTrailingSlash(t *testing.T) {
 		{http.MethodGet, "/ui/work//?project=x", "/ui/work/?project=x"},
 		{http.MethodGet, "/ui/doc/guide/example/?tab=open", "/ui/doc/guide/example?tab=open"},
 		{http.MethodGet, "/ui/work%2F", "/ui/work"},
+		{http.MethodGet, "/ui/work%2f", "/ui/work"},
 		{http.MethodGet, "/ui/tasks/101%2F?x=1", "/ui/tasks/101?x=1"},
+		{http.MethodGet, "/ui/doc/guide%2F%2Fexample/", "/ui/doc/guide%2F%2Fexample"},
+		{http.MethodGet, "/ui/work/?", "/ui/work?"},
+		{http.MethodGet, "/ui/tasks/101/?x=1", "/ui/tasks/101?x=1"},
 	} {
 		rec := fixture.serve(tc.method, tc.target)
 		if rec.Code != http.StatusFound || rec.Header().Get("Location") != tc.want {
@@ -107,6 +111,17 @@ func TestServeHTTPEncodedSlashRedirectDoesNotRepeatAndFilesKeepShape(t *testing.
 	next := fixture.serve(http.MethodGet, rec.Header().Get("Location"))
 	if next.Code == http.StatusFound {
 		t.Fatalf("canonical target redirected again: status=%d location=%q", next.Code, next.Header().Get("Location"))
+	}
+
+	for _, target := range []string{"/ui/work?", "/ui/tasks/101?x=1"} {
+		follow := fixture.serve(http.MethodGet, target)
+		if follow.Code == http.StatusFound {
+			t.Errorf("canonical target %s redirected again: status=%d location=%q", target, follow.Code, follow.Header().Get("Location"))
+		}
+	}
+	docReq := httptest.NewRequest(http.MethodGet, "/ui/doc/guide%2F%2Fexample", nil)
+	if loc, ok := redirectLocation(docReq); ok {
+		t.Errorf("canonical doc target redirected again: location=%q", loc)
 	}
 
 	file := fixture.serve(http.MethodGet, "/ui/files/"+strings.Repeat("a", 64)+"/")
