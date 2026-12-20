@@ -1,10 +1,12 @@
 import { getJSON } from "../shared/http";
 import type { TaskSpawn, TaskSpawnStart } from "../shared/spawn";
 import type {
+  WorkStatusBacklogResponse,
   WorkStatusBacklogTask,
   WorkStatusCounts,
   WorkStatusInWorkTask,
   WorkStatusMovementDay,
+  WorkStatusPageResponse,
   WorkStatusProject,
   WorkStatusQueuedTask,
   WorkStatusResponse,
@@ -200,12 +202,51 @@ export function parseWorkStatusSummary(raw: unknown): WorkStatusSummaryResponse 
   };
 }
 
-export async function loadWorkStatus(): Promise<WorkStatusResponse> {
-  const raw = await getJSON<unknown>("/ui/api/work-status");
-  return parseWorkStatus(raw);
+export function parseWorkStatusPage(raw: unknown): WorkStatusPageResponse {
+  const status = parseWorkStatus(raw);
+  if (status.backlog.length !== 0) fail("root.backlog", "is not empty");
+  const root = object(raw, "root");
+  return {
+    ...status,
+    backlog_total: num(root, "backlog_total", "root"),
+  };
+}
+
+export function parseWorkStatusBacklog(raw: unknown): WorkStatusBacklogResponse {
+  const root = object(raw, "root");
+  const nextRaw = root.next_offset;
+  let nextOffset: number | null;
+  if (nextRaw === null) {
+    nextOffset = null;
+  } else if (typeof nextRaw === "number" && Number.isFinite(nextRaw)) {
+    nextOffset = nextRaw;
+  } else {
+    fail("root.next_offset", "is not a number or null");
+  }
+  if (!Array.isArray(root.tasks)) fail("root.tasks", "is not an array");
+  return {
+    generated_at: text(root, "generated_at", "root"),
+    total: num(root, "total", "root"),
+    offset: num(root, "offset", "root"),
+    tasks: root.tasks.map((t, i) => parseBacklog(t, `root.tasks[${i}]`)),
+    next_offset: nextOffset,
+  };
+}
+
+export async function loadWorkStatusPage(): Promise<WorkStatusPageResponse> {
+  const raw = await getJSON<unknown>("/ui/api/work-status?view=status");
+  return parseWorkStatusPage(raw);
 }
 
 export async function loadWorkStatusSummary(): Promise<WorkStatusSummaryResponse> {
   const raw = await getJSON<unknown>("/ui/api/work-status?view=summary");
   return parseWorkStatusSummary(raw);
+}
+
+export async function loadWorkStatusBacklog(project: string, offset: number): Promise<WorkStatusBacklogResponse> {
+  const params = new URLSearchParams();
+  if (project !== "") params.set("project", project);
+  params.set("offset", String(offset));
+  const raw = await getJSON<unknown>(`/ui/api/work-status/backlog?${params.toString()}`);
+  return parseWorkStatusBacklog(raw);
 }

@@ -1,6 +1,7 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { usePoll } from "../shared/usePoll";
-import { loadWorkStatus } from "./api";
+import { loadWorkStatusBacklog, loadWorkStatusPage } from "./api";
+import type { WorkStatusBacklogTask } from "./types";
 import { StateIcon } from "../shared/StateIcon";
 import { Chip } from "../shared/ui/Chip";
 import { Mono } from "../shared/ui/Mono";
@@ -41,24 +42,56 @@ function formatDuration(seconds: number): string {
 }
 
 export function WorkStatusPage() {
-  const load = useCallback(() => loadWorkStatus(), []);
+  const load = useCallback(() => loadWorkStatusPage(), []);
   const { data, failed } = usePoll(load, 30_000);
-  const [backlogProjectFilter, setBacklogProjectFilter] = useState<string>("all");
+  const [backlogProject, setBacklogProject] = useState<string>("");
+  const [backlogTasks, setBacklogTasks] = useState<WorkStatusBacklogTask[]>([]);
+  const [backlogTotal, setBacklogTotal] = useState<number>(0);
+  const [backlogNextOffset, setBacklogNextOffset] = useState<number | null>(null);
+  const [backlogFailed, setBacklogFailed] = useState<boolean>(false);
+  const backlogRequestRef = useRef(0);
 
-  const backlogProjects = useMemo(() => {
-    if (!data) return [];
-    const set = new Set<string>();
-    for (const task of data.backlog) {
-      set.add(task.project || "(미지정)");
-    }
-    return Array.from(set).sort();
-  }, [data]);
+  const loadBacklogFirstPage = useCallback((project: string) => {
+    const requestId = ++backlogRequestRef.current;
+    setBacklogFailed(false);
+    setBacklogTasks([]);
+    setBacklogTotal(0);
+    setBacklogNextOffset(null);
+    loadWorkStatusBacklog(project, 0)
+      .then((page) => {
+        if (requestId !== backlogRequestRef.current) return;
+        setBacklogTasks(page.tasks);
+        setBacklogTotal(page.total);
+        setBacklogNextOffset(page.next_offset);
+      })
+      .catch(() => {
+        if (requestId !== backlogRequestRef.current) return;
+        setBacklogFailed(true);
+      });
+  }, []);
 
-  const filteredBacklog = useMemo(() => {
-    if (!data) return [];
-    if (backlogProjectFilter === "all") return data.backlog;
-    return data.backlog.filter((t) => (t.project || "(미지정)") === backlogProjectFilter);
-  }, [data, backlogProjectFilter]);
+  const loadBacklogMore = useCallback(
+    (offset: number) => {
+      const requestId = ++backlogRequestRef.current;
+      setBacklogFailed(false);
+      loadWorkStatusBacklog(backlogProject, offset)
+        .then((page) => {
+          if (requestId !== backlogRequestRef.current) return;
+          setBacklogTasks((prev) => [...prev, ...page.tasks]);
+          setBacklogTotal(page.total);
+          setBacklogNextOffset(page.next_offset);
+        })
+        .catch(() => {
+          if (requestId !== backlogRequestRef.current) return;
+          setBacklogFailed(true);
+        });
+    },
+    [backlogProject],
+  );
+
+  useEffect(() => {
+    loadBacklogFirstPage(backlogProject);
+  }, [backlogProject, loadBacklogFirstPage]);
 
   if (failed && !data) {
     return (
@@ -305,7 +338,7 @@ export function WorkStatusPage() {
       {/* Backlog List */}
       <section className="ws-section" aria-label="대기 목록">
         <div className="ws-section-header">
-          <h2 className="ws-section-title">대기 목록 ({filteredBacklog.length})</h2>
+          <h2 className="ws-section-title">대기 목록 ({backlogTasks.length} / {backlogTotal})</h2>
           <div className="ws-filter-bar">
             <label htmlFor="ws-project-filter" className="ws-section-note">
               프로젝트 필터:
@@ -313,26 +346,39 @@ export function WorkStatusPage() {
             <select
               id="ws-project-filter"
               className="ws-select"
-              value={backlogProjectFilter}
-              onChange={(e) => setBacklogProjectFilter(e.target.value)}
+              value={backlogProject}
+              onChange={(e) => setBacklogProject(e.target.value)}
             >
-              <option value="all">전체 ({data.backlog.length})</option>
-              {backlogProjects.map((p) => {
-                const count = data.backlog.filter((t) => (t.project || "(미지정)") === p).length;
-                return (
-                  <option key={p} value={p}>
-                    {p} ({count})
-                  </option>
-                );
-              })}
+              <option value="">전체 ({data.backlog_total})</option>
+              {data.projects
+                .filter((p) => p.counts.backlog > 0)
+                .map((p) => {
+                  const value = p.project || "_none";
+                  const label = p.project || "(미지정)";
+                  return (
+                    <option key={value} value={value}>
+                      {label} ({p.counts.backlog})
+                    </option>
+                  );
+                })}
             </select>
+            <button type="button" className="hk-button" onClick={() => loadBacklogFirstPage(backlogProject)}>
+              새로고침
+            </button>
           </div>
         </div>
-        {filteredBacklog.length === 0 ? (
-          <p className="ws-empty">대기 중인 작업이 없습니다.</p>
+        {backlogFailed ? (
+          <p className="ws-empty" role="alert">
+            대기 목록을 불러오지 못했습니다. 잠시 후 다시 시도합니다.
+          </p>
+        ) : null}
+        {backlogTasks.length === 0 ? (
+          backlogFailed ? null : (
+            <p className="ws-empty">대기 중인 작업이 없습니다.</p>
+          )
         ) : (
           <ul className="ws-list">
-            {filteredBacklog.map((task) => (
+            {backlogTasks.map((task) => (
               <li key={task.id} className="ws-item">
                 <a className="ws-item-link" href={`/ui/tasks/${task.id}`}>
                   <StateIcon state={task.state} />
@@ -361,6 +407,11 @@ export function WorkStatusPage() {
             ))}
           </ul>
         )}
+        {backlogNextOffset !== null ? (
+          <button type="button" className="hk-button" onClick={() => loadBacklogMore(backlogNextOffset)}>
+            더 보기
+          </button>
+        ) : null}
       </section>
     </div>
   );

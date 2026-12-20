@@ -1,13 +1,17 @@
 package ui
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
+	"github.com/mgh3326/handoffkeep/internal/youtrack"
 )
 
 func TestWorkStatusAPIRefusesServicePrincipals(t *testing.T) {
@@ -75,6 +79,310 @@ func TestWorkStatusSummaryViewMatchesFullHK(t *testing.T) {
 	if summary.Summary != full.Summary {
 		t.Fatalf("summary=%+v, want %+v", summary.Summary, full.Summary)
 	}
+}
+
+func TestWorkStatusBacklogPagePagingAndFilters(t *testing.T) {
+	generated := time.Date(2026, 12, 20, 1, 2, 3, 0, time.UTC)
+	str := func(s string) *string { return &s }
+	alpha, empty := "alpha", ""
+	status := &store.WorkStatus{
+		GeneratedAt: generated,
+		Backlog: []store.WorkStatusBacklogTask{
+			{ID: 1, Title: "alpha one", Project: &alpha},
+			{ID: 2, Title: "no project", Project: nil},
+			{ID: 3, Title: "empty project", Project: &empty},
+			{ID: 4, Title: "alpha two", Project: &alpha},
+			{ID: 5, Title: "beta one", Project: str("beta")},
+		},
+	}
+
+	first := workStatusBacklogPage(status, "", 0, 2)
+	if !first.GeneratedAt.Equal(generated) || first.Total != 5 || first.Offset != 0 || len(first.Tasks) != 2 ||
+		first.Tasks[0].ID != 1 || first.Tasks[1].ID != 2 {
+		t.Fatalf("first page=%+v", first)
+	}
+	if first.NextOffset == nil || *first.NextOffset != 2 {
+		t.Fatalf("first page next_offset=%v, want 2", first.NextOffset)
+	}
+
+	middle := workStatusBacklogPage(status, "", 2, 2)
+	if len(middle.Tasks) != 2 || middle.Tasks[0].ID != 3 || middle.Tasks[1].ID != 4 || middle.Total != 5 {
+		t.Fatalf("middle page=%+v", middle)
+	}
+	if middle.NextOffset == nil || *middle.NextOffset != 4 {
+		t.Fatalf("middle page next_offset=%v, want 4", middle.NextOffset)
+	}
+
+	last := workStatusBacklogPage(status, "", 4, 2)
+	if len(last.Tasks) != 1 || last.Tasks[0].ID != 5 || last.Total != 5 || last.Offset != 4 || last.NextOffset != nil {
+		t.Fatalf("last page=%+v, want next_offset nil", last)
+	}
+
+	past := workStatusBacklogPage(status, "", 20, 2)
+	if len(past.Tasks) != 0 || past.Tasks == nil || past.Total != 5 || past.Offset != 20 || past.NextOffset != nil {
+		t.Fatalf("past-end page=%+v", past)
+	}
+
+	alphaPage := workStatusBacklogPage(status, "alpha", 0, 1)
+	if alphaPage.Total != 2 || len(alphaPage.Tasks) != 1 || alphaPage.Tasks[0].ID != 1 ||
+		alphaPage.NextOffset == nil || *alphaPage.NextOffset != 1 {
+		t.Fatalf("alpha page=%+v", alphaPage)
+	}
+	alphaLast := workStatusBacklogPage(status, "alpha", 1, 1)
+	if alphaLast.Total != 2 || len(alphaLast.Tasks) != 1 || alphaLast.Tasks[0].ID != 4 || alphaLast.NextOffset != nil {
+		t.Fatalf("alpha last page=%+v", alphaLast)
+	}
+
+	none := workStatusBacklogPage(status, "_none", 0, 50)
+	if none.Total != 2 || len(none.Tasks) != 2 || none.Tasks[0].ID != 2 || none.Tasks[1].ID != 3 || none.NextOffset != nil {
+		t.Fatalf("_none page=%+v", none)
+	}
+	beta := workStatusBacklogPage(status, "beta", 0, 50)
+	if beta.Total != 1 || len(beta.Tasks) != 1 || beta.Tasks[0].ID != 5 || beta.NextOffset != nil {
+		t.Fatalf("beta page=%+v", beta)
+	}
+}
+
+func TestWorkStatusBacklogQueryValidation(t *testing.T) {
+	parse := func(query string) (string, int, int, bool) {
+		r := httptest.NewRequest(http.MethodGet, "/ui/api/work-status/backlog?"+query, nil)
+		return parseWorkStatusBacklogQuery(r.URL.Query())
+	}
+	if project, offset, limit, ok := parse(""); !ok || project != "" || offset != 0 || limit != 50 {
+		t.Fatalf("defaults=%q %d %d %v", project, offset, limit, ok)
+	}
+	if project, offset, limit, ok := parse("project=_none&offset=12&limit=200"); !ok ||
+		project != "_none" || offset != 12 || limit != 200 {
+		t.Fatalf("valid query=%q %d %d %v", project, offset, limit, ok)
+	}
+	if project, _, limit, ok := parse("project=handoffkeep.v2&limit=1"); !ok || project != "handoffkeep.v2" || limit != 1 {
+		t.Fatalf("board-name project=%q limit=%d ok=%v", project, limit, ok)
+	}
+
+	bad := []string{
+		"project=bad%20name",
+		"project=a%2Fb",
+		"offset=-1",
+		"offset=abc",
+		"offset=1.5",
+		"limit=0",
+		"limit=201",
+		"limit=abc",
+	}
+	for _, query := range bad {
+		rec := httptest.NewRecorder()
+		(&Handler{}).serveAPI(rec, httptest.NewRequest(http.MethodGet, "/ui/api/work-status/backlog?"+query, nil), operator)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: status=%d body=%s, want 400", query, rec.Code, rec.Body.String())
+			continue
+		}
+		var body map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Errorf("%s: %v", query, err)
+			continue
+		}
+		if body["error"] != "invalid_context" {
+			t.Errorf("%s: error=%q, want invalid_context", query, body["error"])
+		}
+	}
+}
+
+func TestWorkStatusBacklogAPIRefusesServicePrincipals(t *testing.T) {
+	h := &Handler{}
+	rec := httptest.NewRecorder()
+	h.serveAPI(rec, httptest.NewRequest(http.MethodGet, "/ui/api/work-status/backlog", nil), cfaccess.Identity{ServiceName: "svc"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("status=%d, want 403", rec.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["error"] != "forbidden" {
+		t.Fatalf("error=%q, want forbidden", body["error"])
+	}
+}
+
+func TestWorkStatusWriteViews(t *testing.T) {
+	generated := time.Date(2026, 12, 20, 1, 2, 3, 0, time.UTC)
+	status := &store.WorkStatus{
+		GeneratedAt: generated,
+		Summary:     store.WorkStatusSummary{TotalOpen: 2, Backlog: 2},
+		Projects: []store.WorkStatusProject{
+			{Project: "alpha", Counts: store.WorkStatusCounts{Backlog: 1, TotalOpen: 1}},
+		},
+		InWork:   []store.WorkStatusInWorkTask{{ID: 9, Title: "working"}},
+		Backlog:  []store.WorkStatusBacklogTask{{ID: 1, Title: "b1"}, {ID: 2, Title: "b2"}},
+		Queued:   []store.WorkStatusQueuedTask{},
+		Movement: []store.WorkStatusMovementDay{{Date: "2026-12-20", Created: 2}},
+	}
+
+	statusRec := httptest.NewRecorder()
+	writeWorkStatus(statusRec, status, "status")
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("status view status=%d", statusRec.Code)
+	}
+	var statusRaw map[string]json.RawMessage
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusRaw); err != nil {
+		t.Fatal(err)
+	}
+	if string(statusRaw["backlog"]) != "[]" {
+		t.Fatalf("status view backlog=%s, want []", statusRaw["backlog"])
+	}
+	var statusDoc workStatusStatusResponse
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusDoc); err != nil {
+		t.Fatal(err)
+	}
+	if statusDoc.BacklogTotal != 2 || len(statusDoc.Backlog) != 0 || len(statusDoc.InWork) != 1 ||
+		len(statusDoc.Projects) != 1 || len(statusDoc.Movement) != 1 || statusDoc.Summary != status.Summary ||
+		!statusDoc.GeneratedAt.Equal(generated) {
+		t.Fatalf("status view=%+v", statusDoc)
+	}
+	if len(status.Backlog) != 2 {
+		t.Fatalf("status view mutated backlog=%+v", status.Backlog)
+	}
+
+	fullRec := httptest.NewRecorder()
+	writeWorkStatus(fullRec, status, "")
+	var fullRaw map[string]json.RawMessage
+	if err := json.Unmarshal(fullRec.Body.Bytes(), &fullRaw); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fullRaw["backlog_total"]; ok {
+		t.Fatalf("default view has backlog_total: %s", fullRec.Body.String())
+	}
+	var full store.WorkStatus
+	if err := json.Unmarshal(fullRec.Body.Bytes(), &full); err != nil {
+		t.Fatal(err)
+	}
+	if len(full.Backlog) != 2 || len(fullRaw) != 7 || full.Summary != status.Summary || !full.GeneratedAt.Equal(generated) {
+		t.Fatalf("default view=%+v raw=%v", full, fullRaw)
+	}
+
+	summaryRec := httptest.NewRecorder()
+	writeWorkStatus(summaryRec, status, "summary")
+	var summaryRaw map[string]json.RawMessage
+	if err := json.Unmarshal(summaryRec.Body.Bytes(), &summaryRaw); err != nil {
+		t.Fatal(err)
+	}
+	if len(summaryRaw) != 2 {
+		t.Fatalf("summary view keys=%v, want generated_at and summary only", summaryRaw)
+	}
+	var summary workStatusSummaryResponse
+	if err := json.Unmarshal(summaryRec.Body.Bytes(), &summary); err != nil {
+		t.Fatal(err)
+	}
+	if summary.Summary != status.Summary || !summary.GeneratedAt.Equal(generated) {
+		t.Fatalf("summary view=%+v", summary)
+	}
+}
+
+func TestWorkStatusBacklogRouteHKAndYouTrack(t *testing.T) {
+	f := newYTRouteFixture(t)
+	project := "handoffkeep"
+	tasks := make([]store.Task, 0, 3)
+	for _, title := range []string{"first", "second"} {
+		task, err := f.st.CreateTask(context.Background(), store.Task{Lane: "handoffkeep", Title: title, Kind: "implement", CreatedBy: "test", Project: &project})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tasks = append(tasks, task)
+	}
+	unassigned, err := f.st.CreateTask(context.Background(), store.Task{Lane: "handoffkeep", Title: "third", Kind: "implement", CreatedBy: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks = append(tasks, unassigned)
+
+	hHK := &Handler{store: f.st}
+	check := func(t *testing.T, h *Handler, wantProjectTotal int) {
+		t.Helper()
+		fullRec := httptest.NewRecorder()
+		h.workStatus(fullRec, httptest.NewRequest(http.MethodGet, "/ui/api/work-status", nil), operator)
+		if fullRec.Code != http.StatusOK {
+			t.Fatalf("full status=%d body=%s", fullRec.Code, fullRec.Body.String())
+		}
+		var full store.WorkStatus
+		if err := json.Unmarshal(fullRec.Body.Bytes(), &full); err != nil {
+			t.Fatal(err)
+		}
+		if len(full.Backlog) != len(tasks) {
+			t.Fatalf("full backlog=%+v, want %d rows", full.Backlog, len(tasks))
+		}
+
+		statusRec := httptest.NewRecorder()
+		h.workStatus(statusRec, httptest.NewRequest(http.MethodGet, "/ui/api/work-status?view=status", nil), operator)
+		if statusRec.Code != http.StatusOK {
+			t.Fatalf("status view=%d body=%s", statusRec.Code, statusRec.Body.String())
+		}
+		var statusRaw map[string]json.RawMessage
+		if err := json.Unmarshal(statusRec.Body.Bytes(), &statusRaw); err != nil {
+			t.Fatal(err)
+		}
+		if string(statusRaw["backlog"]) != "[]" {
+			t.Fatalf("status view backlog=%s, want []", statusRaw["backlog"])
+		}
+		var statusDoc workStatusStatusResponse
+		if err := json.Unmarshal(statusRec.Body.Bytes(), &statusDoc); err != nil {
+			t.Fatal(err)
+		}
+		if statusDoc.BacklogTotal != len(full.Backlog) || len(statusDoc.Backlog) != 0 ||
+			len(statusDoc.InWork) != len(full.InWork) || len(statusDoc.Projects) != len(full.Projects) ||
+			statusDoc.Summary != full.Summary {
+			t.Fatalf("status view=%+v full=%+v", statusDoc, full)
+		}
+
+		get := func(query string) workStatusBacklogResponse {
+			rec := httptest.NewRecorder()
+			h.workStatusBacklog(rec, httptest.NewRequest(http.MethodGet, "/ui/api/work-status/backlog?"+query, nil), operator)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s: status=%d body=%s", query, rec.Code, rec.Body.String())
+			}
+			var page workStatusBacklogResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+				t.Fatal(err)
+			}
+			return page
+		}
+		page1 := get("limit=2")
+		if page1.Total != len(tasks) || page1.Offset != 0 || len(page1.Tasks) != 2 ||
+			page1.Tasks[0].ID != full.Backlog[0].ID || page1.Tasks[1].ID != full.Backlog[1].ID ||
+			page1.NextOffset == nil || *page1.NextOffset != 2 {
+			t.Fatalf("page1=%+v full backlog=%+v", page1, full.Backlog)
+		}
+		page2 := get("offset=2&limit=2")
+		if page2.Total != len(tasks) || page2.Offset != 2 || len(page2.Tasks) != 1 ||
+			page2.Tasks[0].ID != full.Backlog[2].ID || page2.NextOffset != nil {
+			t.Fatalf("page2=%+v full backlog=%+v", page2, full.Backlog)
+		}
+		projectPage := get("project=handoffkeep&limit=50")
+		if projectPage.Total != wantProjectTotal {
+			t.Fatalf("project page total=%d, want %d: %+v", projectPage.Total, wantProjectTotal, projectPage)
+		}
+	}
+
+	t.Run("hk", func(t *testing.T) { check(t, hHK, 2) })
+	t.Run("none", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		hHK.workStatusBacklog(rec, httptest.NewRequest(http.MethodGet, "/ui/api/work-status/backlog?project=_none", nil), operator)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var page workStatusBacklogResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		if page.Total != 1 || len(page.Tasks) != 1 || page.Tasks[0].ID != unassigned.ID {
+			t.Fatalf("_none page=%+v, want task %d", page, unassigned.ID)
+		}
+	})
+
+	issues := make([]youtrack.Issue, 0, len(tasks))
+	for i, task := range tasks {
+		issues = append(issues, ytIssue(fmt.Sprintf("2-%d", i+1), task.ID, task.Title, "backlog", "handoffkeep", 0))
+	}
+	f.fake.set(issues...)
+	t.Run("youtrack", func(t *testing.T) { check(t, f.h, 3) })
 }
 
 func TestWorkStatusSummaryViewMatchesFullYouTrack(t *testing.T) {
