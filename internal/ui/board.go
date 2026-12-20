@@ -216,17 +216,20 @@ func projectBoardTask(task store.Task) boardTask {
 // boardTasksTiming records each step of one board page read. The clock is
 // injectable so tests can drive step durations without sleeping.
 type boardTasksTiming struct {
-	now     func() time.Time
-	start   time.Time
-	ytRan   bool
-	yt      time.Duration
-	tasks   time.Duration
-	boards  time.Duration
-	jobs    time.Duration
-	tr      time.Duration
-	total   time.Duration
-	rows    int
-	project string
+	now      func() time.Time
+	start    time.Time
+	ytRan    bool
+	tasksRan bool
+	failed   bool
+	finished bool
+	yt       time.Duration
+	tasks    time.Duration
+	boards   time.Duration
+	jobs     time.Duration
+	tr       time.Duration
+	total    time.Duration
+	rows     int
+	project  string
 }
 
 func newBoardTasksTiming(now func() time.Time) *boardTasksTiming {
@@ -245,6 +248,7 @@ func (t *boardTasksTiming) finish(rows int, project string) {
 	t.total = t.now().Sub(t.start)
 	t.rows = rows
 	t.project = project
+	t.finished = true
 }
 
 func boardTasksMillis(d time.Duration) float64 {
@@ -261,7 +265,9 @@ func (t *boardTasksTiming) serverTiming() string {
 	if t.ytRan {
 		add("yt", t.yt)
 	}
-	add("tasks", t.tasks)
+	if t.tasksRan {
+		add("tasks", t.tasks)
+	}
 	add("boards", t.boards)
 	add("jobs", t.jobs)
 	add("tr", t.tr)
@@ -274,8 +280,16 @@ func (t *boardTasksTiming) logSlow() {
 	if t.total < time.Second {
 		return
 	}
-	log.Printf("ui.board_tasks_slow total_ms=%.1f yt_ms=%.1f tasks_ms=%.1f boards_ms=%.1f jobs_ms=%.1f tr_ms=%.1f rows=%d project=%q",
-		boardTasksMillis(t.total), boardTasksMillis(t.yt), boardTasksMillis(t.tasks), boardTasksMillis(t.boards), boardTasksMillis(t.jobs), boardTasksMillis(t.tr), t.rows, t.project)
+	tasksMS := "-"
+	if t.tasksRan {
+		tasksMS = fmt.Sprintf("%.1f", boardTasksMillis(t.tasks))
+	}
+	failed := ""
+	if t.failed {
+		failed = " failed=true"
+	}
+	log.Printf("ui.board_tasks_slow total_ms=%.1f yt_ms=%.1f tasks_ms=%s boards_ms=%.1f jobs_ms=%.1f tr_ms=%.1f rows=%d project=%q%s",
+		boardTasksMillis(t.total), boardTasksMillis(t.yt), tasksMS, boardTasksMillis(t.boards), boardTasksMillis(t.jobs), boardTasksMillis(t.tr), t.rows, t.project, failed)
 }
 
 // boardTasks pages the complete task set in stable id order. The client owns
@@ -283,9 +297,17 @@ func (t *boardTasksTiming) logSlow() {
 // after_id cursor lets the client traverse the complete set.
 func (h *Handler) boardTasks(w http.ResponseWriter, r *http.Request) {
 	timing := newBoardTasksTiming(h.boardNow)
+	var project string
+	defer func() {
+		if !timing.finished {
+			timing.failed = true
+			timing.finish(0, project)
+		}
+		timing.logSlow()
+	}()
 	q := r.URL.Query()
 	lane := strings.TrimSpace(q.Get("lane"))
-	project := strings.TrimSpace(q.Get("project"))
+	project = strings.TrimSpace(q.Get("project"))
 	state := strings.TrimSpace(q.Get("state"))
 	parentLane := strings.TrimSpace(q.Get("parent_lane"))
 	var afterID int64
@@ -323,6 +345,7 @@ func (h *Handler) boardTasks(w http.ResponseWriter, r *http.Request) {
 		projectFilter = &project
 	}
 	// One extra row distinguishes "page is full" from "result set is complete".
+	timing.tasksRan = true
 	stepStart := timing.stepStart()
 	tasks, err := h.store.ListTasksPage(r.Context(), lane, state, parentLane, projectFilter, nil, afterID, limit+1)
 	timing.tasks = timing.stepSince(stepStart)
@@ -370,6 +393,7 @@ func (h *Handler) boardTasksYouTrack(w http.ResponseWriter, r *http.Request, tim
 			ids = append(ids, t.TaskID)
 		}
 		fetchStart := timing.stepStart()
+		timing.tasksRan = true
 		rows, err := h.store.TasksByIDs(r.Context(), ids)
 		timing.tasks += timing.stepSince(fetchStart)
 		if err != nil {
@@ -464,7 +488,6 @@ func (h *Handler) writeBoardTasks(w http.ResponseWriter, r *http.Request, timing
 	}
 	timing.finish(len(tasks), project)
 	w.Header().Set("Server-Timing", timing.serverTiming())
-	timing.logSlow()
 	writeBoardJSON(w, response)
 }
 
