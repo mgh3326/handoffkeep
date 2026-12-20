@@ -583,7 +583,11 @@ func TestUIDeployPendingEventsCappedExactLimit(t *testing.T) {
 	}
 	seedDeployDoc(t, s, "deploy/handoffkeep/20260923T060000Z",
 		deployFixtureBody(t, "handoffkeep", "success", "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", oldest.Add(-time.Second).UTC().Format(time.RFC3339), nil))
-	response := getDeployPending(t, h, assertion)
+	// A handler caches its deploy-pending document for 15s, so the reseeded
+	// state must be read through a fresh handler (test server).
+	fresh := newUITestServer(t, s, fixture, "", "", 0)
+	defer fresh.Close()
+	response := getDeployPending(t, fresh, assertion)
 	if response["events_capped"] != true {
 		t.Fatalf("scan truncated and oldest scanned event is post-boundary — events_capped must be set: %v", response)
 	}
@@ -789,7 +793,11 @@ func TestUIDeployRegisteredServicesAndAlias(t *testing.T) {
 	if _, err := s.DeactivateDeployService(t.Context(), "pacelever"); err != nil {
 		t.Fatal(err)
 	}
-	response = getDeployPending(t, h, assertion)
+	// A handler caches its deploy-pending document for 15s, so the
+	// deactivated service is read through a fresh handler (test server).
+	fresh := newUITestServer(t, s, fixture, "", "", 0)
+	defer fresh.Close()
+	response = getDeployPending(t, fresh, assertion)
 	for _, raw := range response["services"].([]any) {
 		if raw.(map[string]any)["service"] == "pacelever" {
 			t.Fatal("inactive service shown")

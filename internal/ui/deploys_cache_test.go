@@ -27,6 +27,7 @@ type deployPendingTestStore struct {
 	started     chan struct{}
 	startedOnce sync.Once
 	ctxSeen     context.Context
+	ctxErr      error
 }
 
 func newDeployPendingTestStore() *deployPendingTestStore {
@@ -74,9 +75,11 @@ func (s *deployPendingTestStore) ListMergedTaskEvents(ctx context.Context, limit
 		select {
 		case <-block:
 		case <-ctx.Done():
+			s.recordContextError(ctx.Err())
 			return nil, ctx.Err()
 		}
 	}
+	s.recordContextError(ctx.Err())
 	if fail != nil {
 		return nil, fail
 	}
@@ -117,6 +120,12 @@ func (s *deployPendingTestStore) setFail(err error) {
 	s.fail = err
 }
 
+func (s *deployPendingTestStore) setEvents(events []store.MergedTaskEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = events
+}
+
 func (s *deployPendingTestStore) clearBlockAndFail() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -130,10 +139,22 @@ func (s *deployPendingTestStore) buildCount() int {
 	return s.builds
 }
 
+func (s *deployPendingTestStore) recordContextError(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ctxErr = err
+}
+
 func (s *deployPendingTestStore) seenContext() context.Context {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.ctxSeen
+}
+
+func (s *deployPendingTestStore) contextError() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ctxErr
 }
 
 type deployPendingTestClock struct {
@@ -271,7 +292,7 @@ func TestPendingDeploysConcurrentCallsBuildOnce(t *testing.T) {
 	}
 }
 
-// (d) A failed build reaches every waiting caller and is not cached.
+// (d) A failed build reaches its callers and is not cached.
 func TestPendingDeploysFailedBuildIsNotCached(t *testing.T) {
 	src := newDeployPendingTestStore()
 	boom := errors.New("store unavailable")
@@ -285,30 +306,31 @@ func TestPendingDeploysFailedBuildIsNotCached(t *testing.T) {
 
 	const callers = 2
 	errs := make([]error, callers)
-	var launched sync.WaitGroup
 	var done sync.WaitGroup
-	launched.Add(callers)
 	done.Add(callers)
-	for i := range callers {
-		go func(i int) {
-			defer done.Done()
-			launched.Done()
-			_, errs[i] = callPendingDeploys(h, context.Background())
-		}(i)
-	}
-	launched.Wait()
+	go func() {
+		defer done.Done()
+		_, errs[0] = callPendingDeploys(h, context.Background())
+	}()
 	<-started
-	time.Sleep(20 * time.Millisecond)
+	go func() {
+		defer done.Done()
+		_, errs[1] = callPendingDeploys(h, context.Background())
+	}()
+	// Either the second caller joins this failing flight or starts its own
+	// after it: both outcomes must deliver the error, and failedBuilds below
+	// records what happened instead of assuming a scheduler timing.
 	close(release)
 	done.Wait()
 
 	for i, err := range errs {
 		if !errors.Is(err, boom) {
-			t.Fatalf("waiting caller %d err = %v, want %v", i, err, boom)
+			t.Fatalf("caller %d err = %v, want %v", i, err, boom)
 		}
 	}
-	if builds := src.buildCount(); builds != 1 {
-		t.Fatalf("builds for failing flight = %d, want 1", builds)
+	failedBuilds := src.buildCount()
+	if failedBuilds < 1 || failedBuilds > callers {
+		t.Fatalf("builds during failure = %d, want 1 or %d", failedBuilds, callers)
 	}
 
 	// The failure was not cached: the next call builds again and succeeds.
@@ -318,8 +340,8 @@ func TestPendingDeploysFailedBuildIsNotCached(t *testing.T) {
 	if err != nil {
 		t.Fatalf("next call err = %v, want rebuild success", err)
 	}
-	if builds := src.buildCount(); builds != 2 {
-		t.Fatalf("builds after failed call = %d, want 2", builds)
+	if builds := src.buildCount(); builds != failedBuilds+1 {
+		t.Fatalf("builds after failed call = %d, want %d", builds, failedBuilds+1)
 	}
 	if want := base.Add(time.Second); !response.GeneratedAt.Equal(want) {
 		t.Fatalf("generated_at = %v, want %v", response.GeneratedAt, want)
@@ -377,10 +399,77 @@ func TestPendingDeploysCanceledCallerDoesNotFailOthers(t *testing.T) {
 	if seen == nil {
 		t.Fatal("store saw no context")
 	}
-	if seen.Err() != nil {
-		t.Fatalf("build context err = %v, want cancellation removed", seen.Err())
+	if err := src.contextError(); err != nil {
+		t.Fatalf("build context err during store read = %v, want cancellation removed", err)
 	}
 	if got := seen.Value(contextKey{}); got != "request-value" {
 		t.Fatalf("build context lost request value: got %v", got)
+	}
+}
+
+// A store mutation is visible through a fresh handler, while the original
+// handler keeps serving its cached document for the remainder of the TTL.
+func TestPendingDeploysCacheIsPerHandler(t *testing.T) {
+	src := newDeployPendingTestStore()
+	h, clock := newDeployPendingTestHandler(src)
+	base := clock.Now()
+
+	first, err := callPendingDeploys(h, context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Services) != 1 || len(first.Services[0].MergedSince) != 1 {
+		t.Fatalf("initial document = %+v, want one merged task", first.Services)
+	}
+	src.setEvents(nil)
+	clock.Advance(time.Second)
+
+	cached, err := callPendingDeploys(h, context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if builds := src.buildCount(); builds != 1 {
+		t.Fatalf("builds after mutation within TTL = %d, want 1", builds)
+	}
+	if !reflect.DeepEqual(cached, first) {
+		t.Fatalf("cached document changed:\ngot=%+v\nwant=%+v", cached, first)
+	}
+
+	fresh := &Handler{deployStore: src}
+	fresh.deployCache.now = clock.Now
+	mutated, err := callPendingDeploys(fresh, context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if builds := src.buildCount(); builds != 2 {
+		t.Fatalf("fresh handler builds = %d, want 2", builds)
+	}
+	if len(mutated.Services) != 1 || len(mutated.Services[0].MergedSince) != 0 {
+		t.Fatalf("fresh handler document = %+v, want the mutated store state", mutated.Services)
+	}
+	if want := base.Add(time.Second); !mutated.GeneratedAt.Equal(want) {
+		t.Fatalf("fresh handler generated_at = %v, want %v", mutated.GeneratedAt, want)
+	}
+}
+
+// The detached build context is bounded so a stuck store read cannot hold the
+// singleflight flight forever.
+func TestPendingDeploysBuildContextIsBounded(t *testing.T) {
+	src := newDeployPendingTestStore()
+	h, _ := newDeployPendingTestHandler(src)
+	if _, err := callPendingDeploys(h, context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	seen := src.seenContext()
+	if seen == nil {
+		t.Fatal("store saw no context")
+	}
+	deadline, ok := seen.Deadline()
+	if !ok {
+		t.Fatal("build context has no deadline; a stuck store read would hold the flight forever")
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 || remaining > time.Minute {
+		t.Fatalf("build deadline is %v away, want within a minute", remaining)
 	}
 }

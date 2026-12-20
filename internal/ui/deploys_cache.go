@@ -19,6 +19,10 @@ const (
 	// deployPendingFlightKey is the one singleflight key: both routes and
 	// every viewer share the same in-flight build.
 	deployPendingFlightKey = "deploy-pending"
+	// deployPendingBuildTimeout bounds one build's store reads. The build is
+	// detached from its first caller's cancellation so concurrent callers
+	// share it, but a stuck read must not hold the flight forever.
+	deployPendingBuildTimeout = 30 * time.Second
 )
 
 // deployPendingStore is the part of the store pendingDeploys reads.
@@ -96,7 +100,9 @@ func (h *Handler) deployPendingSource() deployPendingStore {
 // /ui/api/deploy-pending and /ui/api/attention. A call within deployPendingTTL
 // of a successful build returns the cached document; a call after it joins or
 // starts the one build in flight. The build runs on the first caller's context
-// with cancellation removed, so a caller leaving does not fail the others.
+// with cancellation removed and bounded by deployPendingBuildTimeout, so a
+// caller leaving does not fail the others and a stuck read cannot hold the
+// flight forever.
 func (h *Handler) pendingDeploys(r *http.Request) (deployPendingResponse, error) {
 	cache := &h.deployCache
 	if response, ok := cache.fresh(cache.clock()); ok {
@@ -109,7 +115,8 @@ func (h *Handler) pendingDeploys(r *http.Request) (deployPendingResponse, error)
 		if response, ok := cache.fresh(now); ok {
 			return response, nil
 		}
-		ctx := context.WithoutCancel(r.Context())
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), deployPendingBuildTimeout)
+		defer cancel()
 		response, err := h.buildPendingDeploys(ctx, now)
 		cache.record(response, now, err)
 		if err != nil {
