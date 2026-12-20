@@ -94,6 +94,9 @@ func dotsRequestInvalid(reason string) error {
 
 // CreateDotsRequest creates a standalone request and its body in one transaction.
 func (s *Store) CreateDotsRequest(ctx context.Context, by string, in DotsRequestInput) (Task, error) {
+	if err := checkDotsRequestCreator(by); err != nil {
+		return Task{}, err
+	}
 	request, err := prepareDotsRequest(by, by, in, true)
 	if err != nil {
 		return Task{}, err

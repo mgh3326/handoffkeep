@@ -109,3 +109,31 @@ func TestCreateDotsRequestRefusalsNameTheReason(t *testing.T) {
 		t.Fatalf("secret refusal lost its pattern: %v", err)
 	}
 }
+
+// Invariant (hk 9458): the agent: creator prefix belongs to agent_send only.
+// CreateDotsRequest refuses a creator that carries it before writing anything,
+// and an ordinary creator still succeeds.
+func TestCreateDotsRequestReservedAgentCreator(t *testing.T) {
+	s := schemaStore(t, "dots_request_agent_prefix")
+	ctx := t.Context()
+	_, err := s.CreateDotsRequest(ctx, "agent:pickle", DotsRequestInput{Title: "Research", Body: "Investigate"})
+	if !errors.Is(err, ErrDotsRequestInvalid) {
+		t.Fatalf("err=%v, want ErrDotsRequestInvalid", err)
+	}
+	if reason, ok := strings.CutPrefix(err.Error(), ErrDotsRequestInvalid.Error()+": "); !ok || reason != "the agent: creator prefix is reserved for agent_send" {
+		t.Fatalf("err=%q", err)
+	}
+	for _, table := range []string{"tasks", "task_events", "documents", "notification_outbox"} {
+		var n int
+		if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM `+table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatalf("refused request wrote %d rows to %s", n, table)
+		}
+	}
+	ordinary, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate"})
+	if err != nil || ordinary.CreatedBy != "caller" || ordinary.Source != "dots" {
+		t.Fatalf("ordinary creator: task=%+v err=%v", ordinary, err)
+	}
+}
