@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -79,7 +80,9 @@ func TestResolveDecisionLeavesReviewingTaskWithAnotherOpenImplementsPR(t *testin
 	closedPR, openPR := 95102, 95103
 	linkPRToTask(t, s, x.ID, closedPR)
 	linkPRToTask(t, s, x.ID, openPR)
-	request, err := s.RecordDecisionRequest(t.Context(), x.ID, "director-1", decisionInput())
+	in := decisionInput()
+	in.Block = true
+	request, err := s.RecordDecisionRequest(t.Context(), x.ID, "director-1", in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,23 +138,31 @@ func TestLegacyClaimedWithoutFlagDoesNotReturnReviewingWork(t *testing.T) {
 	}
 }
 
-// TestDecisionFollowUpSkipsANewerReviewingCycle verifies the follow-up cannot
-// return a work cycle started after the decision write committed.
-func TestDecisionFollowUpSkipsANewerReviewingCycle(t *testing.T) {
-	s := schemaStore(t, "decision_followup_new_cycle")
+// TestResolveDecisionCommitsWhenClosedPRReturnSavepointFails verifies a
+// rejected follow-up rolls back to its savepoint while the answer commits.
+func TestResolveDecisionCommitsWhenClosedPRReturnSavepointFails(t *testing.T) {
+	s := schemaStore(t, "decision_return_savepoint_failure")
 	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
 	prn := 95108
 	linkPRToTask(t, s, x.ID, prn)
-	if _, err := s.pool.Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=$1`, prn); err != nil {
+	job := "ghp_" + strings.Repeat("a", 36)
+	if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET refs=refs||jsonb_build_object('job_id',$2) WHERE id=$1`, x.ID, job); err != nil {
 		t.Fatal(err)
 	}
-	answerSnapshot := stateOf(t, s, x.ID)
-	if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET state=$2,claimed_by='new-worker',refs=refs||'{"job_id":"new-job"}'::jsonb,updated_at=$3 WHERE id=$1`, x.ID, StateReviewing, time.Now().UTC().Add(time.Second)); err != nil {
+	in := decisionInput()
+	in.Block = true
+	request, err := s.RecordDecisionRequest(t.Context(), x.ID, "director-1", in)
+	if err != nil {
 		t.Fatal(err)
 	}
+	applyClosedState(t, s, prn, time.Now().UTC())
 
-	got, changed := s.returnReviewingTaskFromClosedChangesAfterDecision(t.Context(), answerSnapshot, "director-1")
-	if changed || got.State != StateReviewing || got.ClaimedBy != "new-worker" || got.Refs.JobID != "new-job" {
-		t.Fatalf("stale follow-up changed newer cycle: changed=%t state=%s claim=%q job=%q", changed, got.State, got.ClaimedBy, got.Refs.JobID)
+	out, err := s.ResolveDecision(t.Context(), answerA(request.Request, DecisionChannelCLI, "director-1"))
+	if err != nil || out.Request.Status != DecisionRequestAnswered {
+		t.Fatalf("resolve=%+v err=%v", out, err)
+	}
+	got := stateOf(t, s, x.ID)
+	if got.State != StateReviewing || got.AwaitingDecision || got.ClaimedBy != "seed-worker" || got.Refs.JobID != job {
+		t.Fatalf("task after follow-up refusal: state=%s awaiting=%t claim=%q job=%q", got.State, got.AwaitingDecision, got.ClaimedBy, got.Refs.JobID)
 	}
 }

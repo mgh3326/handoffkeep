@@ -929,9 +929,6 @@ func (s *Store) AnswerDotsQuestion(ctx context.Context, taskID int64, caller str
 	if err != nil {
 		return DotsAnswerResult{}, err
 	}
-	if out.Request != nil {
-		out.Task, _ = s.returnReviewingTaskFromClosedChangesAfterDecision(ctx, out.Task, caller)
-	}
 	return out, nil
 }
 
@@ -1160,6 +1157,9 @@ func (s *Store) answerDotsQuestionTx(ctx context.Context, tx transaction, taskID
 	}
 	// A declaring dots request reconciles its result on the answer (hk 4789).
 	if x, err = s.reconcileDotsChoiceTx(ctx, tx, x, now); err != nil {
+		return DotsAnswerResult{}, nil, err
+	}
+	if err = s.returnAfterDecisionTx(ctx, tx, &x, caller); err != nil {
 		return DotsAnswerResult{}, nil, err
 	}
 

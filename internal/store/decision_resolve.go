@@ -307,9 +307,6 @@ func (s *Store) ResolveDecision(ctx context.Context, in ResolveDecisionInput) (R
 		out, err = s.resolveDecisionOnce(ctx, in)
 		return err
 	})
-	if err == nil && out.Result == DecisionResultAnswered && !out.Duplicate && out.Task.ID > 0 {
-		out.Task, _ = s.returnReviewingTaskFromClosedChangesAfterDecision(ctx, out.Task, in.Actor)
-	}
 	return out, err
 }
 
@@ -741,6 +738,9 @@ func (s *Store) resolveDecisionOnce(ctx context.Context, in ResolveDecisionInput
 	// A kind=decide task filed only to carry this request closes with it
 	// (operator decision 417, hk 5201).
 	if err = s.closeQuestionTaskTx(ctx, tx, &x, resolved.ID, in.Actor, now); err != nil {
+		return ResolveDecisionOutcome{}, err
+	}
+	if err = s.returnAfterDecisionTx(ctx, tx, &x, in.Actor); err != nil {
 		return ResolveDecisionOutcome{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {

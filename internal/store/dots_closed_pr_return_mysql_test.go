@@ -31,7 +31,15 @@ func TestMySQLAnswerDotsQuestionReturnsClosedPRTaskAfterReleasingConnection(t *t
 	}
 	const prn = 95107
 	linkPRToTask(t, s, task.ID, prn)
-	if _, err := s.mysqlPool.ExecContext(t.Context(), `UPDATE tasks SET state=? WHERE id=?`, StateReviewing, task.ID); err != nil {
+	tx, release, err := s.begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(t.Context(), `UPDATE tasks SET state=? WHERE id=?`, StateReviewing, task.ID); err == nil {
+		err = tx.Commit(t.Context())
+	}
+	release()
+	if err != nil {
 		t.Fatal(err)
 	}
 	applyClosedState(t, s, prn, time.Now().UTC())
