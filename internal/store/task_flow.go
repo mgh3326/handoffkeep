@@ -361,6 +361,17 @@ func (s *Store) ReopenTask(ctx context.Context, id int64, by, reason string) (Ta
 	return s.transitionTask(ctx, id, TransitionInput{To: StateUnstarted, By: by, Note: reason}, true)
 }
 
+// clearCycleRefs drops the claim and the refs of the task's last work cycle
+// (claimant, job, PR, head and report), as a reopen and a closed-PR return
+// both do. The change_tasks links are not touched.
+func clearCycleRefs(x *Task, now time.Time) {
+	x.ClaimedBy = ""
+	x.Refs.JobID = ""
+	setTaskPR(x, "", now)
+	x.Refs.HeadSHA = ""
+	x.Refs.ReportPath = ""
+}
+
 // ReturnTaskFromClosedChanges returns a reviewing task to unstarted when every
 // implements change linked to it is closed: no implements change is open or
 // merged. It is the per-task rule a PR state write applies when a PR closes
@@ -439,11 +450,7 @@ func (s *Store) returnTaskFromClosedChanges(ctx context.Context, taskID int64, b
 		now := time.Now().UTC()
 		decisionBefore := decisionBeforeOf(x)
 		from := x.State
-		x.ClaimedBy = ""
-		x.Refs.JobID = ""
-		setTaskPR(&x, "", now)
-		x.Refs.HeadSHA = ""
-		x.Refs.ReportPath = ""
+		clearCycleRefs(&x, now)
 		if err = s.supersedeDotsRunTokensFlowTx(ctx, tx, x, now); err != nil {
 			return err
 		}
@@ -862,11 +869,7 @@ func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, 
 		}
 	}
 	if reopen {
-		x.ClaimedBy = ""
-		x.Refs.JobID = ""
-		setTaskPR(&x, "", now)
-		x.Refs.HeadSHA = ""
-		x.Refs.ReportPath = ""
+		clearCycleRefs(&x, now)
 		// A reopen ends any dots run on the request: its run token is revoked
 		// in this transaction, with the claim it belonged to (dots_run_token.go).
 		if err := s.supersedeDotsRunTokensFlowTx(ctx, tx, x, now); err != nil {
