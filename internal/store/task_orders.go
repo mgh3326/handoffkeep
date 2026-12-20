@@ -196,8 +196,8 @@ func (c CreateTaskOrderInput) check() error {
 		return fmt.Errorf("%w: words must be 1..%d bytes", ErrOrderInvalid, MaxTaskOrderWordsBytes)
 	case !ValidActor(c.Actor):
 		return fmt.Errorf("%w: actor", ErrOrderInvalid)
-	case c.Key == "" || !validText(c.Key, maxIdempotencyKeyBytes):
-		return fmt.Errorf("%w: idempotency_key is required, at most %d bytes", ErrOrderInvalid, maxIdempotencyKeyBytes)
+	case c.Key == "" || !validText(c.Key, MaxIdempotencyKeyBytes):
+		return fmt.Errorf("%w: idempotency_key is required, at most %d bytes", ErrOrderInvalid, MaxIdempotencyKeyBytes)
 	}
 	if c.TargetService != "" && !ValidMCPService(c.TargetService) {
 		return fmt.Errorf("%w: target service", ErrOrderInvalid)

@@ -366,3 +366,182 @@ func TestDecisionAnswerBatchSchemaHasDescriptionsAndNoProvenance(t *testing.T) {
 		}
 	}
 }
+
+// An over-long derived key refuses the whole batch before any item reaches
+// the store, naming the first request id that misses the limit.
+func TestDecisionAnswerBatchRefusesLongKeyBeforeStore(t *testing.T) {
+	cs := inMemoryOperatorSession(t)
+	ids := []string{"dr-1-1", "dr-22-1", "dr-333-1"}
+	key := strings.Repeat("k", store.MaxIdempotencyKeyBytes-len(ids[len(ids)-1]))
+	longest := ids[len(ids)-1]
+	if got := len(key + "/" + longest); got != store.MaxIdempotencyKeyBytes+1 {
+		t.Fatalf("derived key length=%d, want %d", got, store.MaxIdempotencyKeyBytes+1)
+	}
+	want := fmt.Sprintf("idempotency_key is too long for this batch: %s must be at most %d bytes for every request id", key+"/"+longest, store.MaxIdempotencyKeyBytes)
+	text, isError := toolText(t, cs, "decision_answer_batch", map[string]any{
+		"request_ids": ids, "option": "A", "idempotency_key": key,
+	})
+	if !isError || text != want {
+		t.Fatalf("batch error: isError=%v text=%q, want %q", isError, text, want)
+	}
+}
+
+// batchKeyBoundaryFixture creates three open requests whose last request id
+// is longer than the first two, so a batch key can fit the shorter ids and
+// miss the longest by one byte.
+func batchKeyBoundaryFixture(t *testing.T, st *store.Store, label string) ([]int64, []string) {
+	t.Helper()
+	ctx := context.Background()
+	taskA, reqA := batchDecisionRequest(t, st, label+" short a", false)
+	taskB, reqB := batchDecisionRequest(t, st, label+" short b", false)
+	longestShort := len(reqA.Request.ID)
+	if len(reqB.Request.ID) > longestShort {
+		longestShort = len(reqB.Request.ID)
+	}
+	var longTask store.Task
+	for i := 0; ; i++ {
+		if i >= 20 {
+			t.Fatal("could not create a task with a longer request id")
+		}
+		candidate := newOperatorTask(t, st, fmt.Sprintf("%s long %d", label, i))
+		if len(decisionRequestIDForTest(candidate.ID)) > longestShort {
+			longTask = candidate
+			break
+		}
+	}
+	longRes, err := st.RecordDecisionRequest(ctx, longTask.ID, "desk", store.DecisionRequestInput{
+		Question: label + " long?",
+		Options: store.DecisionOptions{Options: []store.DecisionOption{
+			{Key: "A", Label: "first", Recommended: true},
+			{Key: "B", Label: "second"},
+		}},
+		DefaultAction: "hold",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []int64{taskA.ID, taskB.ID, longTask.ID}, []string{reqA.Request.ID, reqB.Request.ID, longRes.Request.ID}
+}
+
+func decisionRequestIDForTest(taskID int64) string {
+	return fmt.Sprintf("dr-%d-1", taskID)
+}
+
+func longestRequestID(ids []string) string {
+	longest := ids[0]
+	for _, id := range ids[1:] {
+		if len(id) > len(longest) {
+			longest = id
+		}
+	}
+	return longest
+}
+
+// A batch key whose derived key K/R is exactly 128 bytes for the longest
+// request id is accepted. One byte more for that id refuses the whole call
+// before any item is answered: every request stays open with no audit row.
+// Without a key the same requests are answered.
+func TestDecisionAnswerBatchIdempotencyKeyLimit(t *testing.T) {
+	t.Run("exactly 128 bytes for the longest id", func(t *testing.T) {
+		st, pool := newOperatorStoreWithPool(t)
+		ctx := context.Background()
+		taskIDs, ids := batchKeyBoundaryFixture(t, st, "batch key 128")
+		longest := longestRequestID(ids)
+		key := strings.Repeat("k", store.MaxIdempotencyKeyBytes-len(longest)-1)
+		if got := len(key + "/" + longest); got != store.MaxIdempotencyKeyBytes {
+			t.Fatalf("derived key length=%d, want %d", got, store.MaxIdempotencyKeyBytes)
+		}
+		srv := openBatchSession(t, st)
+		session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
+
+		out := callTool[decisionAnswerBatchOut](t, session, "decision_answer_batch", map[string]any{
+			"request_ids": ids, "option": "A", "idempotency_key": key,
+		})
+		if out.Answered != len(ids) || out.Refused != 0 || len(out.Results) != len(ids) {
+			t.Fatalf("batch out=%+v", out)
+		}
+		for i, id := range ids {
+			item := out.Results[i]
+			if item.RequestID != id || !item.OK || item.Result != store.DecisionResultAnswered || item.Error != "" {
+				t.Fatalf("item %d=%+v, want request_id %s", i, item, id)
+			}
+		}
+		for i, taskID := range taskIDs {
+			got, found, err := st.GetTask(ctx, taskID)
+			if err != nil || !found {
+				t.Fatalf("read task %d: found=%v err=%v", taskID, found, err)
+			}
+			req := got.Refs.DecisionRequest
+			if req == nil || req.ID != ids[i] || req.Status != store.DecisionRequestAnswered || req.Resolution == nil {
+				t.Fatalf("task %d request=%+v, want answered %s", taskID, req, ids[i])
+			}
+		}
+		var audits int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND task_id = ANY($1::bigint[])`, taskIDs).Scan(&audits); err != nil || audits != len(ids) {
+			t.Fatalf("audit rows=%d err=%v, want %d", audits, err, len(ids))
+		}
+	})
+
+	t.Run("129 bytes for one id refuses whole batch", func(t *testing.T) {
+		st, pool := newOperatorStoreWithPool(t)
+		ctx := context.Background()
+		taskIDs, ids := batchKeyBoundaryFixture(t, st, "batch key 129")
+		longest := longestRequestID(ids)
+		key := strings.Repeat("k", store.MaxIdempotencyKeyBytes-len(longest))
+		if got := len(key + "/" + longest); got != store.MaxIdempotencyKeyBytes+1 {
+			t.Fatalf("derived key length=%d, want %d", got, store.MaxIdempotencyKeyBytes+1)
+		}
+		for _, id := range ids {
+			if id != longest && len(key+"/"+id) > store.MaxIdempotencyKeyBytes {
+				t.Fatalf("shorter id %s derived length=%d, want <= %d", id, len(key+"/"+id), store.MaxIdempotencyKeyBytes)
+			}
+		}
+		srv := openBatchSession(t, st)
+		session := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
+
+		want := fmt.Sprintf("idempotency_key is too long for this batch: %s must be at most %d bytes for every request id", key+"/"+longest, store.MaxIdempotencyKeyBytes)
+		text, isError := toolText(t, session, "decision_answer_batch", map[string]any{
+			"request_ids": ids, "option": "A", "idempotency_key": key,
+		})
+		if !isError || text != want {
+			t.Fatalf("batch error: isError=%v text=%q, want %q", isError, text, want)
+		}
+		for i, taskID := range taskIDs {
+			got, found, err := st.GetTask(ctx, taskID)
+			if err != nil || !found {
+				t.Fatalf("read task %d: found=%v err=%v", taskID, found, err)
+			}
+			req := got.Refs.DecisionRequest
+			if req == nil || req.ID != ids[i] || req.Status != store.DecisionRequestOpen || req.Resolution != nil {
+				t.Fatalf("task %d request=%+v, want open %s", taskID, req, ids[i])
+			}
+		}
+		var audits int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND task_id = ANY($1::bigint[])`, taskIDs).Scan(&audits); err != nil || audits != 0 {
+			t.Fatalf("audit rows=%d err=%v, want 0", audits, err)
+		}
+
+		out := callTool[decisionAnswerBatchOut](t, session, "decision_answer_batch", map[string]any{
+			"request_ids": ids, "option": "B",
+		})
+		if out.Answered != len(ids) || out.Refused != 0 || len(out.Results) != len(ids) {
+			t.Fatalf("batch without key out=%+v", out)
+		}
+		for i, id := range ids {
+			item := out.Results[i]
+			if item.RequestID != id || !item.OK || item.Result != store.DecisionResultAnswered || item.Error != "" {
+				t.Fatalf("item without key %d=%+v, want request_id %s", i, item, id)
+			}
+		}
+		for i, taskID := range taskIDs {
+			got, found, err := st.GetTask(ctx, taskID)
+			if err != nil || !found {
+				t.Fatalf("read task %d: found=%v err=%v", taskID, found, err)
+			}
+			req := got.Refs.DecisionRequest
+			if req == nil || req.ID != ids[i] || req.Status != store.DecisionRequestAnswered || req.Resolution == nil {
+				t.Fatalf("task %d request=%+v, want answered %s", taskID, req, ids[i])
+			}
+		}
+	})
+}
