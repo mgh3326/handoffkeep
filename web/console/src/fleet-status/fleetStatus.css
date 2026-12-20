@@ -125,6 +125,44 @@
   color: var(--hk-text-secondary);
 }
 
+/* Live jobs: one compact row per job inside its host card. */
+.fs-live-jobs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-1);
+}
+
+.fs-live-job {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--hk-space-2);
+  font-size: var(--hk-type-meta);
+  color: var(--hk-text-secondary);
+}
+
+.fs-live-job-id {
+  color: var(--hk-text-heading);
+}
+
+.fs-live-job-task {
+  color: var(--hk-accent);
+  overflow-wrap: anywhere;
+}
+
+.fs-live-job-meta {
+  color: var(--hk-text-muted);
+}
+
+.fs-jobs-more {
+  margin: 0;
+  font-size: var(--hk-type-meta);
+  color: var(--hk-text-muted);
+}
+
 .fs-battery {
   display: flex;
   flex-direction: column;

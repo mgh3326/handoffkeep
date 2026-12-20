@@ -3,6 +3,7 @@ import { getJSON } from "../shared/http";
 import type {
   BatterySpawnResult,
   FleetStatusHost,
+  FleetStatusActiveJob,
   FleetStatusParked,
   FleetStatusPlan,
   FleetStatusPower,
@@ -22,6 +23,11 @@ export const FLEET_PARKED_MAX = 50;
  * bound, not a hub one. Same value as fleetParkedTextMax in
  * internal/ui/fleet_status.go. */
 export const FLEET_PARKED_TEXT_MAX = 256;
+
+/** The console's live-job page size: at most this many active jobs are sent,
+ * and a longer list is refused rather than cut. Same value as
+ * fleetActiveJobsMax in internal/ui/fleet_status.go. */
+export const FLEET_ACTIVE_JOBS_MAX = 200;
 
 function fail(path: string, what: string): never {
   throw new Error(`malformed fleet-status payload: ${path} ${what}`);
@@ -202,6 +208,37 @@ function parsePower(raw: unknown, path: string): FleetStatusPower {
   };
 }
 
+function parseActiveJob(raw: unknown, path: string): FleetStatusActiveJob {
+  const o = object(raw, path);
+  const taskID = num(o, "task_id", path);
+  if (!Number.isInteger(taskID) || taskID < 0) {
+    fail(`${path}.task_id`, "is not a non-negative integer");
+  }
+  const state = text(o, "state", path);
+  if (state !== "claimed" && state !== "spawned") {
+    fail(`${path}.state`, "is not a live job state");
+  }
+  return {
+    job_id: text(o, "job_id", path),
+    task_id: taskID,
+    task_title: text(o, "task_title", path),
+    host: text(o, "host", path),
+    role: text(o, "role", path),
+    profile: text(o, "profile", path),
+    model: text(o, "model", path),
+    state,
+    created_at: text(o, "created_at", path),
+  };
+}
+
+function parseActiveJobs(o: Record<string, unknown>, path: string): FleetStatusActiveJob[] {
+  const value = o.active_jobs;
+  if (Array.isArray(value) && value.length > FLEET_ACTIVE_JOBS_MAX) {
+    fail(`${path}.active_jobs`, `has more than ${FLEET_ACTIVE_JOBS_MAX} entries`);
+  }
+  return list(value, `${path}.active_jobs`, parseActiveJob);
+}
+
 export function parseFleetStatus(raw: unknown): FleetStatusResponse {
   const root = object(raw, "root");
   const snapshot = root.snapshot;
@@ -209,6 +246,9 @@ export function parseFleetStatus(raw: unknown): FleetStatusResponse {
     snapshot: snapshot === null || snapshot === undefined ? null : parseSnapshot(snapshot, "root.snapshot"),
     updated_at: optionalText(root, "updated_at"),
     power: parsePower(root.power, "root.power"),
+    active_jobs: parseActiveJobs(root, "root"),
+    active_jobs_truncated: bool(root, "active_jobs_truncated", "root"),
+    active_jobs_unavailable: optionalBool(root, "active_jobs_unavailable", "root"),
   };
 }
 

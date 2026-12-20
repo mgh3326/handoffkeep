@@ -91,6 +91,23 @@ export interface FleetStatusResponse {
   snapshot: FleetStatusSnapshot | null;
   updated_at?: string;
   power: FleetStatusPower;
+  active_jobs: FleetStatusActiveJob[];
+  active_jobs_truncated: boolean;
+  active_jobs_unavailable?: boolean;
+}
+
+// One live job on the Fleet page. task_id is 0 and task_title empty when the
+// job has no task; created_at is the job's UTC creation time.
+export interface FleetStatusActiveJob {
+  job_id: string;
+  task_id: number;
+  task_title: string;
+  host: string;
+  role: string;
+  profile: string;
+  model: string;
+  state: string;
+  created_at: string;
 }
 
 // Answer to POST /ui/api/nodes/{machine}/battery-spawn.
