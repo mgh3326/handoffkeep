@@ -73,15 +73,15 @@ func (w MCPWrite) validate() error {
 	return CheckIdempotencyKey(w.Key)
 }
 
-// maxIdempotencyKeyBytes is the longest idempotency key an MCP write records.
-const maxIdempotencyKeyBytes = 128
+// MaxIdempotencyKeyBytes is the longest idempotency key an MCP write records.
+const MaxIdempotencyKeyBytes = 128
 
 // CheckIdempotencyKey refuses a key the audit row cannot hold: one longer than
-// maxIdempotencyKeyBytes, or one with a NUL byte, which PostgreSQL text refuses
+// MaxIdempotencyKeyBytes, or one with a NUL byte, which PostgreSQL text refuses
 // (SQLSTATE 22021). An empty key passes; each write decides whether it needs one.
 func CheckIdempotencyKey(key string) error {
-	if !validText(key, maxIdempotencyKeyBytes) {
-		return fmt.Errorf("%w: idempotency_key must be at most %d bytes and contain no NUL byte", ErrInvalidMCPWrite, maxIdempotencyKeyBytes)
+	if !validText(key, MaxIdempotencyKeyBytes) {
+		return fmt.Errorf("%w: idempotency_key must be at most %d bytes and contain no NUL byte", ErrInvalidMCPWrite, MaxIdempotencyKeyBytes)
 	}
 	return nil
 }

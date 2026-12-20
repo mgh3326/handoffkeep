@@ -98,7 +98,7 @@ func registerOperatorTools(s *gmcp.Server, service api.Service, p principal) {
 	}, o.decisionAnswer)
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "decision_answer_batch",
-		Description: "Answer one to twenty open hk decision requests in one call. request_ids holds 1 to 20 distinct non-empty request ids; option or text applies to every request, with an optional note. Each request is answered in input order through the same store path and validation as decision_answer, and each item is independent: a refusal does not stop or roll back the other items. Returns results in input order with answered and refused counts; each ok item carries its result and task {id, state, console_url}, and each refused item carries its error. Pass idempotency_key to make a retry safe: request R uses key <idempotency_key>/<R>, so a retry replays each item's first result and an item that failed before can be retried. Each item writes its own mcp_write_audit row under tool decision_answer. Provenance fields (provenance, operator_quote, decision_ref) are not accepted: an operator_only request gets the same refusal as decision_answer without provenance and stays open, so answer it with decision_answer and the operator's words.",
+		Description: "Answer one to twenty open hk decision requests in one call. request_ids holds 1 to 20 distinct non-empty request ids; option or text applies to every request, with an optional note. Each request is answered in input order through the same store path and validation as decision_answer, and each item is independent: a refusal does not stop or roll back the other items. Returns results in input order with answered and refused counts; each ok item carries its result and task {id, state, console_url}, and each refused item carries its error. Pass idempotency_key to make a retry safe: request R uses key <idempotency_key>/<R>, so a retry replays each item's first result and an item that failed before can be retried. An idempotency_key is accepted only when <idempotency_key>/<request id> is at most 128 bytes for every request id; otherwise the whole call is refused before any item is answered. Each item writes its own mcp_write_audit row under tool decision_answer. Provenance fields (provenance, operator_quote, decision_ref) are not accepted: an operator_only request gets the same refusal as decision_answer without provenance and stays open, so answer it with decision_answer and the operator's words.",
 		Annotations: writeAnnotations(),
 	}, o.decisionAnswerBatch)
 	gmcp.AddTool(s, &gmcp.Tool{
@@ -940,7 +940,7 @@ type decisionAnswerBatchInput struct {
 	Option         string   `json:"option,omitempty" jsonschema:"Option key applied to every request, one of the request's option keys (A to F); example A. Optional when text is given; one of option or text is required."`
 	Text           string   `json:"text,omitempty" jsonschema:"Free-text answer applied to every request; example A로 진행해. Optional when option is given; one of option or text is required."`
 	Note           string   `json:"note,omitempty" jsonschema:"Optional note appended to the answer text after a blank line on every request, the same as decision_answer's note."`
-	IdempotencyKey string   `json:"idempotency_key,omitempty" jsonschema:"Optional idempotency key for a safe retry; request R uses the key <idempotency_key>/<R>, so a retry replays each item's first result and an item that failed before can be retried; example batch-1."`
+	IdempotencyKey string   `json:"idempotency_key,omitempty" jsonschema:"Optional idempotency key for a safe retry; request R uses the key <idempotency_key>/<R>, so a retry replays each item's first result and an item that failed before can be retried. <idempotency_key>/<request id> must be at most 128 bytes for every request id, or the whole call is refused before any item is answered; example batch-1."`
 }
 
 func (o operatorTools) decisionAnswerBatch(ctx context.Context, _ *gmcp.CallToolRequest, in decisionAnswerBatchInput) (*gmcp.CallToolResult, any, error) {
@@ -965,6 +965,14 @@ func (o operatorTools) decisionAnswerBatch(ctx context.Context, _ *gmcp.CallTool
 		return nil, nil, err
 	}
 	key := strings.TrimSpace(in.IdempotencyKey)
+	if key != "" {
+		for _, id := range ids {
+			itemKey := key + "/" + id
+			if err := store.CheckIdempotencyKey(itemKey); err != nil {
+				return nil, nil, fmt.Errorf("idempotency_key is too long for this batch: %s must be at most %d bytes for every request id", itemKey, store.MaxIdempotencyKeyBytes)
+			}
+		}
+	}
 	results := make([]map[string]any, 0, len(ids))
 	answered, refused := 0, 0
 	for _, id := range ids {
