@@ -90,7 +90,7 @@ battery-spawn writes refuse them.
 | Fleet | Inspect quota, host/account presence and recent placement attempts | — | — | GET /v1/quota/accounts/{key}/latest, GET /v1/quota/presence, GET /v1/placements | — | fleet_capacity | Operator, bearer, MCP bearer/Access | None (read) | n/a | internal/mcp/fleet_capacity_test.go |
 | Relay | Compose one lane event | — | retired with the legacy console (hk 4429) | POST /v1/relay/events | — | — | bearer (API) | relay event row | A new event is a new record; delivery is tracked separately | internal/ui/routes_test.go |
 | Meta | Describe the task state machine | — | State labels and transitions are rendered in the console | — | — | task_states | MCP bearer/Access; local stdio | None (read) | n/a | internal/mcp/meta_test.go |
-| Dots | Start a dots request and reply on its run (START, PROGRESS, BLOCKED, QUESTION, RESULT) | — | — | — | — | dots_inbox, dots_reply | MCP chatgpt channel only; writes off unless HANDOFFKEEP_DOTS_REPLY_WRITES=on | dots-hk-chatgpt and dots-run-token task_events; dots_run_tokens rows (token history) | A takeover supersedes the run token and is recorded; replies are append-only | internal/store/dots_run_token_test.go, internal/store/dots_reply_test.go, internal/mcp/dots_run_token_test.go |
+| Dots | Start a dots request and reply on its run (START, PROGRESS, BLOCKED, QUESTION, RESULT) | — | — | — | — | dots_inbox, dots_reply; agent_inbox, agent_reply (same tools under their service-neutral names, hk 9406) | MCP chatgpt channel only; writes off unless HANDOFFKEEP_DOTS_REPLY_WRITES=on | dots-hk-chatgpt and dots-run-token task_events; dots_run_tokens rows (token history) | A takeover supersedes the run token and is recorded; replies are append-only | internal/store/dots_run_token_test.go, internal/store/dots_reply_test.go, internal/mcp/dots_run_token_test.go |
 
 ## MCP follow-up list
 
@@ -172,6 +172,8 @@ because that path has an authenticated principal.
 | task_wait | write | HTTP | Hand wait on a task: operator, lane, task, pr, ci or external (hk 5128) |
 | task_unwait | write | HTTP | End a hand wait by its wait id (hk 5128) |
 | lane_look | write | HTTP | Record that a design lane looked at its lane_check notice, which stops the repeat until the findings change (hk 5201) |
+| agent_inbox | read | HTTP | Dots inbox for the calling verified service; same handler as dots_inbox (hk 9406) |
+| agent_reply | write | HTTP | Dots reply for the calling verified service; same handler as dots_reply (hk 9406) |
 
 Read tools set `readOnlyHint: true`. The write tools (`put_checkpoint`,
 `put_document`, `attachment_put`, `attachment_upload_begin`, `attachment_upload_complete`, `attachment_put_from_path`, `decision_answer`,
@@ -181,7 +183,9 @@ answering the task's request; the rest add records. `task_update` (hk 3465)
 also moves a task's state, lane, priority and labels.
 
 After the baseline, `dots_inbox` lists hk dots requests over HTTP and
-`dots_reply` records a reply and its task state change over HTTP. See
+`dots_reply` records a reply and its task state change over HTTP. hk 9406
+registers `agent_inbox` and `agent_reply` as the service-neutral names for the
+same handlers, inputs and annotations. See
 [MCP for ChatGPT](mcp.md#dots-requests) for the write switch and reply kinds.
 
 `task_get`, `task_comments`, `task_events` and `changes_since` are the four
