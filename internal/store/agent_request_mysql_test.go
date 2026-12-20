@@ -139,16 +139,13 @@ func TestAgentRequestGuardrailsMySQL(t *testing.T) {
 	if _, _, err := s.CreateAgentRequest(ctx, MCPServiceMuse, blockedIn, write(MCPServiceMuse, blockedIn.IdempotencyKey)); !errors.Is(err, ErrDotsRequestInvalid) || !strings.HasPrefix(err.Error(), ErrDotsRequestInvalid.Error()+": agent_send_rate_limit:") {
 		t.Fatalf("21st send err=%v, want agent_send_rate_limit", err)
 	}
-	if _, err := s.db().Exec(ctx, s.q(
-		`UPDATE tasks SET created_at=$1 WHERE created_by=$2`,
-		`UPDATE tasks SET created_at=? WHERE created_by=?`),
-		time.Now().UTC().Add(-(agentSendRateWindow + time.Hour)), agentSendCreator(MCPServiceMuse)); err != nil {
-		t.Fatal(err)
-	}
-	// The tasks trigger writes a sync_log row per updated task with no
-	// sync_id, which only the store's own sync path assigns. This database is
-	// this test's alone, so remove the pending rows the raw backdate left.
-	if _, err := s.db().Exec(ctx, "DELETE FROM sync_log WHERE sync_id IS NULL"); err != nil {
+	if err := s.mysqlWriteTransaction(ctx, func(tx transaction) error {
+		_, err := tx.Exec(ctx, s.q(
+			`UPDATE tasks SET created_at=$1 WHERE created_by=$2`,
+			`UPDATE tasks SET created_at=? WHERE created_by=?`),
+			time.Now().UTC().Add(-(agentSendRateWindow + time.Hour)), agentSendCreator(MCPServiceMuse))
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	afterRateIn := agentRequestInput(project, "MySQL rate request after window", "mysql-guard-rate-"+n+"-after")
