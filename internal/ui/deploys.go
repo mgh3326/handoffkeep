@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"net/http"
 	"regexp"
 	"sort"
@@ -151,18 +152,20 @@ func (h *Handler) deployPending(w http.ResponseWriter, r *http.Request) {
 	writeBoardJSON(w, response)
 }
 
-// pendingDeploys assembles the deploy-pending document. Both
-// /ui/api/deploy-pending and /ui/api/attention serve from it.
-func (h *Handler) pendingDeploys(r *http.Request) (deployPendingResponse, error) {
+// buildPendingDeploys assembles the deploy-pending document from the store.
+// pendingDeploys' cache calls it at most once per deployPendingTTL on a
+// cancellation-free context with the build time the cache records.
+func (h *Handler) buildPendingDeploys(ctx context.Context, now time.Time) (deployPendingResponse, error) {
+	src := h.deployPendingSource()
 	// Fetch one row past the bound: "returned full" must mean an event was
 	// actually left unscanned. At exactly the bound nothing was omitted and
 	// no truncation warning is owed.
-	events, err := h.store.ListMergedTaskEvents(r.Context(), deployEventsLimit+1)
+	events, err := src.ListMergedTaskEvents(ctx, deployEventsLimit+1)
 	if err != nil {
 		return deployPendingResponse{}, err
 	}
 	response := deployPendingResponse{
-		GeneratedAt: time.Now().UTC(),
+		GeneratedAt: now.UTC(),
 		PRSource:    "refs.pr",
 		Services:    []deployServiceView{},
 	}
@@ -170,7 +173,7 @@ func (h *Handler) pendingDeploys(r *http.Request) (deployPendingResponse, error)
 	if scanCapped {
 		events = events[:deployEventsLimit]
 	}
-	services, err := h.store.ListDeployServices(r.Context())
+	services, err := src.ListDeployServices(ctx)
 	if err != nil {
 		return deployPendingResponse{}, err
 	}
@@ -186,11 +189,11 @@ func (h *Handler) pendingDeploys(r *http.Request) (deployPendingResponse, error)
 		active = append(active, svc)
 		prefixes = append(prefixes, svc.RecordPrefixes...)
 	}
-	pages, err := h.store.ListDeployRecordsByPrefix(r.Context(), prefixes, deployDocsHardCap)
+	pages, err := src.ListDeployRecordsByPrefix(ctx, prefixes, deployDocsHardCap)
 	if err != nil {
 		return deployPendingResponse{}, err
 	}
-	lags, err := h.store.DeployLagStatuses(r.Context(), active)
+	lags, err := src.DeployLagStatuses(ctx, active)
 	if err != nil {
 		return deployPendingResponse{}, err
 	}
