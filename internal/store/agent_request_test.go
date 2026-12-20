@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 func agentRequestWrite(service, key string) MCPWrite {
@@ -446,5 +447,243 @@ func TestAgentRequestSettledDoesNotCountTowardCap(t *testing.T) {
 	task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, next, agentRequestWrite(MCPServiceDots, next.IdempotencyKey))
 	if err != nil || replayed || task.ID == 0 {
 		t.Fatalf("request after settle replayed=%v task=%+v err=%v", replayed, task, err)
+	}
+}
+
+// agentRequestStart starts task as service through the ordinary START reply.
+func agentRequestStart(t *testing.T, s *Store, service string, taskID int64, key string) {
+	t.Helper()
+	current, found, err := s.GetTask(t.Context(), taskID)
+	if err != nil || !found {
+		t.Fatalf("task %d for START found=%v err=%v", taskID, found, err)
+	}
+	revision := current.UpdatedAt
+	if _, err := s.ReplyDots(t.Context(), "operator:agentreq@example.com", "chatgpt", service, DotsReplyInput{
+		TaskID: taskID, Kind: "START", Body: "Starting", IdempotencyKey: key, ExpectedUpdatedAt: &revision,
+	}); err != nil {
+		t.Fatalf("START task %d as %s: %v", taskID, service, err)
+	}
+}
+
+// TestAgentRequestHopLimit proves a service holding a started open request
+// another agent sent it cannot send one of its own until that request settles;
+// an unstarted incoming request does not block it.
+func TestAgentRequestHopLimit(t *testing.T) {
+	s := schemaStore(t, "agent_request_hop")
+	ctx := t.Context()
+	project, design := "agentreq-hop-proj", "agentreq-hop-design"
+	dotsNoteProject(t, s, project, design)
+
+	incomingIn := agentRequestInput(project, "Incoming to duet", "agentreq-hop-in")
+	incoming, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, incomingIn, agentRequestWrite(MCPServiceDots, incomingIn.IdempotencyKey))
+	if err != nil || replayed {
+		t.Fatalf("incoming replayed=%v err=%v", replayed, err)
+	}
+
+	duetIn := agentRequestInput(project, "Duet before start", "agentreq-hop-duet-first")
+	duetIn.TargetService = MCPServiceDots
+	first, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDuet, duetIn, agentRequestWrite(MCPServiceDuet, duetIn.IdempotencyKey))
+	if err != nil || replayed {
+		t.Fatalf("duet send before START replayed=%v err=%v", replayed, err)
+	}
+
+	agentRequestStart(t, s, MCPServiceDuet, incoming.ID, "agentreq-hop-start")
+
+	blockedIn := agentRequestInput(project, "Duet while started", "agentreq-hop-duet-blocked")
+	blockedIn.TargetService = MCPServiceDots
+	if _, _, err := s.CreateAgentRequest(ctx, MCPServiceDuet, blockedIn, agentRequestWrite(MCPServiceDuet, blockedIn.IdempotencyKey)); !errors.Is(err, ErrDotsRequestInvalid) || !strings.HasPrefix(err.Error(), ErrDotsRequestInvalid.Error()+": agent_send_hop_limit:") {
+		t.Fatalf("duet send while incoming is started err=%v, want agent_send_hop_limit", err)
+	}
+	var tasks int
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=$1`, project).Scan(&tasks); err != nil {
+		t.Fatal(err)
+	}
+	if tasks != 2 {
+		t.Fatalf("tasks after hop refusal = %d, want 2 (incoming and duet's first send)", tasks)
+	}
+
+	if _, err := s.TransitionTask(ctx, incoming.ID, StateDropped, "tester", "settled for hop test", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	afterIn := agentRequestInput(project, "Duet after settle", "agentreq-hop-duet-after")
+	afterIn.TargetService = MCPServiceDots
+	after, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDuet, afterIn, agentRequestWrite(MCPServiceDuet, afterIn.IdempotencyKey))
+	if err != nil || replayed || after.ID == 0 || after.CreatedBy != "agent:duet" {
+		t.Fatalf("duet send after settle replayed=%v task=%+v err=%v", replayed, after, err)
+	}
+	if after.ID == first.ID {
+		t.Fatalf("send after settle returned first task %d", first.ID)
+	}
+}
+
+// TestAgentRequestHopLimitSessionDoesNotBlock proves a started open request a
+// session filed does not block the target service from sending.
+func TestAgentRequestHopLimitSessionDoesNotBlock(t *testing.T) {
+	s := schemaStore(t, "agent_request_hop_session")
+	ctx := t.Context()
+	project, design := "agentreq-hopsess-proj", "agentreq-hopsess-design"
+	dotsNoteProject(t, s, project, design)
+
+	sessionIn := DotsRequestInput{
+		Title: "Session request to duet", Body: "Please handle this request.", Project: project,
+		RequesterLane: design, TargetService: MCPServiceDuet, IdempotencyKey: "agentreq-hopsess-in",
+	}
+	sessionTask, err := s.CreateDotsRequest(ctx, "operator:agentreq-session@example.com", sessionIn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sessionTask.CreatedBy != "operator:agentreq-session@example.com" || sessionTask.TargetService == nil || *sessionTask.TargetService != MCPServiceDuet {
+		t.Fatalf("session task = %+v", sessionTask)
+	}
+	agentRequestStart(t, s, MCPServiceDuet, sessionTask.ID, "agentreq-hopsess-start")
+
+	duetIn := agentRequestInput(project, "Duet after session start", "agentreq-hopsess-duet")
+	duetIn.TargetService = MCPServiceDots
+	task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDuet, duetIn, agentRequestWrite(MCPServiceDuet, duetIn.IdempotencyKey))
+	if err != nil || replayed || task.ID == 0 || task.CreatedBy != "agent:duet" {
+		t.Fatalf("duet send after started session request replayed=%v task=%+v err=%v", replayed, task, err)
+	}
+}
+
+// TestAgentRequestRateLimit proves the 21st send in a rolling 24 hours is
+// refused, a replay of an earlier key still returns the first task at the
+// limit, and a send after the window succeeds.
+func TestAgentRequestRateLimit(t *testing.T) {
+	s := schemaStore(t, "agent_request_rate")
+	ctx := t.Context()
+	project, design := "agentreq-rate-proj", "agentreq-rate-design"
+	dotsNoteProject(t, s, project, design)
+
+	var first Task
+	var firstInput DotsRequestInput
+	for i := range agentSendRateLimit {
+		in := agentRequestInput(project, fmt.Sprintf("Rate request %d", i), fmt.Sprintf("agentreq-rate-%d", i))
+		task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+		if err != nil || replayed {
+			t.Fatalf("rate request %d replayed=%v err=%v", i, replayed, err)
+		}
+		if i == 0 {
+			first, firstInput = task, in
+		}
+		// Settle each request so the open-request cap never triggers.
+		if _, err := s.TransitionTask(ctx, task.ID, StateDropped, "tester", "settled for rate test", nil, ""); err != nil {
+			t.Fatalf("settle rate request %d: %v", i, err)
+		}
+	}
+
+	blockedIn := agentRequestInput(project, "Rate request 20", "agentreq-rate-20")
+	if _, _, err := s.CreateAgentRequest(ctx, MCPServiceDots, blockedIn, agentRequestWrite(MCPServiceDots, blockedIn.IdempotencyKey)); !errors.Is(err, ErrDotsRequestInvalid) || !strings.HasPrefix(err.Error(), ErrDotsRequestInvalid.Error()+": agent_send_rate_limit:") {
+		t.Fatalf("21st send err=%v, want agent_send_rate_limit", err)
+	}
+	var tasks, audits int
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=$1`, project).Scan(&tasks); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM mcp_write_audit WHERE author=$1`, MCPServiceDots).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if tasks != agentSendRateLimit || audits != agentSendRateLimit {
+		t.Fatalf("after refused 21st send tasks=%d audits=%d, want %d each", tasks, audits, agentSendRateLimit)
+	}
+
+	replayed, wasReplay, err := s.CreateAgentRequest(ctx, MCPServiceDots, firstInput, agentRequestWrite(MCPServiceDots, firstInput.IdempotencyKey))
+	if err != nil || !wasReplay || replayed.ID != first.ID {
+		t.Fatalf("replay at rate limit wasReplay=%v task=%+v want id %d err=%v", wasReplay, replayed, first.ID, err)
+	}
+
+	// Rows older than the rolling window no longer count.
+	if _, err := s.db().Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE created_by=$1`,
+		agentSendCreator(MCPServiceDots), time.Now().UTC().Add(-(agentSendRateWindow + time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	afterIn := agentRequestInput(project, "Rate request after window", "agentreq-rate-after")
+	after, wasReplay, err := s.CreateAgentRequest(ctx, MCPServiceDots, afterIn, agentRequestWrite(MCPServiceDots, afterIn.IdempotencyKey))
+	if err != nil || wasReplay || after.ID == 0 {
+		t.Fatalf("send after rate window wasReplay=%v task=%+v err=%v", wasReplay, after, err)
+	}
+}
+
+// TestAgentRequestReplayAtLimits proves a replay is answered before the
+// second-hop limit and returns the first task without writing anything.
+func TestAgentRequestReplayAtLimits(t *testing.T) {
+	s := schemaStore(t, "agent_request_replay_limits")
+	ctx := t.Context()
+	project, design := "agentreq-replay-limits-proj", "agentreq-replay-limits-design"
+	dotsNoteProject(t, s, project, design)
+
+	incomingIn := agentRequestInput(project, "Hop incoming", "agentreq-replay-hop-in")
+	incoming, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, incomingIn, agentRequestWrite(MCPServiceDots, incomingIn.IdempotencyKey))
+	if err != nil || replayed {
+		t.Fatalf("incoming replayed=%v err=%v", replayed, err)
+	}
+	duetIn := agentRequestInput(project, "Duet first send", "agentreq-replay-hop-duet")
+	duetIn.TargetService = MCPServiceDots
+	first, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDuet, duetIn, agentRequestWrite(MCPServiceDuet, duetIn.IdempotencyKey))
+	if err != nil || replayed {
+		t.Fatalf("duet first send replayed=%v err=%v", replayed, err)
+	}
+	agentRequestStart(t, s, MCPServiceDuet, incoming.ID, "agentreq-replay-hop-start")
+
+	newIn := agentRequestInput(project, "Duet blocked", "agentreq-replay-hop-new")
+	newIn.TargetService = MCPServiceDots
+	if _, _, err := s.CreateAgentRequest(ctx, MCPServiceDuet, newIn, agentRequestWrite(MCPServiceDuet, newIn.IdempotencyKey)); !errors.Is(err, ErrDotsRequestInvalid) || !strings.HasPrefix(err.Error(), ErrDotsRequestInvalid.Error()+": agent_send_hop_limit:") {
+		t.Fatalf("duet new send at hop limit err=%v, want agent_send_hop_limit", err)
+	}
+	again, wasReplay, err := s.CreateAgentRequest(ctx, MCPServiceDuet, duetIn, agentRequestWrite(MCPServiceDuet, duetIn.IdempotencyKey))
+	if err != nil || !wasReplay || again.ID != first.ID {
+		t.Fatalf("hop replay wasReplay=%v task=%+v want id %d err=%v", wasReplay, again, first.ID, err)
+	}
+	var tasks, audits int
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=$1`, project).Scan(&tasks); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM mcp_write_audit WHERE author IN ($1,$2)`, MCPServiceDots, MCPServiceDuet).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if tasks != 2 || audits != 2 {
+		t.Fatalf("after hop replay tasks=%d audits=%d, want 2 each", tasks, audits)
+	}
+}
+
+// TestAgentRequestReplayAtRateLimit proves a replay at the rate limit returns
+// the first task and writes nothing.
+func TestAgentRequestReplayAtRateLimit(t *testing.T) {
+	s := schemaStore(t, "agent_request_replay_rate")
+	ctx := t.Context()
+	project, design := "agentreq-replay-rate-proj", "agentreq-replay-rate-design"
+	dotsNoteProject(t, s, project, design)
+
+	var first Task
+	var firstInput DotsRequestInput
+	for i := range agentSendRateLimit {
+		in := agentRequestInput(project, fmt.Sprintf("Replay rate request %d", i), fmt.Sprintf("agentreq-replay-rate-%d", i))
+		task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
+		if err != nil || replayed {
+			t.Fatalf("rate request %d replayed=%v err=%v", i, replayed, err)
+		}
+		if i == 0 {
+			first, firstInput = task, in
+		}
+		if _, err := s.TransitionTask(ctx, task.ID, StateDropped, "tester", "settled for replay rate test", nil, ""); err != nil {
+			t.Fatalf("settle rate request %d: %v", i, err)
+		}
+	}
+	blockedIn := agentRequestInput(project, "Replay rate request 20", "agentreq-replay-rate-20")
+	if _, _, err := s.CreateAgentRequest(ctx, MCPServiceDots, blockedIn, agentRequestWrite(MCPServiceDots, blockedIn.IdempotencyKey)); !errors.Is(err, ErrDotsRequestInvalid) || !strings.HasPrefix(err.Error(), ErrDotsRequestInvalid.Error()+": agent_send_rate_limit:") {
+		t.Fatalf("21st send err=%v, want agent_send_rate_limit", err)
+	}
+	again, wasReplay, err := s.CreateAgentRequest(ctx, MCPServiceDots, firstInput, agentRequestWrite(MCPServiceDots, firstInput.IdempotencyKey))
+	if err != nil || !wasReplay || again.ID != first.ID {
+		t.Fatalf("rate replay wasReplay=%v task=%+v want id %d err=%v", wasReplay, again, first.ID, err)
+	}
+	var tasks, audits int
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=$1`, project).Scan(&tasks); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM mcp_write_audit WHERE author=$1`, MCPServiceDots).Scan(&audits); err != nil {
+		t.Fatal(err)
+	}
+	if tasks != agentSendRateLimit || audits != agentSendRateLimit {
+		t.Fatalf("after rate replay tasks=%d audits=%d, want %d each", tasks, audits, agentSendRateLimit)
 	}
 }
