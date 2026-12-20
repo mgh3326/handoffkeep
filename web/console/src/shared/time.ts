@@ -14,6 +14,14 @@ export function formatDayUTC(iso: string): string {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
 }
 
+/** "YYYY-MM-DD" in KST, or "시각 미상" for an unparsable time. */
+export function formatDayKST(iso: string): string {
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return "시각 미상";
+  const d = new Date(t + 9 * 60 * 60 * 1000);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+}
+
 /** "YYYY-MM-DD HH:MM UTC", or null for an unparsable time. */
 export function formatMinuteUTC(iso: string): string | null {
   const t = Date.parse(iso);

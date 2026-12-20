@@ -1,6 +1,6 @@
 import { TranslatedText } from "../shared/translation";
-import { useEffect, useRef, useState } from "react";
-import { fetchTaskDetail, fetchTaskComments, fetchTaskAttachments, HttpError } from "../shared/boardApi";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { CommentWriteError, fetchTaskDetail, fetchTaskComments, fetchTaskAttachments, HttpError, postTaskComment, readCsrfToken, taskActionMessage } from "../shared/boardApi";
 import type { BoardAttachment, BoardComment, BoardDetail } from "../shared/boardTypes";
 import { stateLabel } from "../shared/states";
 import { formatMinuteKST } from "../shared/time";
@@ -22,6 +22,54 @@ function duration(start?: string | null, end?: string | null): string {
 function Section({ title, truncated, children }: { title: string; truncated?: boolean; children: React.ReactNode }) {
   return <section className="work-section"><h2>{title} {truncated && <small>100+</small>}</h2>{children}</section>;
 }
+
+function commentErrorMessage(error: unknown): string {
+  if (error instanceof CommentWriteError) {
+    const message = taskActionMessage(error.code);
+    return message === "저장하지 못했습니다." && error.code !== "" ? `${message} (${error.code})` : message;
+  }
+  return "저장하지 못했습니다. 잠시 후 다시 시도하세요.";
+}
+
+/** Adds a comment to the task's timeline. The button waits while a write is
+ * in flight or the text is blank; a failed write keeps the text so it can be
+ * retried after the error is read. */
+function CommentForm({ id, onPosted }: { id: number; onPosted: () => void }) {
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (sending || text.trim() === "") return;
+    const csrf = readCsrfToken();
+    if (!csrf) {
+      setError(taskActionMessage("missing_csrf"));
+      return;
+    }
+    setSending(true);
+    setError("");
+    try {
+      await postTaskComment(id, text, csrf);
+      setText("");
+      onPosted();
+    } catch (err) {
+      setError(commentErrorMessage(err));
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <form className="work-comment-form" onSubmit={event => void submit(event)}>
+      <label htmlFor={`work-comment-${id}`}>코멘트</label>
+      <textarea id={`work-comment-${id}`} className="hk-input" value={text} onChange={event => setText(event.target.value)} />
+      <button type="submit" className="hk-button hk-button--primary" disabled={sending || text.trim() === ""}>
+        {sending ? "등록 중" : "코멘트 등록"}
+      </button>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  );
+}
+
 export function TaskRecord({ id }: { id: number }) {
   const [comments, setComments] = useState<BoardComment[]>([]);
   const [attachments, setAttachments] = useState<BoardAttachment[]>([]);
@@ -72,6 +120,6 @@ export function TaskRecord({ id }: { id: number }) {
     <Section title="소요 시간"><p>대기: {task.started_at ? duration(task.created_at, task.started_at) : "—"}</p><p>작업: {task.started_at ? `${task.completed_at || task.canceled_at ? "" : "진행 중 "}${duration(task.started_at, task.completed_at || task.canceled_at)}` : "—"}</p>{jobs.map(j => <p key={j.job_id}>{j.job_id}: spawned → ready {j.ready_at ? duration(j.spawned_at, j.ready_at) : "—"} · ready → ended {j.ended_at ? duration(j.ready_at, j.ended_at) : "—"}</p>)}{data.dwell.length ? data.dwell.map(d => <p key={d.state}>{stateLabel(d.state)}: {Math.floor(d.seconds / 60)}m</p>) : <p>상태 기록 없음</p>}</Section>
     <Section title="타임라인">{commentsError && <p role="alert">댓글을 불러오지 못했습니다.</p>}{timeline.map(item => item.comment
       ? <div key={item.key} className="work-timeline-comment"><p className="work-timeline-meta">{formatMinuteKST(item.at)} · {item.actor}</p><MarkdownBody compact rawToggle={false} original={item.comment.body} korean={item.comment.body_ko} stale={item.comment.body_ko_stale} /></div>
-      : <p key={item.key}>{formatMinuteKST(item.at)} · {item.actor} · {item.text}</p>)}</Section>
+      : <p key={item.key}>{formatMinuteKST(item.at)} · {item.actor} · {item.text}</p>)}<CommentForm id={id} onPosted={() => setAttempt(n => n + 1)} /></Section>
   </article>;
 }

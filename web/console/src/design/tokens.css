@@ -132,6 +132,8 @@
   --hk-sidebar-width: 216px;
   --hk-properties-width: 248px;
   --hk-reading-width: 660px;
+  /* Task row id column: wide enough for a seven-digit #id in mono. */
+  --hk-id-width: 56px;
   /* In-place attachment media (hk 4787): the bounded thumbnail height, and the
    * taller bound an item may take in the compare view. */
   --hk-media-thumb-height: 160px;

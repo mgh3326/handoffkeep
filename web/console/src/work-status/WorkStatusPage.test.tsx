@@ -224,6 +224,24 @@ describe("WorkStatusPage", () => {
     expect(within(region).getByText("대기 중인 실행 요청이 없습니다.")).toBeTruthy();
   });
 
+  it("shows KST times with the UTC instant in each title", async () => {
+    serve({
+      ...mockWorkStatus,
+      generated_at: "2026-11-12T20:00:00Z",
+      backlog: [{ ...mockWorkStatus.backlog[0], created_at: "2026-11-12T20:00:00Z" }, ...mockWorkStatus.backlog.slice(1)],
+    });
+    render(<WorkStatusPage />);
+    const time = await screen.findByText("2026-11-13 05:00 KST");
+    expect(time.tagName).toBe("TIME");
+    expect(time.getAttribute("title")).toBe("2026-11-12 20:00 UTC");
+    const backlog = screen.getByRole("region", { name: "대기 목록" });
+    const day = within(backlog).getByText("2026-11-13");
+    expect(day.tagName).toBe("TIME");
+    expect(day.getAttribute("title")).toBe("2026-11-12 20:00 UTC");
+    const inWork = screen.getByRole("region", { name: "진행 중인 작업 목록" });
+    expect(within(inWork).getByText("1시간").getAttribute("title")).toBe("2026-11-12 09:00 UTC");
+  });
+
   it("renders backlog list and filters by project", async () => {
     render(<WorkStatusPage />);
     expect(await screen.findByRole("region", { name: "대기 목록" })).toBeTruthy();

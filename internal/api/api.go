@@ -775,6 +775,7 @@ func (s Server) Handler() http.Handler {
 	if s.UI != nil {
 		m.Handle("/ui", s.UI)
 		m.Handle("/ui/", s.UI)
+		m.Handle("/{$}", s.UI)
 	}
 	return v1Handler{mux: m}
 }

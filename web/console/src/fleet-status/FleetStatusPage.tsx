@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { usePoll } from "../shared/usePoll";
-import { formatAge, formatMinuteUTC } from "../shared/time";
+import { formatAge, formatMinuteKST, formatMinuteUTC } from "../shared/time";
 import { Mono } from "../shared/ui/Mono";
 import { BatterySpawnError, loadFleetStatus, setBatterySpawn } from "./api";
 import type {
@@ -111,7 +111,7 @@ function formatPct(pct: number | null): string {
 
 function formatInstant(iso: string | undefined): string {
   if (!iso) return "";
-  return formatMinuteUTC(iso) ?? iso;
+  return formatMinuteKST(iso) ?? iso;
 }
 
 /** Count of parked entries per host; a request with host "" belongs to none. */
@@ -153,7 +153,7 @@ function powerChipClass(source: string): string {
 }
 
 function powerTitle(iso: string | undefined): string {
-  return iso ? formatInstant(iso) : "전원 보고 시각 없음";
+  return iso ? formatMinuteUTC(iso) ?? iso : "전원 보고 시각 없음";
 }
 
 /** One host's live power, merged by machine id. A failed read is its own
@@ -349,8 +349,8 @@ function ParkedRow({ entry }: { entry: FleetStatusParked }) {
         <span className="hk-chip hk-chip--input">{reason.label}</span>
         {reason.detail ? <Mono className="fs-parked-detail">{reason.detail}</Mono> : null}
         {entry.urgent ? <span className="hk-chip hk-chip--failed">긴급</span> : null}
-        <time className="fs-parked-since" dateTime={entry.since}>
-          {formatMinuteUTC(entry.since) ?? entry.since}
+        <time className="fs-parked-since" dateTime={entry.since} title={formatMinuteUTC(entry.since) ?? entry.since}>
+          {formatInstant(entry.since)}
         </time>
       </div>
       <div className="fs-parked-meta">
@@ -440,13 +440,13 @@ function QuotaRow({ row, snapAge, tiers }: { row: FleetStatusQuota; snapAge: num
               <span className="fs-window-pct">
                 <Mono>{formatPct(w.used_pct)}</Mono>
               </span>
-              {w.resets_at ? <span className="fs-window-reset">초기화 {formatInstant(w.resets_at)}</span> : null}
+              {w.resets_at ? <span className="fs-window-reset">초기화 <time dateTime={w.resets_at} title={formatMinuteUTC(w.resets_at) ?? w.resets_at}>{formatInstant(w.resets_at)}</time></span> : null}
             </li>
           ))}
         </ul>
       ) : null}
       <footer className="fs-quota-meta">
-        측정 <time dateTime={row.measured_at}>{formatInstant(row.measured_at)}</time> · 경과 {formatAge(age)}
+        측정 <time dateTime={row.measured_at} title={formatMinuteUTC(row.measured_at) ?? row.measured_at}>{formatInstant(row.measured_at)}</time> · 경과 {formatAge(age)}
       </footer>
     </article>
   );
@@ -559,11 +559,11 @@ function SnapshotView({
       <header className="fs-header">
         <h1 className="fs-title">플릿 현황</h1>
         <div className="fs-time">
-          스냅샷 <time dateTime={snapshot.at}>{formatInstant(snapshot.at)}</time> · 경과 {formatAge(snapAge)}
+          스냅샷 <time dateTime={snapshot.at} title={formatMinuteUTC(snapshot.at) ?? snapshot.at}>{formatInstant(snapshot.at)}</time> · 경과 {formatAge(snapAge)}
           {updatedAt ? (
             <>
               {" "}
-              · 기록 <time dateTime={updatedAt}>{formatInstant(updatedAt)}</time>
+              · 기록 <time dateTime={updatedAt} title={formatMinuteUTC(updatedAt) ?? updatedAt}>{formatInstant(updatedAt)}</time>
             </>
           ) : null}
         </div>
@@ -571,7 +571,7 @@ function SnapshotView({
       {refreshFailed ? (
         <p className="fs-stale" role="alert">
           갱신 실패 · 마지막 확인{" "}
-          {lastOkIso ? <time dateTime={lastOkIso}>{formatMinuteUTC(lastOkIso) ?? lastOkIso}</time> : "—"}
+          {lastOkIso ? <time dateTime={lastOkIso} title={formatMinuteUTC(lastOkIso) ?? lastOkIso}>{formatInstant(lastOkIso)}</time> : "—"}
           {" "}· 아래 값은 마지막 스냅샷 기준입니다.
         </p>
       ) : null}

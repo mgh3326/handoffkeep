@@ -140,6 +140,24 @@ describe("FleetStatusPage", () => {
     expect(within(plan).getByText("가능한 호스트 없음")).toBeTruthy();
   });
 
+  it("shows KST times with the UTC instant in each title", async () => {
+    serve(withSnapshot(goldenSnapshot));
+    render(<FleetStatusPage />);
+
+    const quota = await screen.findByRole("region", { name: "호스트별 쿼터" });
+    const measured = within(quota).getByText("2026-11-15 20:58 KST");
+    expect(measured.tagName).toBe("TIME");
+    expect(measured.getAttribute("title")).toBe("2026-11-15 11:58 UTC");
+    const reset = within(quota).getByText("2026-11-16 00:00 KST");
+    expect(reset.tagName).toBe("TIME");
+    expect(reset.getAttribute("title")).toBe("2026-11-15 15:00 UTC");
+    const headerTimes = screen.getAllByText("2026-11-15 21:00 KST");
+    expect(headerTimes.length).toBeGreaterThanOrEqual(2);
+    expect(headerTimes[0].tagName).toBe("TIME");
+    expect(headerTimes[0].getAttribute("title")).toBe("2026-11-15 12:00 UTC");
+    expect(headerTimes[1].getAttribute("title")).toBe("2026-11-15 12:00 UTC");
+  });
+
   it("marks a stale quota reading and carries the plan's tier onto its row", async () => {
     const stale = {
       ...goldenSnapshot,
@@ -483,7 +501,9 @@ describe("FleetStatusPage parked spawn requests", () => {
     expect(within(section).getByText("athk7274-aside-runner")).toBeTruthy();
     expect(within(section).getByRole("link", { name: "작업 #7274" }).getAttribute("href")).toBe("/ui/tasks/7274");
     expect(within(section).getByText("auto_trader-design")).toBeTruthy();
-    expect(within(section).getByText("2026-11-29 05:10 UTC")).toBeTruthy();
+    const since = within(section).getByText("2026-11-29 14:10 KST");
+    expect(since.tagName).toBe("TIME");
+    expect(since.getAttribute("title")).toBe("2026-11-29 05:10 UTC");
     expect(within(section).queryByText("긴급")).toBeNull();
 
     const hosts = screen.getByRole("region", { name: "호스트" });

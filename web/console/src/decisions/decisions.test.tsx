@@ -183,6 +183,22 @@ it("A7 repeated confirmation sends one request", async () => {
   expect(screen.getByText("전송 중")).toBeTruthy();
   finish(response({ result: "answered" }));
 });
+it("A7b dispatches hk-task-changed after a successful answer", async () => {
+  fetcher.mockImplementation((_path, init) =>
+    init?.method === "POST"
+      ? Promise.resolve(response({ result: "answered" }))
+      : Promise.resolve(response(detail)),
+  );
+  const changed = vi.fn();
+  window.addEventListener("hk-task-changed", changed);
+  try {
+    await sheet();
+    fireEvent.click(screen.getByRole("button", { name: "답변 보내기" }));
+    await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+  } finally {
+    window.removeEventListener("hk-task-changed", changed);
+  }
+});
 it("A8 network failure requires checking before retry with the same body", async () => {
   fetcher.mockImplementation((_path, init) =>
     init?.method === "POST"

@@ -195,6 +195,9 @@ export function DecisionPage({ id }: { id: string }) {
       const accepted =
         (response.status === 200 && response.result === "answered") ||
         (response.status === 202 && response.result === "pending_confirmation");
+      if (accepted) {
+        window.dispatchEvent(new CustomEvent("hk-task-changed"));
+      }
       if (knownConflict || accepted) await fetchDetail();
       setResult(response.result);
       setRawResult(response.raw);

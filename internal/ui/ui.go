@@ -149,6 +149,28 @@ func (h *Handler) assetURL(p string) string {
 	return p + "?v=" + url.QueryEscape(h.assetVersion)
 }
 
+// redirectLocation maps the console's two slashed entry paths to their one
+// canonical form. API and static routes keep their slash and are never
+// redirected; the query string is preserved verbatim.
+func redirectLocation(r *http.Request) (string, bool) {
+	p := r.URL.Path
+	var target string
+	switch {
+	case p == "/" || p == "/ui/":
+		target = "/ui"
+	case strings.HasPrefix(p, "/ui/api/"), strings.HasPrefix(p, "/ui/static/"):
+		return "", false
+	case strings.HasPrefix(p, "/ui/") && strings.HasSuffix(p, "/"):
+		target = strings.TrimSuffix(r.URL.EscapedPath(), "/")
+	default:
+		return "", false
+	}
+	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+		target += "?" + r.URL.RawQuery
+	}
+	return target, true
+}
+
 // ServeHTTP keeps the UI authentication and method boundary separate from the
 // existing bearer-token API. Only the explicit UI write routes can reach a
 // mutating operation.
@@ -187,6 +209,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/ui/api/") {
 		h.serveAPI(w, r, identity)
 		return
+	}
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
+		if target, ok := redirectLocation(r); ok {
+			http.Redirect(w, r, target, http.StatusFound)
+			return
+		}
 	}
 	email := identity.Email
 	r = r.WithContext(context.WithValue(r.Context(), shellEmailKey{}, email))
