@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HomeAttention, summarizeQuestion } from "./HomeAttention";
 
@@ -320,4 +320,67 @@ it("keeps the deploy lag banner when a query matches no row (the lagging service
   const banner = screen.getByTestId("home-lag-banner");
   expect(banner.textContent).toContain("배포 지연: auto_trader(main보다 5개 뒤처짐)");
   expect(banner.textContent).toContain("배포 관리");
+});
+
+it("loads task detail only when a task row's 작업 button is activated", async () => {
+  const thirdTask = { ...waitingTask, key: "task:14", id: 14, title: "Third waiting task" };
+  const detail = {
+    task: { id: 12, title: "Review the plan", lane: "desk", kind: "implement", state: "developing", priority: 2, created_by: "operator", created_at: "2026-11-05T00:00:00Z", updated_at: "2026-11-05T01:00:00Z", refs: {} },
+    events: [], dwell: [], participants: { task_ref: "hk:task/12", coverage: "not_collected", segments: [] },
+    origins: [], documents: [], documents_truncated: false, changes: [], jobs: [], origins_truncated: false, changes_truncated: false, jobs_truncated: false,
+  };
+  const detailUrls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/ui/api/work-status")) return new Response(JSON.stringify(defaultWorkStatus));
+    if (/\/ui\/api\/board\/tasks\/\d+$/.test(url)) {
+      detailUrls.push(url);
+      return new Response(JSON.stringify(detail));
+    }
+    return new Response(JSON.stringify(payload({ tasks: { count: 3, awaiting_decision: 2, stalled: 1, items: [waitingTask, stalledTask, thirdTask] } })));
+  }));
+  render(<HomeAttention />);
+  const row = (await screen.findByText("Review the plan")).closest("li");
+  if (!row) throw new Error("missing task row");
+  await waitFor(() => expect(screen.getAllByRole("button", { name: "작업" })).toHaveLength(3));
+  expect(detailUrls).toEqual([]);
+  fireEvent.click(within(row).getByRole("button", { name: "작업" }));
+  await waitFor(() => expect(detailUrls).toEqual(["/ui/api/board/tasks/12"]));
+  expect(await screen.findByRole("button", { name: "작업 #12 메뉴" })).toBeTruthy();
+});
+
+it("shows the alert when task detail fails and retries on the next activation", async () => {
+  const detailUrls: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/ui/api/work-status")) return new Response(JSON.stringify(defaultWorkStatus));
+    if (/\/ui\/api\/board\/tasks\/\d+$/.test(url)) {
+      detailUrls.push(url);
+      return new Response("unavailable", { status: 503 });
+    }
+    return new Response(JSON.stringify(payload()));
+  }));
+  render(<HomeAttention />);
+  const row = (await screen.findByText("Review the plan")).closest("li");
+  if (!row) throw new Error("missing task row");
+  fireEvent.click(within(row).getByRole("button", { name: "작업" }));
+  await waitFor(() => expect(detailUrls).toEqual(["/ui/api/board/tasks/12"]));
+  expect((await within(row).findByRole("alert")).textContent).toBe("작업을 불러오지 못했습니다.");
+  fireEvent.keyDown(within(row).getByRole("button", { name: "작업" }), { key: "Enter" });
+  await waitFor(() => expect(detailUrls).toHaveLength(2));
+});
+
+it("refetches attention after hk-task-changed instead of serving the shared promise", async () => {
+  let attentionCalls = 0;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/ui/api/work-status")) return new Response(JSON.stringify(defaultWorkStatus));
+    if (url === "/ui/api/attention") attentionCalls += 1;
+    return new Response(JSON.stringify(payload()));
+  }));
+  render(<HomeAttention />);
+  await screen.findByText("Review the plan");
+  expect(attentionCalls).toBe(1);
+  act(() => { window.dispatchEvent(new CustomEvent("hk-task-changed")); });
+  await waitFor(() => expect(attentionCalls).toBe(2));
 });

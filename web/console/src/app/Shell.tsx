@@ -9,7 +9,7 @@
 // stylesheet has one fixed name for every page that renders this component.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { loadAttention } from "../home/api";
+import { invalidateAttention, loadAttention } from "../home/api";
 import { usePoll as poll } from "../shared/usePoll";
 import { Icon } from "../shared/Icon";
 import { applyTheme, loadTheme } from "../shared/theme";
@@ -52,11 +52,12 @@ export function Shell({ current, children }: { current: NavKey | null; children:
   const [refresh, setRefresh] = useState(0);
   const load = useCallback(() => loadAttention(), [refresh]);
   const { data } = poll(load, 60_000);
+  const reload = useCallback(() => { invalidateAttention(); setRefresh((value) => value + 1); }, []);
   useEffect(() => {
-    const onChange = () => setRefresh((value) => value + 1);
+    const onChange = () => reload();
     window.addEventListener("hk-task-changed", onChange);
     return () => window.removeEventListener("hk-task-changed", onChange);
-  }, []);
+  }, [reload]);
   const [announcement, setAnnouncement] = useState({ sequence: 0, text: "" });
   const lastBadge = useRef("");
   const [moreOpen, setMoreOpen] = useState(false);
