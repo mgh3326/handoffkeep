@@ -406,7 +406,7 @@ func (s *Store) IssueTaskOrderRequest(ctx context.Context, orderID, by string, i
 		input.RequesterLane = order.TargetLane
 		// An empty key scope is reserved here. Standalone requests always
 		// scope their keys to a nonempty actor.
-		prepared, err := prepareDotsRequest(by, "", input)
+		prepared, err := prepareDotsRequest(by, "", input, true)
 		if err != nil {
 			return err
 		}

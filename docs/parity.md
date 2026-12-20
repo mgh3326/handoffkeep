@@ -176,10 +176,11 @@ because that path has an authenticated principal.
 | lane_look | write | HTTP | Record that a design lane looked at its lane_check notice, which stops the repeat until the findings change (hk 5201) |
 | agent_inbox | read | HTTP | Dots inbox for the calling verified service; same handler as dots_inbox (hk 9406) |
 | agent_reply | write | HTTP | Dots reply for the calling verified service; same handler as dots_reply (hk 9406) |
+| agent_send | write | HTTP | Service request sent by the calling verified service to another service; sending service recorded as requester, design lane notified (hk 9409) |
 
 Read tools set `readOnlyHint: true`. The write tools (`put_checkpoint`,
 `put_document`, `attachment_put`, `attachment_upload_begin`, `attachment_upload_complete`, `attachment_put_from_path`, `decision_answer`, `decision_answer_batch`,
-`task_comment`, `task_intake`) set `readOnlyHint: false` and
+`task_comment`, `task_intake`, `agent_send`) set `readOnlyHint: false` and
 `destructiveHint: false`. Of these, `decision_answer` and `decision_answer_batch` move a task's state by
 answering the task's request; the rest add records. `task_update` (hk 3465)
 also moves a task's state, lane, priority and labels.
