@@ -82,3 +82,17 @@ export interface WorkStatusSummaryResponse {
   generated_at: string;
   summary: WorkStatusSummary;
 }
+
+/** GET /ui/api/work-status?view=status: full page without backlog rows. */
+export interface WorkStatusPageResponse extends WorkStatusResponse {
+  backlog_total: number;
+}
+
+/** GET /ui/api/work-status/backlog: one page of the backlog list. */
+export interface WorkStatusBacklogResponse {
+  generated_at: string;
+  total: number;
+  offset: number;
+  tasks: WorkStatusBacklogTask[];
+  next_offset: number | null;
+}
