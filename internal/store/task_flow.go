@@ -543,17 +543,21 @@ func resolveTransitionTarget(x Task, to string) (transitionAction, string, error
 func (s *Store) transitionTask(ctx context.Context, id int64, in TransitionInput, reopen bool) (x Task, err error) {
 	clearedFlag := false
 	err = s.retryTx(ctx, func() error {
-		clearedFlag = false
+		attemptClearedFlag := false
 		tx, release, err := s.begin(ctx)
 		if err != nil {
 			return err
 		}
 		defer release()
 		defer tx.Rollback(ctx)
-		if x, err = s.transitionTaskTx(ctx, tx, id, in, reopen, &clearedFlag); err != nil {
+		if x, err = s.transitionTaskTx(ctx, tx, id, in, reopen, &attemptClearedFlag); err != nil {
 			return err
 		}
-		return tx.Commit(ctx)
+		if err = tx.Commit(ctx); err != nil {
+			return err
+		}
+		clearedFlag = attemptClearedFlag
+		return nil
 	})
 	if err != nil {
 		return Task{}, err
