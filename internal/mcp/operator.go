@@ -966,9 +966,12 @@ func (o operatorTools) decisionAnswerBatch(ctx context.Context, _ *gmcp.CallTool
 	}
 	key := strings.TrimSpace(in.IdempotencyKey)
 	if key != "" {
+		if strings.ContainsRune(key, 0) {
+			return nil, nil, errors.New("idempotency_key must contain no NUL byte")
+		}
 		for _, id := range ids {
 			itemKey := key + "/" + id
-			if err := store.CheckIdempotencyKey(itemKey); err != nil {
+			if len(itemKey) > store.MaxIdempotencyKeyBytes {
 				return nil, nil, fmt.Errorf("idempotency_key is too long for this batch: %s must be at most %d bytes for every request id", itemKey, store.MaxIdempotencyKeyBytes)
 			}
 		}
