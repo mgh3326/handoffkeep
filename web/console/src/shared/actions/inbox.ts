@@ -2,7 +2,7 @@
 // (./index) describes actions on a task; this one describes triage of an
 // attention item — the row Home and Work show. Both share the contract: one
 // entry per action, with applicable/disabledReason in Korean, so a row, the
-// bulk bar and Cmd-K render from the same list.
+// bulk bar and Cmd-Shift-K render from the same list.
 
 import type { ActionTarget } from "./index";
 

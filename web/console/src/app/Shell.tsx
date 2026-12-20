@@ -15,6 +15,7 @@ import { Icon } from "../shared/Icon";
 import { applyTheme, loadTheme } from "../shared/theme";
 import { Chip } from "../shared/ui/Chip";
 import { OriginalPreference } from "../shared/translation";
+import { GlobalSearch } from "../search/GlobalSearch";
 
 export type NavKey = "home" | "work" | "decisions" | "deploys" | "work-status" | "fleet-status" | "waits";
 
@@ -135,6 +136,7 @@ export function Shell({ current, children }: { current: NavKey | null; children:
       </nav>
       <main className="hk-shell-main">{children}</main>
       <div className="hk-sr-only" aria-live="polite"><span key={announcement.sequence}>{announcement.text}</span></div>
+      <GlobalSearch />
     </div>
   );
 }

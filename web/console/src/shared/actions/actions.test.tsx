@@ -16,7 +16,7 @@ it("lists priority for a focused task and undo restores its previous value", asy
   const fetcher = vi.spyOn(window, "fetch").mockResolvedValueOnce(new Response(JSON.stringify({ previous: 2, priority: 1 }), { status: 200 })).mockResolvedValueOnce(new Response(JSON.stringify({ previous: 1, priority: 2 }), { status: 200 }));
   function Fixture() { const [priority, setPriority] = useState(2); return <><ActionNotices /><div data-action-task="1" className="action-row"><a href="#">작업 P{priority}</a>{priority === 2 && <TaskActions target={{ id: 1, state: "developing", priority }} onPriority={setPriority} />}</div></>; }
   render(<Fixture />); const row = screen.getByRole("link"); row.focus();
-  fireEvent.keyDown(row, { key: "k", metaKey: true }); expect(screen.getByRole("dialog", { name: "명령 팔레트" }).textContent).toContain("우선순위 변경");
+  fireEvent.keyDown(row, { key: "k", metaKey: true, shiftKey: true }); expect(screen.getByRole("dialog", { name: "명령 팔레트" }).textContent).toContain("우선순위 변경");
   fireEvent.click(screen.getByRole("dialog").querySelector("button")!); fireEvent.click(screen.getByRole("menuitemradio", { name: "P1 1" }));
   await screen.findByText("우선순위를 변경했습니다", { exact: false }); expect(screen.getByRole("link").textContent).toContain("P1");
   fireEvent.keyDown(window, { key: "z" }); await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
@@ -87,7 +87,7 @@ it("opens only the action belonging to the focused row or detail for the same ta
   const target = { id: 101, state: "developing", priority: 2 };
   render(<><div data-action-task="101"><a href="#row">행</a><TaskActions compact target={target} onPriority={() => {}} /></div><header data-action-task="101"><a href="#detail">상세</a><TaskActions target={target} onPriority={() => {}} /></header></>);
   const row = screen.getByRole("link", { name: "행" }); row.focus();
-  fireEvent.keyDown(row, { key: "k", metaKey: true });
+  fireEvent.keyDown(row, { key: "k", metaKey: true, shiftKey: true });
   expect(screen.getAllByRole("dialog", { name: "명령 팔레트" })).toHaveLength(1);
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
   row.focus(); fireEvent.keyDown(row, { key: "p" });
