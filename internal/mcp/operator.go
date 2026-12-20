@@ -97,6 +97,11 @@ func registerOperatorTools(s *gmcp.Server, service api.Service, p principal) {
 		Annotations: writeAnnotations(),
 	}, o.decisionAnswer)
 	gmcp.AddTool(s, &gmcp.Tool{
+		Name:        "decision_answer_batch",
+		Description: "Answer one to twenty open hk decision requests in one call. request_ids holds 1 to 20 distinct non-empty request ids; option or text applies to every request, with an optional note. Each request is answered in input order through the same store path and validation as decision_answer, and each item is independent: a refusal does not stop or roll back the other items. Returns results in input order with answered and refused counts; each ok item carries its result and task {id, state, console_url}, and each refused item carries its error. Pass idempotency_key to make a retry safe: request R uses key <idempotency_key>/<R>, so a retry replays each item's first result and an item that failed before can be retried. Each item writes its own mcp_write_audit row under tool decision_answer. Provenance fields (provenance, operator_quote, decision_ref) are not accepted: an operator_only request gets the same refusal as decision_answer without provenance and stays open, so answer it with decision_answer and the operator's words.",
+		Annotations: writeAnnotations(),
+	}, o.decisionAnswerBatch)
+	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "task_comment",
 		Description: "Append one comment to an hk task. Comments are data only: they never change state, priority or lane. The author is the authenticated principal.",
 		Annotations: writeAnnotations(),
@@ -836,13 +841,20 @@ type decisionAnswerInput struct {
 }
 
 func (o operatorTools) decisionAnswer(ctx context.Context, _ *gmcp.CallToolRequest, in decisionAnswerInput) (*gmcp.CallToolResult, any, error) {
-	requestID := strings.TrimSpace(in.RequestID)
-	if requestID == "" {
-		return nil, nil, errors.New("request_id is required")
+	out, err := o.answerDecision(ctx, in)
+	if err != nil {
+		return nil, nil, err
 	}
-	option := strings.TrimSpace(in.Option)
-	text := strings.TrimSpace(in.Text)
-	if note := strings.TrimSpace(in.Note); note != "" {
+	return jsonResult(out)
+}
+
+// decisionAnswerChoice merges the note into the answer text and refuses an
+// answer with neither an option nor text. It is the one validation rule for
+// decision_answer and decision_answer_batch.
+func decisionAnswerChoice(option, text, note string) (string, string, error) {
+	option = strings.TrimSpace(option)
+	text = strings.TrimSpace(text)
+	if note = strings.TrimSpace(note); note != "" {
 		if text == "" {
 			text = note
 		} else {
@@ -850,14 +862,29 @@ func (o operatorTools) decisionAnswer(ctx context.Context, _ *gmcp.CallToolReque
 		}
 	}
 	if option == "" && text == "" {
-		return nil, nil, errors.New("an option or text is required")
+		return "", "", errors.New("an option or text is required")
+	}
+	return option, text, nil
+}
+
+// answerDecision is the single decision_answer write path. decision_answer
+// returns its map as the tool result; decision_answer_batch calls it once per
+// request so each item has the same validation, idempotency and audit row.
+func (o operatorTools) answerDecision(ctx context.Context, in decisionAnswerInput) (map[string]any, error) {
+	requestID := strings.TrimSpace(in.RequestID)
+	if requestID == "" {
+		return nil, errors.New("request_id is required")
+	}
+	option, text, err := decisionAnswerChoice(in.Option, in.Text, in.Note)
+	if err != nil {
+		return nil, err
 	}
 	// The write is keyed by the caller's idempotency key (optional): a repeat
 	// with the same key and answer replays the first result, and every answer
 	// writes its mcp_write_audit row in the same transaction.
 	write, err := o.write(toolDecisionAnswer, strings.TrimSpace(in.IdempotencyKey))
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	eventKey := ""
 	if write.Key != "" {
@@ -874,19 +901,19 @@ func (o operatorTools) decisionAnswer(ctx context.Context, _ *gmcp.CallToolReque
 		EventKey: eventKey, Audit: &write, Service: o.principal.Service, ViaMCP: true,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if out.Refusal != nil {
-		return nil, nil, out.Refusal
+		return nil, out.Refusal
 	}
 	if out.Result == store.DecisionResultPendingConfirmation {
 		// ResolveDecision recorded this attempt and left the request open: only
 		// a verified operator path or a dots answer with the operator's words
 		// closes an operator-only request. Refuse with the code rather than
 		// report a success-shaped result.
-		return nil, nil, fmt.Errorf("%s: attempt %d waits for a verified operator answer", decisionOperatorOnlyCode, out.AttemptID)
+		return nil, fmt.Errorf("%s: attempt %d waits for a verified operator answer", decisionOperatorOnlyCode, out.AttemptID)
 	}
-	return jsonResult(map[string]any{
+	return map[string]any{
 		"result":        out.Result,
 		"request":       out.Request,
 		"actor":         o.principal.Actor,
@@ -896,7 +923,62 @@ func (o operatorTools) decisionAnswer(ctx context.Context, _ *gmcp.CallToolReque
 		"client_source": clientSourceText,
 		"console_url":   taskURL(out.Task.ID),
 		"task":          map[string]any{"id": out.Task.ID, "state": out.Task.State, "console_url": taskURL(out.Task.ID)},
-	})
+	}, nil
+}
+
+// decisionAnswerBatchMax is the most request ids one decision_answer_batch
+// call answers.
+const decisionAnswerBatchMax = 20
+
+type decisionAnswerBatchInput struct {
+	RequestIDs     []string `json:"request_ids" jsonschema:"One to twenty distinct non-empty decision request ids to answer, in the order the results come back; example dr-12-1, dr-13-1. Required."`
+	Option         string   `json:"option,omitempty" jsonschema:"Option key applied to every request, one of the request's option keys (A to F); example A. Optional when text is given; one of option or text is required."`
+	Text           string   `json:"text,omitempty" jsonschema:"Free-text answer applied to every request; example A로 진행해. Optional when option is given; one of option or text is required."`
+	Note           string   `json:"note,omitempty" jsonschema:"Optional note appended to the answer text after a blank line on every request, the same as decision_answer's note."`
+	IdempotencyKey string   `json:"idempotency_key,omitempty" jsonschema:"Optional idempotency key for a safe retry; request R uses the key <idempotency_key>/<R>, so a retry replays each item's first result and an item that failed before can be retried; example batch-1."`
+}
+
+func (o operatorTools) decisionAnswerBatch(ctx context.Context, _ *gmcp.CallToolRequest, in decisionAnswerBatchInput) (*gmcp.CallToolResult, any, error) {
+	if len(in.RequestIDs) == 0 || len(in.RequestIDs) > decisionAnswerBatchMax {
+		return nil, nil, fmt.Errorf("request_ids must contain 1 to %d distinct non-empty ids", decisionAnswerBatchMax)
+	}
+	ids := make([]string, 0, len(in.RequestIDs))
+	seen := make(map[string]struct{}, len(in.RequestIDs))
+	for _, raw := range in.RequestIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			return nil, nil, errors.New("request_ids must contain non-empty ids")
+		}
+		if _, dup := seen[id]; dup {
+			return nil, nil, fmt.Errorf("request_ids contains duplicate id %s", id)
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	option, text, err := decisionAnswerChoice(in.Option, in.Text, in.Note)
+	if err != nil {
+		return nil, nil, err
+	}
+	key := strings.TrimSpace(in.IdempotencyKey)
+	results := make([]map[string]any, 0, len(ids))
+	answered, refused := 0, 0
+	for _, id := range ids {
+		itemKey := ""
+		if key != "" {
+			itemKey = key + "/" + id
+		}
+		out, err := o.answerDecision(ctx, decisionAnswerInput{RequestID: id, Option: option, Text: text, IdempotencyKey: itemKey})
+		if err != nil {
+			results = append(results, map[string]any{"request_id": id, "ok": false, "error": err.Error()})
+			refused++
+			continue
+		}
+		results = append(results, map[string]any{
+			"request_id": id, "ok": true, "result": out["result"], "task": out["task"],
+		})
+		answered++
+	}
+	return jsonResult(map[string]any{"results": results, "answered": answered, "refused": refused})
 }
 
 // decisionOperatorOnlyCode is the refusal a non-operator caller gets on an
