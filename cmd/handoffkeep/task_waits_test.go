@@ -67,6 +67,12 @@ func TestWaitsListCommandSendsSection(t *testing.T) {
 	if last.Method != "GET" || !strings.HasPrefix(last.Path, "/v1/waits") {
 		t.Fatalf("waits list request: %+v", *last)
 	}
+	if err := run(append([]string{"waits", "list", "--section", "settled_task"}, base...), &out, &errout); err != nil {
+		t.Fatal(err)
+	}
+	if last.Method != "GET" || last.Path != "/v1/waits" || !strings.Contains(last.Query, "section=settled_task") {
+		t.Fatalf("waits list settled_task request: %+v", *last)
+	}
 	if err := run(append([]string{"waits", "list", "extra"}, base...), &out, &errout); err == nil {
 		t.Fatal("a positional argument to waits list must be refused")
 	}

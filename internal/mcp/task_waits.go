@@ -12,12 +12,12 @@ import (
 
 // registerTaskWaitTools adds the waits tools (hk 5128): task_wait and
 // task_unwait record and end a session's hand wait, and waits_list reads the
-// four sections and the backlog. A repeated task_wait for an open wait of the
+// five sections and the backlog. A repeated task_wait for an open wait of the
 // same kind and ref updates its reason, so the writes need no idempotency key.
 func registerTaskWaitTools(s *gmcp.Server, o operatorTools) {
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "waits_list",
-		Description: "Read what hk tasks wait on, in four sections: needs_operator (open decision requests and operator waits, with a recorded answer awaiting confirmation shown as answered), failed_start (a spawn that stopped, recorded as an external:spawn wait), waiting_on (another task, lane, PR, CI or external dependency) and idle_started (researching or developing with no recent activity). section filters to one section. Each row has the task, whom and what it waits on, since and age_seconds, next_action and grounds_link. The ordinary backlog is listed apart. Counts cover every section. Read-only.",
+		Description: "Read what hk tasks wait on, in five sections: needs_operator (open decision requests and operator waits, with a recorded answer awaiting confirmation shown as answered), failed_start (a spawn that stopped, recorded as an external:spawn wait), waiting_on (another task, lane, PR, CI or external dependency), idle_started (researching or developing with no recent activity) and settled_task (hand waits on settled tasks, with next_action clear_wait). section filters to one section. Each row has the task, whom and what it waits on, since and age_seconds, next_action and grounds_link. The ordinary backlog is listed apart. Counts cover every section. Read-only.",
 		Annotations: readOnlyAnnotations(),
 	}, o.waitsList)
 	gmcp.AddTool(s, &gmcp.Tool{
@@ -48,7 +48,7 @@ type taskUnwaitInput struct {
 }
 
 type waitsListInput struct {
-	Section string `json:"section,omitempty" jsonschema:"Optional. Section filter; allowed values: needs_operator, failed_start, waiting_on, idle_started; empty returns all four sections and the backlog. Example: waiting_on."`
+	Section string `json:"section,omitempty" jsonschema:"Optional. Section filter; allowed values: needs_operator, failed_start, waiting_on, idle_started, settled_task; empty returns all five sections and the backlog. Example: waiting_on."`
 }
 
 func (o operatorTools) taskWait(ctx context.Context, _ *gmcp.CallToolRequest, in taskWaitInput) (*gmcp.CallToolResult, any, error) {

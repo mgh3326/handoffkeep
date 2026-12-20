@@ -5,7 +5,7 @@ import { stateLabel, type ChipGroup } from "../shared/states";
 import { Chip } from "../shared/ui/Chip";
 import { Mono } from "../shared/ui/Mono";
 import { loadWaits } from "./api";
-import { WAIT_SECTION_KEYS, type WaitRow, type WaitSection, type WaitSectionKey, type WaitsResponse } from "./types";
+import { WAIT_SECTION_KEYS, type WaitRow, type WaitSection, type WaitsResponse } from "./types";
 import "./waits.css";
 
 // Read-only by design: the page has no control that writes. Answering a
@@ -13,18 +13,20 @@ import "./waits.css";
 
 const POLL_MS = 60_000;
 
-const SECTION_TITLE: Record<WaitSectionKey, string> = {
+const SECTION_TITLE: Record<string, string> = {
   needs_operator: "운영자의 답변을 기다리는 것",
   failed_start: "시작에 실패해 멈춘 것",
   waiting_on: "다른 작업·레인·PR·배포를 기다리는 것",
   idle_started: "진행 중이지만 활동이 없는 것",
+  settled_task: "종료된 작업의 대기",
 };
 
-const SECTION_SHORT: Record<WaitSectionKey, string> = {
+const SECTION_SHORT: Record<string, string> = {
   needs_operator: "운영자 답변",
   failed_start: "시작 실패",
   waiting_on: "대기",
   idle_started: "활동 없음",
+  settled_task: "종료된 작업",
 };
 
 // The next action's label and the chip group that colors it. An unknown code
@@ -43,6 +45,7 @@ const NEXT_ACTION: Record<string, { label: string; group: ChipGroup }> = {
   wait_start_condition: { label: "시작 조건 대기", group: "neutral" },
   wait_review: { label: "리뷰 대기", group: "neutral" },
   check_progress: { label: "진행 상황 확인", group: "neutral" },
+  clear_wait: { label: "대기 해제", group: "neutral" },
 };
 
 const ON_KIND_LABEL: Record<string, string> = {
@@ -139,16 +142,20 @@ function WaitRowItem({ row, focused }: { row: WaitRow; focused: boolean }) {
   );
 }
 
-function SectionBlock({ section, focusKey }: { section: WaitSection; focusKey: string | null }) {
-  const id = `wt-section-${section.key}`;
-  return (
-    <section className="wt-section" aria-labelledby={id}>
-      <div className="wt-section-head">
-        <h2 id={id} className="wt-section-title">
-          {SECTION_TITLE[section.key]}
-        </h2>
-        <span className="wt-count">{section.count}건</span>
-      </div>
+function SectionBlock({
+  section,
+  focusKey,
+  settledOpen,
+  onSettledOpenChange,
+}: {
+  section: WaitSection;
+  focusKey: string | null;
+  settledOpen: boolean;
+  onSettledOpenChange: (open: boolean) => void;
+}) {
+  const id = `waits-${section.key}`;
+  const body = (
+    <>
       {section.truncated ? (
         <p className="wt-note wt-note--warn">
           목록이 잘렸습니다. 전체 {section.count}건 중 {section.rows.length}건만 표시합니다.
@@ -163,6 +170,38 @@ function SectionBlock({ section, focusKey }: { section: WaitSection; focusKey: s
           ))}
         </ul>
       )}
+    </>
+  );
+
+  if (section.key === "settled_task") {
+    return (
+      <section className="wt-section" aria-labelledby={id}>
+        <details
+          className="wt-disclosure"
+          open={settledOpen}
+          onToggle={(event) => onSettledOpenChange(event.currentTarget.open)}
+        >
+          <summary className="wt-section-head wt-disclosure-summary">
+            <h2 id={id} className="wt-section-title">
+              {SECTION_TITLE[section.key] ?? section.key}
+            </h2>
+            <span className="wt-count">{section.count}건</span>
+          </summary>
+          {body}
+        </details>
+      </section>
+    );
+  }
+
+  return (
+    <section className="wt-section" aria-labelledby={id}>
+      <div className="wt-section-head">
+        <h2 id={id} className="wt-section-title">
+          {SECTION_TITLE[section.key] ?? section.key}
+        </h2>
+        <span className="wt-count">{section.count}건</span>
+      </div>
+      {body}
     </section>
   );
 }
@@ -214,6 +253,14 @@ export function WaitsPage() {
   const focusKey = params.get("item");
   const sectionFilter = WAIT_SECTION_KEYS.find((k) => k === rawSection) ?? null;
   const unknownSection = rawSection !== null && rawSection !== "" && sectionFilter === null;
+  const [settledOpen, setSettledOpen] = useState(() => window.location.hash === "#waits-settled_task");
+  useEffect(() => {
+    const openOnHash = () => {
+      if (window.location.hash === "#waits-settled_task") setSettledOpen(true);
+    };
+    window.addEventListener("hashchange", openOnHash);
+    return () => window.removeEventListener("hashchange", openOnHash);
+  }, []);
 
   // Scroll to the focused row once; later polls must not move the page.
   const scrolled = useRef(false);
@@ -279,14 +326,21 @@ export function WaitsPage() {
         </p>
       ) : null}
 
-      <p className="wt-counts" aria-label="구획별 건수">
+      <nav className="wt-counts" aria-label="구획별 건수">
         {WAIT_SECTION_KEYS.map((key) => (
-          <span key={key} className="wt-count-item">
-            {SECTION_SHORT[key]} {byKey.get(key)?.count ?? 0}건
-          </span>
+          <a
+            key={key}
+            className="wt-count-item wt-jump-link"
+            href={`#waits-${key}`}
+            onClick={() => {
+              if (key === "settled_task") setSettledOpen(true);
+            }}
+          >
+            {SECTION_SHORT[key] ?? key} {byKey.get(key)?.count ?? 0}건
+          </a>
         ))}
         <span className="wt-count-item">일반 백로그 {data.backlog.count}건</span>
-      </p>
+      </nav>
 
       {sectionFilter ? (
         <p className="wt-notice">
@@ -301,7 +355,13 @@ export function WaitsPage() {
       ) : null}
 
       {visible.map((section) => (
-        <SectionBlock key={section.key} section={section} focusKey={focusFound ? focusKey : null} />
+        <SectionBlock
+          key={section.key}
+          section={section}
+          focusKey={focusFound ? focusKey : null}
+          settledOpen={settledOpen}
+          onSettledOpenChange={setSettledOpen}
+        />
       ))}
 
       {sectionFilter ? null : <BacklogBlock data={data} />}

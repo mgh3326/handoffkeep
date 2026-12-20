@@ -12,13 +12,13 @@ import (
 )
 
 // fakeHK answers every request, recording the last one.
-func fakeHK(t *testing.T, response any) (*httptest.Server, *struct{ Method, Path, Body string }) {
+func fakeHK(t *testing.T, response any) (*httptest.Server, *struct{ Method, Path, Query, Body string }) {
 	t.Helper()
-	last := &struct{ Method, Path, Body string }{}
+	last := &struct{ Method, Path, Query, Body string }{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var b bytes.Buffer
 		_, _ = b.ReadFrom(r.Body)
-		last.Method, last.Path, last.Body = r.Method, r.URL.Path, b.String()
+		last.Method, last.Path, last.Query, last.Body = r.Method, r.URL.Path, r.URL.RawQuery, b.String()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(response)
 	}))

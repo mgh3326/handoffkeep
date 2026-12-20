@@ -95,15 +95,15 @@ func parseTaskIDArg(raw string) (int64, error) {
 
 // waitsCmd is `waits list [--section <key>]`: the waits sections and the
 // ordinary backlog, as JSON (hk 5128). The section keys are needs_operator,
-// failed_start, waiting_on and idle_started.
+// failed_start, waiting_on, idle_started and settled_task.
 func waitsCmd(args []string, out io.Writer) error {
 	if len(args) == 0 || args[0] != "list" {
-		return errors.New("usage: waits list [--section needs_operator|failed_start|waiting_on|idle_started]")
+		return errors.New("usage: waits list [--section needs_operator|failed_start|waiting_on|idle_started|settled_task]")
 	}
 	fs := flag.NewFlagSet("waits list", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	c := remoteClient(fs)
-	section := fs.String("section", "", "one section: needs_operator, failed_start, waiting_on or idle_started")
+	section := fs.String("section", "", "one section: needs_operator, failed_start, waiting_on, idle_started or settled_task")
 	ordered, err := splitArgs(args[1:], "section")
 	if err != nil {
 		return err
