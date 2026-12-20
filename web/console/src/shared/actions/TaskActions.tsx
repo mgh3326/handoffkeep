@@ -68,28 +68,68 @@ export function PriorityEntry({ apply }: { apply: (value: number) => void }) {
   </span>;
 }
 
-export function TaskActions({ target, onPriority, onApplied, compact = false }: { target: ActionTarget; onPriority: (priority: number) => void; onApplied?: () => void; compact?: boolean }) {
+type OpenRequest = "menu" | "priority";
+export function TaskActions({
+  target,
+  taskId,
+  onPriority,
+  onApplied,
+  compact = false,
+  busy = false,
+  onLoad,
+  openOnMount = null,
+  onOpenMountHandled,
+}: {
+  target: ActionTarget | null;
+  taskId?: number;
+  onPriority: (priority: number) => void;
+  onApplied?: () => void;
+  compact?: boolean;
+  busy?: boolean;
+  onLoad?: (open: OpenRequest) => void;
+  openOnMount?: OpenRequest | null;
+  onOpenMountHandled?: () => void;
+}) {
   const [open, setOpen] = useState(false); const [palette, setPalette] = useState(false); const [query, setQuery] = useState("");
   const [menu, setMenu] = useState(false);
   const [running, setRunning] = useState<Running | null>(null);
   const [pending, setPending] = useState(false);
   const root = useRef<HTMLSpanElement>(null);
+  const handledOpen = useRef<OpenRequest | null>(null);
+  useEffect(() => {
+    if (openOnMount === null) { handledOpen.current = null; return; }
+    if (!target || handledOpen.current === openOnMount) return;
+    handledOpen.current = openOnMount;
+    if (openOnMount === "priority") setOpen(true); else setMenu(true);
+    onOpenMountHandled?.();
+  }, [target, openOnMount, onOpenMountHandled]);
+  const id = target?.id ?? taskId;
   const change = async (value: number) => {
+    if (!target) return;
     const before = target.priority; setPending(true); setOpen(false); setPalette(false); onPriority(value);
     try { const result = await setTaskPriority(target.id, value); onPriority(result.priority); window.dispatchEvent(new CustomEvent("hk-priority-undo", { detail: { id: target.id, previous: result.previous, current: result.priority, onPriority } })); }
     catch { onPriority(before); window.dispatchEvent(new Event("hk-priority-error")); } finally { setPending(false); }
   };
   const launch = (action: Action) => { setMenu(false); setPalette(false); if (action.id === "priority") setOpen(true); else setRunning({ action, key: newEventKey() }); };
   const closeAll = () => { setOpen(false); setPalette(false); setMenu(false); };
+  const activate = () => {
+    if (!target) { onLoad?.("menu"); return; }
+    setMenu(!menu);
+  };
+  const activateKey = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (target || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    activate();
+  };
   return <span ref={root} className="task-actions" onKeyDown={e => { if (e.key === "Escape") closeAll(); }}>
-    <button className={compact ? "action-menu-button" : undefined} aria-haspopup="menu" aria-expanded={menu} aria-label={`작업 #${target.id} 메뉴`} title="작업 메뉴" disabled={pending} onClick={() => setMenu(!menu)}>{compact ? <span aria-hidden="true">⋯</span> : "작업 메뉴"}</button>
-    {menu && <span className="action-menu" role="menu" aria-label="작업 메뉴">{actions.filter(a => a.applicable(target)).map(a => { const reason = a.disabledReason(target); return <button key={a.id} role="menuitem" disabled={!!reason} title={reason ?? a.label} onClick={() => launch(a)}>{a.label}{reason && <small>{reason}</small>}</button>; })}</span>}
-    {open && <span className="priority-menu" role="menu" aria-label="우선순위 선택" onKeyDown={e => { if (e.target instanceof HTMLInputElement) return; if (!e.metaKey && !e.ctrlKey && !e.altKey && /^[0-4]$/.test(e.key)) { e.preventDefault(); void change(Number(e.key)); } }}><span className="priority-menu-heading">우선순위 선택</span>{(PRESET_PRIORITIES.includes(target.priority) ? PRESET_PRIORITIES : [...PRESET_PRIORITIES, target.priority]).map((p, i) => <button key={p} autoFocus={i === 0} role="menuitemradio" aria-checked={target.priority === p} onClick={() => void change(p)}><span>{priorityLabel(p)}{target.priority === p ? " · 현재" : ""}</span>{p <= 4 && <kbd>{p}</kbd>}</button>)}<PriorityEntry apply={value => void change(value)} /></span>}
-    {palette && <span className="action-palette" role="dialog" aria-label="명령 팔레트"><label>작업 #{target.id} 명령 <input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder="명령 검색" /></label>{actions.filter(a => a.applicable(target) && [a.label, ...a.keywords].some(word => word.toLowerCase().includes(query.toLowerCase()))).map(a => <button key={a.id} disabled={!!a.disabledReason(target)} title={a.disabledReason(target) ?? ""} onClick={() => launch(a)}>{a.label}{a.shortcut ? ` · ${a.shortcut}` : ""}</button>)}</span>}
-    {running && <LifecycleAction action={running.action} target={target} eventKey={running.key} close={() => setRunning(null)} onApplied={() => onApplied?.()} />}
-    <ActionKeys root={root} target={target} open={() => setOpen(true)} palette={() => setPalette(true)} />
+    <button className={compact ? "action-menu-button" : undefined} aria-haspopup="menu" aria-expanded={target ? menu : false} aria-busy={busy || undefined} aria-label={`작업 #${id} 메뉴`} title="작업 메뉴" disabled={pending} onClick={e => { if (!target) e.currentTarget.focus(); activate(); }} onKeyDown={activateKey}>{compact ? <span aria-hidden="true">⋯</span> : "작업 메뉴"}</button>
+    {menu && target && <span className="action-menu" role="menu" aria-label="작업 메뉴">{actions.filter(a => a.applicable(target)).map(a => { const reason = a.disabledReason(target); return <button key={a.id} role="menuitem" disabled={!!reason} title={reason ?? a.label} onClick={() => launch(a)}>{a.label}{reason && <small>{reason}</small>}</button>; })}</span>}
+    {open && target && <span className="priority-menu" role="menu" aria-label="우선순위 선택" onKeyDown={e => { if (e.target instanceof HTMLInputElement) return; if (!e.metaKey && !e.ctrlKey && !e.altKey && /^[0-4]$/.test(e.key)) { e.preventDefault(); void change(Number(e.key)); } }}><span className="priority-menu-heading">우선순위 선택</span>{(PRESET_PRIORITIES.includes(target.priority) ? PRESET_PRIORITIES : [...PRESET_PRIORITIES, target.priority]).map((p, i) => <button key={p} autoFocus={i === 0} role="menuitemradio" aria-checked={target.priority === p} onClick={() => void change(p)}><span>{priorityLabel(p)}{target.priority === p ? " · 현재" : ""}</span>{p <= 4 && <kbd>{p}</kbd>}</button>)}<PriorityEntry apply={value => void change(value)} /></span>}
+    {palette && target && <span className="action-palette" role="dialog" aria-label="명령 팔레트"><label>작업 #{target.id} 명령 <input autoFocus value={query} onChange={e => setQuery(e.target.value)} placeholder="명령 검색" /></label>{actions.filter(a => a.applicable(target) && [a.label, ...a.keywords].some(word => word.toLowerCase().includes(query.toLowerCase()))).map(a => <button key={a.id} disabled={!!a.disabledReason(target)} title={a.disabledReason(target) ?? ""} onClick={() => launch(a)}>{a.label}{a.shortcut ? ` · ${a.shortcut}` : ""}</button>)}</span>}
+    {running && target && <LifecycleAction action={running.action} target={target} eventKey={running.key} close={() => setRunning(null)} onApplied={() => onApplied?.()} />}
+    <ActionKeys root={root} target={target} onLoad={onLoad} open={() => setOpen(true)} palette={() => setPalette(true)} />
   </span>;
 }
-function ActionKeys({ root, target, open, palette }: { root: RefObject<HTMLSpanElement>; target: ActionTarget; open: () => void; palette: () => void }) {
-  useEffect(() => { const key = (e: KeyboardEvent) => { const el = document.activeElement; if (!(el instanceof Element) || !root.current?.closest("[data-action-task]")?.contains(el) || isTypingTarget(e.target)) return; if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); palette(); } else if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key === "p" && !actions[0].disabledReason(target)) { e.preventDefault(); open(); } }; window.addEventListener("keydown", key); return () => window.removeEventListener("keydown", key); }, [root, target, open, palette]); return null;
+function ActionKeys({ root, target, onLoad, open, palette }: { root: RefObject<HTMLSpanElement>; target: ActionTarget | null; onLoad?: (open: OpenRequest) => void; open: () => void; palette: () => void }) {
+  useEffect(() => { const key = (e: KeyboardEvent) => { const el = document.activeElement; if (!(el instanceof Element) || !root.current?.closest("[data-action-task]")?.contains(el) || isTypingTarget(e.target)) return; if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { if (!target) return; e.preventDefault(); palette(); } else if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key === "p" && (target ? !actions[0].disabledReason(target) : !!onLoad)) { e.preventDefault(); if (target) open(); else onLoad?.("priority"); } }; window.addEventListener("keydown", key); return () => window.removeEventListener("keydown", key); }, [root, target, onLoad, open, palette]); return null;
 }

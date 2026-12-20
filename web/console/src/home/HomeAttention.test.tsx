@@ -322,51 +322,111 @@ it("keeps the deploy lag banner when a query matches no row (the lagging service
   expect(banner.textContent).toContain("배포 관리");
 });
 
-it("loads task detail only when a task row's 작업 button is activated", async () => {
-  const thirdTask = { ...waitingTask, key: "task:14", id: 14, title: "Third waiting task" };
-  const detail = {
-    task: { id: 12, title: "Review the plan", lane: "desk", kind: "implement", state: "developing", priority: 2, created_by: "operator", created_at: "2026-11-05T00:00:00Z", updated_at: "2026-11-05T01:00:00Z", refs: {} },
-    events: [], dwell: [], participants: { task_ref: "hk:task/12", coverage: "not_collected", segments: [] },
-    origins: [], documents: [], documents_truncated: false, changes: [], jobs: [], origins_truncated: false, changes_truncated: false, jobs_truncated: false,
-  };
+const taskDetail = (id = 12, title = "Review the plan") => ({
+  task: { id, title, lane: "desk", kind: "implement", state: "developing", priority: 2, created_by: "operator", created_at: "2026-11-05T00:00:00Z", updated_at: "2026-11-05T01:00:00Z", refs: {} },
+  events: [], dwell: [], participants: { task_ref: `hk:task/${id}`, coverage: "not_collected", segments: [] },
+  origins: [], documents: [], documents_truncated: false, changes: [], jobs: [], origins_truncated: false, changes_truncated: false, jobs_truncated: false,
+});
+
+function stubDetailFetch(detail: (url: string) => Promise<unknown> | unknown, body: unknown = payload()) {
   const detailUrls: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
     if (url.includes("/ui/api/work-status")) return new Response(JSON.stringify(defaultWorkStatus));
     if (/\/ui\/api\/board\/tasks\/\d+$/.test(url)) {
       detailUrls.push(url);
-      return new Response(JSON.stringify(detail));
+      const result = await detail(url);
+      return result instanceof Response ? result : new Response(JSON.stringify(result));
     }
-    return new Response(JSON.stringify(payload({ tasks: { count: 3, awaiting_decision: 2, stalled: 1, items: [waitingTask, stalledTask, thirdTask] } })));
+    return new Response(JSON.stringify(body));
   }));
+  return detailUrls;
+}
+
+it("loads task detail only when a task row's action button is activated", async () => {
+  const thirdTask = { ...waitingTask, key: "task:14", id: 14, title: "Third waiting task" };
+  const detailUrls = stubDetailFetch(url => taskDetail(Number(url.split("/").pop())), payload({ tasks: { count: 3, awaiting_decision: 2, stalled: 1, items: [waitingTask, stalledTask, thirdTask] } }));
   render(<HomeAttention />);
   const row = (await screen.findByText("Review the plan")).closest("li");
   if (!row) throw new Error("missing task row");
-  await waitFor(() => expect(screen.getAllByRole("button", { name: "작업" })).toHaveLength(3));
+  await waitFor(() => expect(screen.getAllByRole("button", { name: /^작업 #\d+ 메뉴$/ })).toHaveLength(3));
   expect(detailUrls).toEqual([]);
-  fireEvent.click(within(row).getByRole("button", { name: "작업" }));
+  fireEvent.click(within(row).getByRole("button", { name: "작업 #12 메뉴" }));
   await waitFor(() => expect(detailUrls).toEqual(["/ui/api/board/tasks/12"]));
-  expect(await screen.findByRole("button", { name: "작업 #12 메뉴" })).toBeTruthy();
+  expect(await screen.findByRole("menu", { name: "작업 메뉴" })).toBeTruthy();
+  fireEvent.click(within(row).getByRole("button", { name: "작업 #12 메뉴" }));
+  expect(screen.queryByRole("menu", { name: "작업 메뉴" })).toBeNull();
+  expect(detailUrls).toEqual(["/ui/api/board/tasks/12"]);
+});
+
+it("keeps focus on the task action button while loading and opens the menu when the detail arrives", async () => {
+  let resolveDetail: (value: unknown) => void = () => {};
+  const detailPromise = new Promise(resolve => { resolveDetail = resolve; });
+  const detailUrls = stubDetailFetch(() => detailPromise);
+  render(<HomeAttention />);
+  const row = (await screen.findByText("Review the plan")).closest("li");
+  if (!row) throw new Error("missing task row");
+  const button = within(row).getByRole("button", { name: "작업 #12 메뉴" });
+  expect(detailUrls).toEqual([]);
+  button.focus();
+  fireEvent.click(button);
+  expect(document.activeElement).toBe(button);
+  await waitFor(() => expect(detailUrls).toEqual(["/ui/api/board/tasks/12"]));
+  expect(button.getAttribute("aria-busy")).toBe("true");
+  expect(document.activeElement).toBe(button);
+  expect(screen.queryByRole("menu", { name: "작업 메뉴" })).toBeNull();
+  resolveDetail(taskDetail());
+  await waitFor(() => expect(screen.getByRole("menu", { name: "작업 메뉴" })).toBeTruthy());
+  expect(document.activeElement).toBe(button);
+  expect(button.getAttribute("aria-busy")).toBeNull();
+});
+
+it.each([["Enter", "Enter"], ["Space", " "]])("opens the menu after the detail resolves when %s activates the task action button", async (_name, key) => {
+  let resolveDetail: (value: unknown) => void = () => {};
+  const detailPromise = new Promise(resolve => { resolveDetail = resolve; });
+  const detailUrls = stubDetailFetch(() => detailPromise);
+  render(<HomeAttention />);
+  const row = (await screen.findByText("Review the plan")).closest("li");
+  if (!row) throw new Error("missing task row");
+  const button = within(row).getByRole("button", { name: "작업 #12 메뉴" });
+  button.focus();
+  fireEvent.keyDown(button, { key });
+  expect(document.activeElement).toBe(button);
+  await waitFor(() => expect(detailUrls).toEqual(["/ui/api/board/tasks/12"]));
+  expect(button.getAttribute("aria-busy")).toBe("true");
+  resolveDetail(taskDetail());
+  await waitFor(() => expect(screen.getByRole("menu", { name: "작업 메뉴" })).toBeTruthy());
+  expect(document.activeElement).toBe(button);
+});
+
+it("opens the priority picker when p is pressed on a focused row before the detail loads", async () => {
+  let resolveDetail: (value: unknown) => void = () => {};
+  const detailPromise = new Promise(resolve => { resolveDetail = resolve; });
+  const detailUrls = stubDetailFetch(() => detailPromise);
+  render(<HomeAttention />);
+  const row = (await screen.findByText("Review the plan")).closest("li");
+  if (!row) throw new Error("missing task row");
+  const link = within(row).getByRole("link");
+  expect(detailUrls).toEqual([]);
+  link.focus();
+  fireEvent.keyDown(link, { key: "p" });
+  await waitFor(() => expect(detailUrls).toEqual(["/ui/api/board/tasks/12"]));
+  expect(within(row).getByRole("button", { name: "작업 #12 메뉴" }).getAttribute("aria-busy")).toBe("true");
+  expect(screen.queryByRole("menu", { name: "우선순위 선택" })).toBeNull();
+  resolveDetail(taskDetail());
+  expect(await screen.findByRole("menu", { name: "우선순위 선택" })).toBeTruthy();
+  expect(screen.queryByRole("menu", { name: "작업 메뉴" })).toBeNull();
 });
 
 it("shows the alert when task detail fails and retries on the next activation", async () => {
-  const detailUrls: string[] = [];
-  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url.includes("/ui/api/work-status")) return new Response(JSON.stringify(defaultWorkStatus));
-    if (/\/ui\/api\/board\/tasks\/\d+$/.test(url)) {
-      detailUrls.push(url);
-      return new Response("unavailable", { status: 503 });
-    }
-    return new Response(JSON.stringify(payload()));
-  }));
+  const detailUrls = stubDetailFetch(() => new Response("unavailable", { status: 503 }));
   render(<HomeAttention />);
   const row = (await screen.findByText("Review the plan")).closest("li");
   if (!row) throw new Error("missing task row");
-  fireEvent.click(within(row).getByRole("button", { name: "작업" }));
+  fireEvent.click(within(row).getByRole("button", { name: "작업 #12 메뉴" }));
   await waitFor(() => expect(detailUrls).toEqual(["/ui/api/board/tasks/12"]));
   expect((await within(row).findByRole("alert")).textContent).toBe("작업을 불러오지 못했습니다.");
-  fireEvent.keyDown(within(row).getByRole("button", { name: "작업" }), { key: "Enter" });
+  fireEvent.keyDown(within(row).getByRole("button", { name: "작업 #12 메뉴" }), { key: "Enter" });
   await waitFor(() => expect(detailUrls).toHaveLength(2));
 });
 

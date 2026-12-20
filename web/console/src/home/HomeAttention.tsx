@@ -164,6 +164,7 @@ function HomeTaskAction({ id }: { id: number }) {
   const [task, setTask] = useState<BoardTask | null>(null);
   const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [pendingOpen, setPendingOpen] = useState<"menu" | "priority" | null>(null);
   const mounted = useRef(true);
   const inFlight = useRef(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -182,15 +183,18 @@ function HomeTaskAction({ id }: { id: number }) {
       if (!mounted.current) return;
       setFailed(true);
       setLoading(false);
+      setPendingOpen(null);
     });
   }, [id]);
-  const activate = (event: React.KeyboardEvent<HTMLButtonElement>) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    event.preventDefault();
+  const requestLoad = useCallback((open: "menu" | "priority") => {
+    setPendingOpen(open);
     load();
-  };
-  if (task) return <>{failed && <span role="alert">작업을 불러오지 못했습니다.</span>}<TaskActions compact target={task} onPriority={priority => setTask(old => old ? { ...old, priority } : old)} onApplied={load} /></>;
-  return <>{failed && <span role="alert">작업을 불러오지 못했습니다.</span>}<button type="button" onClick={load} onKeyDown={activate} disabled={loading}>작업</button></>;
+  }, [load]);
+  const clearPendingOpen = useCallback(() => setPendingOpen(null), []);
+  return <>
+    <TaskActions compact target={task} taskId={id} busy={loading} onLoad={requestLoad} openOnMount={pendingOpen} onOpenMountHandled={clearPendingOpen} onPriority={priority => setTask(old => old ? { ...old, priority } : old)} onApplied={load} />
+    {failed && <span role="alert">작업을 불러오지 못했습니다.</span>}
+  </>;
 }
 function Body({ data, workStatus, triage, items, queryActive, unsupported }: { data: Attention; workStatus: WorkStatusSummaryResponse | null; triage: Triage; items: { action: Item[]; fyi: Item[] }; queryActive: boolean; unsupported: boolean }) {
   const lagging = data.deploys.lagging ?? [];
