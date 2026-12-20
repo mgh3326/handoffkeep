@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { usePoll } from "../shared/usePoll";
 import { loadWorkStatusBacklog, loadWorkStatusPage } from "./api";
-import type { WorkStatusBacklogTask } from "./types";
+import type { WorkStatusBacklogSelection, WorkStatusBacklogTask } from "./types";
 import { StateIcon } from "../shared/StateIcon";
 import { Chip } from "../shared/ui/Chip";
 import { Mono } from "../shared/ui/Mono";
@@ -41,32 +41,64 @@ function formatDuration(seconds: number): string {
   return remHours > 0 ? `${days}일 ${remHours}시간` : `${days}일`;
 }
 
+// Filter option values carry a prefix with a character no project name can
+// contain (board names use letters, digits, dot, underscore and hyphen).
+const FILTER_OPTION_PREFIX = "ws-filter:";
+const FILTER_ALL = `${FILTER_OPTION_PREFIX}all`;
+const FILTER_UNASSIGNED = `${FILTER_OPTION_PREFIX}unassigned`;
+const FILTER_PROJECT_PREFIX = `${FILTER_OPTION_PREFIX}project:`;
+
+function filterOption(selection: WorkStatusBacklogSelection): string {
+  switch (selection.kind) {
+    case "all":
+      return FILTER_ALL;
+    case "unassigned":
+      return FILTER_UNASSIGNED;
+    case "project":
+      return `${FILTER_PROJECT_PREFIX}${selection.name}`;
+  }
+}
+
+function selectionFromOption(value: string): WorkStatusBacklogSelection {
+  if (value === FILTER_UNASSIGNED) return { kind: "unassigned" };
+  if (value.startsWith(FILTER_PROJECT_PREFIX)) {
+    return { kind: "project", name: value.slice(FILTER_PROJECT_PREFIX.length) };
+  }
+  return { kind: "all" };
+}
+
 export function WorkStatusPage() {
   const load = useCallback(() => loadWorkStatusPage(), []);
   const { data, failed } = usePoll(load, 30_000);
-  const [backlogProject, setBacklogProject] = useState<string>("");
+  const [backlogSelection, setBacklogSelection] = useState<WorkStatusBacklogSelection>({ kind: "all" });
   const [backlogTasks, setBacklogTasks] = useState<WorkStatusBacklogTask[]>([]);
   const [backlogTotal, setBacklogTotal] = useState<number>(0);
   const [backlogNextOffset, setBacklogNextOffset] = useState<number | null>(null);
   const [backlogFailed, setBacklogFailed] = useState<boolean>(false);
+  const [backlogFirstLoading, setBacklogFirstLoading] = useState<boolean>(true);
+  const [backlogMoreLoading, setBacklogMoreLoading] = useState<boolean>(false);
   const backlogRequestRef = useRef(0);
 
-  const loadBacklogFirstPage = useCallback((project: string) => {
+  const loadBacklogFirstPage = useCallback((selection: WorkStatusBacklogSelection) => {
     const requestId = ++backlogRequestRef.current;
     setBacklogFailed(false);
+    setBacklogFirstLoading(true);
+    setBacklogMoreLoading(false);
     setBacklogTasks([]);
     setBacklogTotal(0);
     setBacklogNextOffset(null);
-    loadWorkStatusBacklog(project, 0)
+    loadWorkStatusBacklog(selection, 0)
       .then((page) => {
         if (requestId !== backlogRequestRef.current) return;
         setBacklogTasks(page.tasks);
         setBacklogTotal(page.total);
         setBacklogNextOffset(page.next_offset);
+        setBacklogFirstLoading(false);
       })
       .catch(() => {
         if (requestId !== backlogRequestRef.current) return;
         setBacklogFailed(true);
+        setBacklogFirstLoading(false);
       });
   }, []);
 
@@ -74,24 +106,48 @@ export function WorkStatusPage() {
     (offset: number) => {
       const requestId = ++backlogRequestRef.current;
       setBacklogFailed(false);
-      loadWorkStatusBacklog(backlogProject, offset)
+      setBacklogMoreLoading(true);
+      loadWorkStatusBacklog(backlogSelection, offset)
         .then((page) => {
           if (requestId !== backlogRequestRef.current) return;
-          setBacklogTasks((prev) => [...prev, ...page.tasks]);
+          setBacklogTasks((prev) => {
+            const seen = new Set(prev.map((task) => task.id));
+            const merged = [...prev];
+            for (const task of page.tasks) {
+              if (seen.has(task.id)) continue;
+              seen.add(task.id);
+              merged.push(task);
+            }
+            return merged;
+          });
           setBacklogTotal(page.total);
           setBacklogNextOffset(page.next_offset);
+          setBacklogMoreLoading(false);
         })
         .catch(() => {
           if (requestId !== backlogRequestRef.current) return;
           setBacklogFailed(true);
+          setBacklogMoreLoading(false);
         });
     },
-    [backlogProject],
+    [backlogSelection],
   );
 
   useEffect(() => {
-    loadBacklogFirstPage(backlogProject);
-  }, [backlogProject, loadBacklogFirstPage]);
+    loadBacklogFirstPage(backlogSelection);
+  }, [backlogSelection, loadBacklogFirstPage]);
+
+  useEffect(() => {
+    if (!data) return;
+    setBacklogSelection((current) => {
+      if (current.kind === "all") return current;
+      const available =
+        current.kind === "unassigned"
+          ? data.projects.some((p) => p.project === "" && p.counts.backlog > 0)
+          : data.projects.some((p) => p.project === current.name && p.counts.backlog > 0);
+      return available ? current : { kind: "all" };
+    });
+  }, [data]);
 
   if (failed && !data) {
     return (
@@ -338,7 +394,9 @@ export function WorkStatusPage() {
       {/* Backlog List */}
       <section className="ws-section" aria-label="대기 목록">
         <div className="ws-section-header">
-          <h2 className="ws-section-title">대기 목록 ({backlogTasks.length} / {backlogTotal})</h2>
+          <h2 className="ws-section-title">
+            {backlogFirstLoading ? "대기 목록" : `대기 목록 (${backlogTasks.length} / ${backlogTotal})`}
+          </h2>
           <div className="ws-filter-bar">
             <label htmlFor="ws-project-filter" className="ws-section-note">
               프로젝트 필터:
@@ -346,15 +404,16 @@ export function WorkStatusPage() {
             <select
               id="ws-project-filter"
               className="ws-select"
-              value={backlogProject}
-              onChange={(e) => setBacklogProject(e.target.value)}
+              value={filterOption(backlogSelection)}
+              onChange={(e) => setBacklogSelection(selectionFromOption(e.target.value))}
             >
-              <option value="">전체 ({data.backlog_total})</option>
+              <option value={FILTER_ALL}>전체 ({data.backlog_total})</option>
               {data.projects
                 .filter((p) => p.counts.backlog > 0)
                 .map((p) => {
-                  const value = p.project || "_none";
-                  const label = p.project || "(미지정)";
+                  const unassigned = p.project === "";
+                  const value = unassigned ? FILTER_UNASSIGNED : `${FILTER_PROJECT_PREFIX}${p.project}`;
+                  const label = unassigned ? "(미지정)" : p.project;
                   return (
                     <option key={value} value={value}>
                       {label} ({p.counts.backlog})
@@ -362,53 +421,70 @@ export function WorkStatusPage() {
                   );
                 })}
             </select>
-            <button type="button" className="hk-button" onClick={() => loadBacklogFirstPage(backlogProject)}>
+            <button
+              type="button"
+              className="hk-button"
+              onClick={() => loadBacklogFirstPage(backlogSelection)}
+            >
               새로고침
             </button>
           </div>
         </div>
-        {backlogFailed ? (
-          <p className="ws-empty" role="alert">
-            대기 목록을 불러오지 못했습니다. 잠시 후 다시 시도합니다.
+        {backlogFirstLoading ? (
+          <p className="ws-empty" role="status">
+            대기 목록 불러오는 중…
           </p>
-        ) : null}
-        {backlogTasks.length === 0 ? (
-          backlogFailed ? null : (
-            <p className="ws-empty">대기 중인 작업이 없습니다.</p>
-          )
         ) : (
-          <ul className="ws-list">
-            {backlogTasks.map((task) => (
-              <li key={task.id} className="ws-item">
-                <a className="ws-item-link" href={`/ui/tasks/${task.id}`}>
-                  <StateIcon state={task.state} />
-                  <span className="ws-item-id">
-                    <Mono>#{task.id}</Mono>
-                  </span>
-                  <span className="ws-item-title">{task.title}</span>
-                </a>
-                <div className="ws-item-meta">
-                  {task.bundle_id && task.bundle_title ? (
-                    <a
-                      className="ws-bundle-tag"
-                      href={`/ui/tasks/${task.bundle_id}`}
-                      title={task.bundle_title}
-                    >
-                      번들 #{task.bundle_id}
+          <>
+            {backlogFailed ? (
+              <p className="ws-empty" role="alert">
+                대기 목록을 불러오지 못했습니다. 잠시 후 다시 시도합니다.
+              </p>
+            ) : null}
+            {backlogTasks.length === 0 ? (
+              backlogFailed ? null : (
+                <p className="ws-empty">대기 중인 작업이 없습니다.</p>
+              )
+            ) : (
+              <ul className="ws-list">
+                {backlogTasks.map((task) => (
+                  <li key={task.id} className="ws-item">
+                    <a className="ws-item-link" href={`/ui/tasks/${task.id}`}>
+                      <StateIcon state={task.state} />
+                      <span className="ws-item-id">
+                        <Mono>#{task.id}</Mono>
+                      </span>
+                      <span className="ws-item-title">{task.title}</span>
                     </a>
-                  ) : null}
-                  {task.project ? <Chip kind="lane" lane={task.project} /> : null}
-                  <Chip kind="priority" value={task.priority} urgent={task.priority <= 2} />
-                  <time dateTime={task.created_at} title={formatMinuteUTC(task.created_at) ?? task.created_at}>
-                    {formatDayKST(task.created_at)}
-                  </time>
-                </div>
-              </li>
-            ))}
-          </ul>
+                    <div className="ws-item-meta">
+                      {task.bundle_id && task.bundle_title ? (
+                        <a
+                          className="ws-bundle-tag"
+                          href={`/ui/tasks/${task.bundle_id}`}
+                          title={task.bundle_title}
+                        >
+                          번들 #{task.bundle_id}
+                        </a>
+                      ) : null}
+                      {task.project ? <Chip kind="lane" lane={task.project} /> : null}
+                      <Chip kind="priority" value={task.priority} urgent={task.priority <= 2} />
+                      <time dateTime={task.created_at} title={formatMinuteUTC(task.created_at) ?? task.created_at}>
+                        {formatDayKST(task.created_at)}
+                      </time>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
         )}
         {backlogNextOffset !== null ? (
-          <button type="button" className="hk-button" onClick={() => loadBacklogMore(backlogNextOffset)}>
+          <button
+            type="button"
+            className="hk-button"
+            disabled={backlogMoreLoading}
+            onClick={() => loadBacklogMore(backlogNextOffset)}
+          >
             더 보기
           </button>
         ) : null}

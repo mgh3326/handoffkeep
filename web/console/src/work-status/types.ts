@@ -96,3 +96,10 @@ export interface WorkStatusBacklogResponse {
   tasks: WorkStatusBacklogTask[];
   next_offset: number | null;
 }
+
+/** The selected backlog filter: all rows, rows without a project, or one
+ * real project name. */
+export type WorkStatusBacklogSelection =
+  | { kind: "all" }
+  | { kind: "unassigned" }
+  | { kind: "project"; name: string };
