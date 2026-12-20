@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"sync/atomic"
 	"testing"
@@ -23,6 +24,25 @@ var claimedOpenSeq atomic.Int64
 
 func claimedOpenName(prefix string) string {
 	return fmt.Sprintf("hk9408-%s-%d-%d", prefix, time.Now().UnixNano(), claimedOpenSeq.Add(1))
+}
+
+// claimedOpenUpdate runs a raw fixture update through a store transaction so
+// MySQL numbers its trigger's sync_log row at commit (testdb cleanup checks
+// every row has a sync_id).
+func claimedOpenUpdate(t *testing.T, ctx context.Context, s *Store, pg, mysql string, args ...any) {
+	t.Helper()
+	tx, release, err := s.begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, s.q(pg, mysql), args...); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestClaimedOpenTasksGroupsBoundedOrderedAndFiltered(t *testing.T) {
@@ -53,11 +73,9 @@ func TestClaimedOpenTasksGroupsBoundedOrderedAndFiltered(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := s.db().Exec(ctx, s.q(
+			claimedOpenUpdate(t, ctx, s,
 				`UPDATE tasks SET updated_at=$1 WHERE id=$2`,
-				`UPDATE tasks SET updated_at=? WHERE id=?`), updated, task.ID); err != nil {
-				t.Fatal(err)
-			}
+				`UPDATE tasks SET updated_at=? WHERE id=?`, updated, task.ID)
 			return task, job
 		}
 		base := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
@@ -137,11 +155,9 @@ func TestAgentAssignmentsDotsInboxCount(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.db().Exec(ctx, s.q(
-			`UPDATE tasks SET state='`+StateDropped+`' WHERE id=$1`,
-			`UPDATE tasks SET state='`+StateDropped+`' WHERE id=?`), settled.ID); err != nil {
-			t.Fatal(err)
-		}
+		claimedOpenUpdate(t, ctx, s,
+			`UPDATE tasks SET state=$1 WHERE id=$2`,
+			`UPDATE tasks SET state=? WHERE id=?`, StateDropped, settled.ID)
 		if _, _, err := s.IntakeTask(ctx, IntakeInput{Source: "dots", SourceRef: claimedOpenName("non-hk"), Title: claimedOpenName("intake"), Lane: "dots", CreatedBy: "caller"}); err != nil {
 			t.Fatal(err)
 		}
