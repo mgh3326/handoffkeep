@@ -38,15 +38,53 @@ func TestResolveDecisionReturnsReviewingTaskAfterItsOnlyImplementsPRClosed(t *te
 	if len(returnTransitions(got)) != 1 {
 		t.Fatalf("closed PR return transitions=%d, want 1", len(returnTransitions(got)))
 	}
-	var taskXID, resolutionXID string
-	if err := s.pool.QueryRow(t.Context(), `SELECT xmin::text FROM tasks WHERE id=$1`, x.ID).Scan(&taskXID); err != nil {
+}
+
+// TestResolveDecisionReturnRollsBackWithOuterDecisionTransaction proves the
+// return is part of the decision transaction: a deferred return failure at
+// outer commit rolls the answer back with it.
+func TestResolveDecisionReturnRollsBackWithOuterDecisionTransaction(t *testing.T) {
+	s := schemaStore(t, "decision_return_outer_rollback")
+	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	const prn = 95109
+	linkPRToTask(t, s, x.ID, prn)
+	in := decisionInput()
+	in.Block = true
+	request, err := s.RecordDecisionRequest(t.Context(), x.ID, "director-1", in)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.pool.QueryRow(t.Context(), `SELECT xmin::text FROM decision_resolutions WHERE task_id=$1`, x.ID).Scan(&resolutionXID); err != nil {
+	applyClosedState(t, s, prn, time.Now().UTC())
+	if _, err := s.pool.Exec(t.Context(), `
+		CREATE FUNCTION reject_test_closed_pr_return_at_commit() RETURNS trigger
+		LANGUAGE plpgsql AS $$
+		BEGIN
+			IF OLD.state = 'reviewing' AND NEW.state = 'unstarted' THEN
+				RAISE EXCEPTION 'test rejects closed PR return at outer commit';
+			END IF;
+			RETURN NEW;
+		END;
+		$$;
+		CREATE CONSTRAINT TRIGGER reject_test_closed_pr_return_at_commit
+		AFTER UPDATE ON tasks DEFERRABLE INITIALLY DEFERRED
+		FOR EACH ROW EXECUTE FUNCTION reject_test_closed_pr_return_at_commit();
+	`); err != nil {
 		t.Fatal(err)
 	}
-	if taskXID != resolutionXID {
-		t.Fatalf("task return tx=%s, decision resolution tx=%s; want one transaction", taskXID, resolutionXID)
+
+	if _, err := s.ResolveDecision(t.Context(), answerA(request.Request, DecisionChannelCLI, "director-1")); err == nil {
+		t.Fatal("ResolveDecision succeeded; want deferred closed-PR return failure at outer commit")
+	}
+	got := stateOf(t, s, x.ID)
+	if got.State != StateReviewing || !got.AwaitingDecision {
+		t.Fatalf("task after rolled-back answer: state=%s awaiting=%t", got.State, got.AwaitingDecision)
+	}
+	var resolutions int
+	if err := s.pool.QueryRow(t.Context(), `SELECT count(*) FROM decision_resolutions WHERE task_id=$1`, x.ID).Scan(&resolutions); err != nil {
+		t.Fatal(err)
+	}
+	if resolutions != 0 {
+		t.Fatalf("decision resolutions after outer rollback=%d, want 0", resolutions)
 	}
 }
 
@@ -156,7 +194,7 @@ func TestResolveDecisionCommitsWhenClosedPRReturnSavepointFails(t *testing.T) {
 	prn := 95108
 	linkPRToTask(t, s, x.ID, prn)
 	job := "ghp_" + strings.Repeat("a", 36)
-	if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET refs=refs||jsonb_build_object('job_id',$2) WHERE id=$1`, x.ID, job); err != nil {
+	if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET refs=refs||jsonb_build_object('job_id',$2::text) WHERE id=$1`, x.ID, job); err != nil {
 		t.Fatal(err)
 	}
 	in := decisionInput()
