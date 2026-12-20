@@ -43,6 +43,16 @@ func agentSendCreator(service string) string {
 	return agentSendCreatorPrefix + service
 }
 
+// checkDotsRequestCreator refuses a creator carrying the agent_send prefix on
+// every path but CreateAgentRequest (hk 9458). The cap, hop and rate queries
+// count tasks.created_by LIKE 'agent:%', so only agent_send may record it.
+func checkDotsRequestCreator(by string) error {
+	if strings.HasPrefix(by, agentSendCreatorPrefix) {
+		return dotsRequestInvalid("the agent: creator prefix is reserved for agent_send")
+	}
+	return nil
+}
+
 // AgentSendService returns the sending service recorded in a task's
 // created_by when it carries the agent_send prefix, else the empty string.
 func AgentSendService(createdBy string) string {

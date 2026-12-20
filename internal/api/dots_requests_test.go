@@ -32,6 +32,23 @@ func TestDotsRequestAPI(t *testing.T) {
 	}
 }
 
+// Invariant (hk 9458): a bearer client id carrying the agent: creator prefix
+// is refused by the ordinary dots request route with 400 invalid_context.
+func TestDotsRequestReservedAgentClientID(t *testing.T) {
+	_, url := testdb.Schema(t, "dots_request_agent_client")
+	st, err := store.Open(t.Context(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	h := httptest.NewServer(Server{Tokens: Tokens{"agent:x": "agent-token"}, Service: Service{Store: st}}.Handler())
+	defer h.Close()
+	code, out := projectRequest(t, h.URL, http.MethodPost, "/v1/dots/requests", "agent-token", map[string]any{"title": "Research", "body": "Investigate"})
+	if code != http.StatusBadRequest || out["error"] != "invalid_context" {
+		t.Fatalf("status=%d body=%v", code, out)
+	}
+}
+
 // Invariant (operator decision 346): a dots request the caller can fix answers
 // 400 invalid_context with a store-authored reason that names the failed rule,
 // never echoing the refused input, and a store failure stays 500.

@@ -374,6 +374,9 @@ func (s *Store) IssueTaskOrderRequest(ctx context.Context, orderID, by string, i
 	if !ValidTaskOrderID(orderID) || by == "" || !validText(by, 128) {
 		return Task{}, false, dotsRequestInvalid("issuing a request needs an order id and an actor")
 	}
+	if err := checkDotsRequestCreator(by); err != nil {
+		return Task{}, false, err
+	}
 	key := taskOrderRequestKey(orderID)
 	if in.IdempotencyKey != "" && in.IdempotencyKey != key {
 		return Task{}, false, dotsRequestInvalid("idempotency key must match the order")
