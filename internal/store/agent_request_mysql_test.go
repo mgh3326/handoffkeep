@@ -140,9 +140,9 @@ func TestAgentRequestGuardrailsMySQL(t *testing.T) {
 		t.Fatalf("21st send err=%v, want agent_send_rate_limit", err)
 	}
 	if _, err := s.db().Exec(ctx, s.q(
-		`UPDATE tasks SET created_at=$2 WHERE created_by=$1`,
+		`UPDATE tasks SET created_at=$1 WHERE created_by=$2`,
 		`UPDATE tasks SET created_at=? WHERE created_by=?`),
-		agentSendCreator(MCPServiceMuse), time.Now().UTC().Add(-(agentSendRateWindow + time.Hour))); err != nil {
+		time.Now().UTC().Add(-(agentSendRateWindow + time.Hour)), agentSendCreator(MCPServiceMuse)); err != nil {
 		t.Fatal(err)
 	}
 	afterRateIn := agentRequestInput(project, "MySQL rate request after window", "mysql-guard-rate-"+n+"-after")
