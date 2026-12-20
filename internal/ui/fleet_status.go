@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
+	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
 // The fleet status page reads the panewire hub's periodic snapshot, the hk
@@ -36,6 +37,12 @@ const fleetParkedMax = 50
 // points. It is a console bound, not a hub one, and has the same value as
 // FLEET_PARKED_TEXT_MAX in web/console/src/fleet-status/api.ts.
 const fleetParkedTextMax = 256
+
+// fleetActiveJobsMax is the console's live-job page size: the response lists
+// at most this many claimed or spawned jobs across all hosts and sets
+// active_jobs_truncated when more exist. Same value as
+// FLEET_ACTIVE_JOBS_MAX in web/console/src/fleet-status/api.ts.
+const fleetActiveJobsMax = 200
 
 type fleetStatusSnapshot struct {
 	V     int                `json:"v"`
@@ -138,6 +145,13 @@ type fleetStatusResponse struct {
 	// is minutes old and carries no power source, so the page merges these by
 	// machine id and shows the named error when the read failed.
 	Power fleetPowerView `json:"power"`
+	// ActiveJobs lists the live jobs across hosts, ordered by host, creation
+	// time and job id, independent of whether the hub has written a snapshot
+	// yet. A failed jobs read still answers 200 with an empty list and
+	// ActiveJobsUnavailable set, so the page never hides the rest of the view.
+	ActiveJobs            []store.LiveJob `json:"active_jobs"`
+	ActiveJobsTruncated   bool            `json:"active_jobs_truncated"`
+	ActiveJobsUnavailable bool            `json:"active_jobs_unavailable,omitempty"`
 }
 
 // fleetPowerView is the hub's live power state per node. Error is set and
@@ -189,6 +203,21 @@ func (h *Handler) fleetPower(ctx context.Context) fleetPowerView {
 	return fleetPowerView{OK: true, Hosts: hosts}
 }
 
+// fleetActiveJobs reads the live jobs for the Fleet page. A failed read is a
+// named, logged degradation rather than an error status: the response still
+// carries the snapshot and power with an empty active_jobs list.
+func (h *Handler) fleetActiveJobs(ctx context.Context) (jobs []store.LiveJob, truncated, unavailable bool) {
+	jobs, truncated, err := h.store.ListLiveJobs(ctx, fleetActiveJobsMax)
+	if err != nil {
+		log.Printf("ui.fleet_jobs_failed err=%q", err)
+		return []store.LiveJob{}, false, true
+	}
+	if jobs == nil {
+		jobs = []store.LiveJob{}
+	}
+	return jobs, truncated, false
+}
+
 // fleetStatusAPI serves GET /ui/api/fleet-status: the stored snapshot parsed
 // and validated against the contract, or snapshot:null before the first
 // write. A body that does not match the contract is a named 502 — the page
@@ -205,7 +234,13 @@ func (h *Handler) fleetStatusAPI(w http.ResponseWriter, r *http.Request, identit
 		return
 	}
 	if !found {
-		writeBoardJSON(w, fleetStatusResponse{Power: h.fleetPower(r.Context())})
+		jobs, truncated, unavailable := h.fleetActiveJobs(r.Context())
+		writeBoardJSON(w, fleetStatusResponse{
+			Power:                 h.fleetPower(r.Context()),
+			ActiveJobs:            jobs,
+			ActiveJobsTruncated:   truncated,
+			ActiveJobsUnavailable: unavailable,
+		})
 		return
 	}
 	snapshot, err := parseFleetStatusSnapshot(doc.Body)
@@ -215,7 +250,15 @@ func (h *Handler) fleetStatusAPI(w http.ResponseWriter, r *http.Request, identit
 		return
 	}
 	updated := doc.UpdatedAt.UTC()
-	writeBoardJSON(w, fleetStatusResponse{Snapshot: snapshot, UpdatedAt: &updated, Power: h.fleetPower(r.Context())})
+	jobs, truncated, unavailable := h.fleetActiveJobs(r.Context())
+	writeBoardJSON(w, fleetStatusResponse{
+		Snapshot:              snapshot,
+		UpdatedAt:             &updated,
+		Power:                 h.fleetPower(r.Context()),
+		ActiveJobs:            jobs,
+		ActiveJobsTruncated:   truncated,
+		ActiveJobsUnavailable: unavailable,
+	})
 }
 
 // parseFleetStatusSnapshot decodes one JSON document into the contract's

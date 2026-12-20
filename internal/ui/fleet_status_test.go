@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
 	"github.com/mgh3326/handoffkeep/internal/testdb"
@@ -238,6 +240,123 @@ func TestFleetStatusAPIRefusesServicePrincipals(t *testing.T) {
 	w := fleetStatusGet(h, cfaccess.Identity{ServiceName: "svc"})
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("status=%d, want 403", w.Code)
+	}
+}
+
+func TestFleetStatusAPINoSnapshotCarriesActiveJobsFields(t *testing.T) {
+	h, _ := fleetStatusHandler(t)
+	w := fleetStatusGet(h, cfaccess.Identity{Email: "operator@example.com"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if raw, ok := body["active_jobs"]; !ok || string(raw) != "[]" {
+		t.Fatalf("active_jobs=%q present=%v body=%s, want []", raw, ok, w.Body.String())
+	}
+	if raw, ok := body["active_jobs_truncated"]; !ok || string(raw) != "false" {
+		t.Fatalf("active_jobs_truncated=%q present=%v body=%s, want false", raw, ok, w.Body.String())
+	}
+}
+
+func TestFleetStatusAPIActiveJobsWithSnapshot(t *testing.T) {
+	h, st := fleetStatusHandler(t)
+	project := "experiment"
+	task, err := st.CreateTask(t.Context(), store.Task{Lane: "fleet-jobs", Title: "Fleet live task title", Kind: "implement", Project: &project, CreatedBy: "tester"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskID := task.ID
+	if _, _, err := st.ClaimJob(t.Context(), store.Job{JobID: "fleet-live-job", TaskID: &taskID, Host: "node-a", CreatedBy: "tester"}); err != nil {
+		t.Fatal(err)
+	}
+	role, profile, model, state := "worker", "high", "model-fleet", "spawned"
+	if _, err := st.UpdateJob(t.Context(), "fleet-live-job", store.JobUpdate{State: &state, Role: &role, Profile: &profile, Model: &model}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.PutDocument(t.Context(), store.Document{Key: fleetStatusDocKey, Kind: "note", Body: fleetStatusGolden(t), CreatedBy: "tester"}); err != nil {
+		t.Fatal(err)
+	}
+	w := fleetStatusGet(h, cfaccess.Identity{Email: "operator@example.com"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"active_jobs", "active_jobs_truncated"} {
+		if _, ok := raw[key]; !ok {
+			t.Fatalf("response missing %s: %s", key, w.Body.String())
+		}
+	}
+	var response fleetStatusResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Snapshot == nil || len(response.ActiveJobs) != 1 || response.ActiveJobsTruncated || response.ActiveJobsUnavailable {
+		t.Fatalf("response=%+v", response)
+	}
+	job := response.ActiveJobs[0]
+	if job.JobID != "fleet-live-job" || job.TaskID != task.ID || job.TaskTitle != task.Title || job.Host != "node-a" || job.Role != role || job.Profile != profile || job.Model != model || job.State != state || job.CreatedAt.IsZero() {
+		t.Fatalf("active job=%+v", job)
+	}
+}
+
+func TestFleetStatusAPIActiveJobsUnavailable(t *testing.T) {
+	_, url := testdb.Schema(t, "ui_fleet_jobs_unavailable")
+	st, err := store.Open(t.Context(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	pool, err := pgxpool.New(t.Context(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(t.Context(), `DROP TABLE jobs`); err != nil {
+		t.Fatal(err)
+	}
+	h := &Handler{store: st, csrfKey: []byte("fleet-status-test")}
+	identity := cfaccess.Identity{Email: "operator@example.com"}
+	for _, withSnapshot := range []bool{false, true} {
+		if withSnapshot {
+			if _, _, err := st.PutDocument(t.Context(), store.Document{Key: fleetStatusDocKey, Kind: "note", Body: fleetStatusGolden(t), CreatedBy: "tester"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w := fleetStatusGet(h, identity)
+		if w.Code != http.StatusOK {
+			t.Fatalf("withSnapshot=%v status=%d body=%s", withSnapshot, w.Code, w.Body.String())
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"active_jobs", "active_jobs_truncated", "active_jobs_unavailable"} {
+			if _, ok := raw[key]; !ok {
+				t.Fatalf("withSnapshot=%v response missing %s: %s", withSnapshot, key, w.Body.String())
+			}
+		}
+		if string(raw["active_jobs"]) != "[]" || string(raw["active_jobs_truncated"]) != "false" || string(raw["active_jobs_unavailable"]) != "true" {
+			t.Fatalf("withSnapshot=%v active fields=%s %s %s", withSnapshot, raw["active_jobs"], raw["active_jobs_truncated"], raw["active_jobs_unavailable"])
+		}
+		var response fleetStatusResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.ActiveJobs == nil || len(response.ActiveJobs) != 0 || response.ActiveJobsTruncated || !response.ActiveJobsUnavailable {
+			t.Fatalf("withSnapshot=%v response=%+v", withSnapshot, response)
+		}
+		if withSnapshot && response.Snapshot == nil {
+			t.Fatalf("withSnapshot=%v snapshot=nil", withSnapshot)
+		}
+		if !withSnapshot && response.Snapshot != nil {
+			t.Fatalf("withSnapshot=%v snapshot=%+v, want nil", withSnapshot, response.Snapshot)
+		}
 	}
 }
 
