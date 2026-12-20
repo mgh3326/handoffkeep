@@ -145,6 +145,12 @@ func TestAgentRequestGuardrailsMySQL(t *testing.T) {
 		time.Now().UTC().Add(-(agentSendRateWindow + time.Hour)), agentSendCreator(MCPServiceMuse)); err != nil {
 		t.Fatal(err)
 	}
+	// The tasks trigger writes a sync_log row per updated task with no
+	// sync_id, which only the store's own sync path assigns. This database is
+	// this test's alone, so remove the pending rows the raw backdate left.
+	if _, err := s.db().Exec(ctx, "DELETE FROM sync_log WHERE sync_id IS NULL"); err != nil {
+		t.Fatal(err)
+	}
 	afterRateIn := agentRequestInput(project, "MySQL rate request after window", "mysql-guard-rate-"+n+"-after")
 	afterRateIn.TargetService = MCPServicePickle
 	if task, replayed, err := s.CreateAgentRequest(ctx, MCPServiceMuse, afterRateIn, write(MCPServiceMuse, afterRateIn.IdempotencyKey)); err != nil || replayed || task.ID == 0 {
