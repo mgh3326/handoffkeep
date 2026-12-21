@@ -183,6 +183,9 @@ func prepareYTIssueTx(ctx context.Context, tx transaction, now time.Time, t Task
 // YouTrack project, an issue intent on the gate's tenant (hk 3942). Any
 // database error fails the whole create.
 func (s *Store) enqueueYTIssueTx(ctx context.Context, tx transaction, t Task) error {
+	if t.Lane == LaneDiscussion {
+		return nil
+	}
 	_, err := s.ensureYTIssueTx(ctx, tx, t, t.CreatedAt.UTC(), true)
 	return err
 }

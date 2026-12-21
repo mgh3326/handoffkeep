@@ -111,6 +111,27 @@ func TestYTIssueCreateTaskPreparesOneOp(t *testing.T) {
 	}
 }
 
+func TestYTIssueCreateSkipsDiscussionLane(t *testing.T) {
+	s := schemaStore(t, "yti_discussion")
+	ctx := t.Context()
+	project := "yti-discussion-project"
+	if _, err := s.AddTaskProject(ctx, project, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutYouTrackProject(ctx, YouTrackProject{HKProject: project, ProjectID: ytbProjectID, ShortName: "HK"}); err != nil {
+		t.Fatal(err)
+	}
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	task, created, err := s.IntakeTask(ctx, IntakeInput{Source: "test", SourceRef: "discussion", Title: "discussion issue skip",
+		Lane: LaneDiscussion, Discussion: true, Project: &project, CreatedBy: "test"})
+	if err != nil || !created || task.Lane != LaneDiscussion {
+		t.Fatalf("intake task %+v created=%v err=%v", task, created, err)
+	}
+	if ops := ytiOps(t, s, task.ID); len(ops) != 0 {
+		t.Fatalf("discussion task issue ops = %+v", ops)
+	}
+}
+
 func TestYTIssueNoProjectDotsRequestUsesImportBucket(t *testing.T) {
 	s := schemaStore(t, "yti_no_project")
 	s.SetYTIssuesBucketProject("0-hk")

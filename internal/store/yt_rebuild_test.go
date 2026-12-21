@@ -160,6 +160,32 @@ func TestYTRebuildReads(t *testing.T) {
 	}
 }
 
+func TestYTRebuildSkipsDiscussionLane(t *testing.T) {
+	s := schemaStore(t, "ytr_discussion")
+	ctx := t.Context()
+	discussion := ytcTask(t, s, ytbProject)
+	ordinary := ytcTask(t, s, ytbProject)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, discussion, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	bind := func(task int64) {
+		t.Helper()
+		ytFeedExec(t, s, `INSERT INTO yt_task_bindings(task_id, tenant, issue_id, project_id, bound_by, bound_at)
+			VALUES ($1,$2,$3,$4,'test',now())`, task, ytcTenant, ytfIssue(task), ytbProjectID)
+	}
+	bind(discussion)
+	bind(ordinary)
+
+	page, err := s.YTRebuildTasks(ctx, ytcTenant, "", 0, 10)
+	if err != nil || len(page) != 1 || page[0].TaskID != ordinary {
+		t.Fatalf("rebuild tasks %+v err=%v, want ordinary task %d", page, err, ordinary)
+	}
+	sample, err := s.YTRebuildSampleTasks(ctx, ytcTenant, "", 11, 10, 10)
+	if err != nil || len(sample) != 1 || sample[0].TaskID != ordinary {
+		t.Fatalf("rebuild sample %+v err=%v, want ordinary task %d", sample, err, ordinary)
+	}
+}
+
 // hk 4121: bound decisions are listed on the tenant in id order, with the
 // DEC text the projection writes; a binding whose decision is gone is
 // marked deleted.

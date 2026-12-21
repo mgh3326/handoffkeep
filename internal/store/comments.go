@@ -218,15 +218,6 @@ func (s *Store) createMCPTaskCommentProjected(ctx context.Context, taskID int64,
 			outReplayed = true
 			return nil
 		}
-		if discussionTurn {
-			needsCopy, err := s.discussionTurnNeedsUnavailableYTCommentCopyTx(ctx, pgTransaction{tx}, taskID)
-			if err != nil {
-				return err
-			}
-			if needsCopy {
-				return fmt.Errorf("%w: discussion_turn is unavailable while YouTrack comment authority applies to this task (hk 9581)", ErrDiscussionTurnContext)
-			}
-		}
 		now := time.Now().UTC()
 		err = scanTaskComment(tx.QueryRow(ctx, `INSERT INTO task_comments(task_id,body,author,created_at,source_ref) SELECT $1,$2,$3,$4,$5 WHERE EXISTS(SELECT 1 FROM tasks WHERE id=$1) RETURNING `+taskCommentColumns, taskID, body, w.Author, now, w.Key), &x)
 		if errors.Is(err, ErrNoRows) {

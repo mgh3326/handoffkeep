@@ -15,7 +15,7 @@ import (
 
 const toolDiscussionTurn = "discussion_turn"
 
-const discussionTurnDescription = "On an open task in the discussion lane, record one turn for 1 to 5 distinct MCP services (dots, duet, muse, pickle, gemini). Writes one task comment whose first line is Discussion-Turn: round=<1-3> participants=<comma-separated services>, followed by the optional note. The latest turn appears in each named service's agent_inbox until that service comments on the task. Creates no task, request or dots_note and has no agent_send hop or rate limit. Refuses invalid task, round, participants or note with invalid_context. It also refuses with invalid_context and reason 'discussion_turn is unavailable while YouTrack comment authority applies to this task (hk 9581)' when YouTrack comment authority is on and the task is unbound without a pending issue creation; this check is interim until hk 9581."
+const discussionTurnDescription = "On an open task in the discussion lane, record one turn for 1 to 5 distinct MCP services (dots, duet, muse, pickle, gemini). Writes one task comment whose first line is Discussion-Turn: round=<1-3> participants=<comma-separated services>, followed by the optional note. The latest turn appears in each named service's agent_inbox until that service comments on the task. Creates no task, request or dots_note and has no agent_send hop or rate limit. Refuses invalid task, round, participants or note with invalid_context."
 
 type discussionTurnInput struct {
 	TaskID       int64    `json:"task_id" jsonschema:"Required. Open hk task id in the discussion lane. Example: 9517."`

@@ -195,6 +195,33 @@ func TestYTCommentsOnUnboundTaskWritesNothing(t *testing.T) {
 	}
 }
 
+func TestYTCommentsOnDiscussionTaskSkipsMirror(t *testing.T) {
+	s := schemaStore(t, "ytb_discussion")
+	ctx := t.Context()
+	ytbMapped(t, s)
+	s.SetYTCommentsMode(YTCommentsOn)
+	if _, _, err := s.SetYTAuthority(ctx, []YTAuthorityKind{YTAuthorityComments}, YTAuthorityYouTrack, "operator", "discussion mirror test"); err != nil {
+		t.Fatal(err)
+	}
+	discussion := ytcTask(t, s, ytbProject)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, discussion, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	c := ytbComment(t, s, discussion, "discussion comment")
+	if c.YouTrackProjection == nil || c.YouTrackProjection.Status != YTProjectionNone {
+		t.Fatalf("discussion projection %+v", c.YouTrackProjection)
+	}
+	ytbUnowned(t, s, c.TaskComment)
+	if n := ytcCount(t, s, `SELECT count(*) FROM yt_write_ops`); n != 0 {
+		t.Fatalf("discussion task created %d YouTrack ops", n)
+	}
+
+	ordinary := ytcTask(t, s, ytbProject)
+	if _, err := s.CreateTaskComment(ctx, ordinary, "worker", "ordinary unbound comment"); !errors.Is(err, ErrYTCommentUnsendable) {
+		t.Fatalf("ordinary unbound comment error = %v, want ErrYTCommentUnsendable", err)
+	}
+}
+
 // T3: any local source that disagrees with the binding skips the op (no op,
 // no link, one log event naming the source); the legacy push keeps the
 // comment.

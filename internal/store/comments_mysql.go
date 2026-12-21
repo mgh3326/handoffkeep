@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -62,13 +61,6 @@ func (s *Store) mysqlCreateCommentOnce(ctx context.Context, taskID int64, author
 		}
 		if err != nil {
 			return CreatedTaskComment{}, false, err
-		}
-		needsCopy, err := s.discussionTurnNeedsUnavailableYTCommentCopyTx(ctx, tx, taskID)
-		if err != nil {
-			return CreatedTaskComment{}, false, err
-		}
-		if needsCopy {
-			return CreatedTaskComment{}, false, fmt.Errorf("%w: discussion_turn is unavailable while YouTrack comment authority applies to this task (hk 9581)", ErrDiscussionTurnContext)
 		}
 	} else {
 		var exists bool

@@ -117,6 +117,28 @@ func TestScanYTBindingCandidates(t *testing.T) {
 	}
 }
 
+func TestScanYTBindingCandidatesSkipsDiscussionLane(t *testing.T) {
+	s := schemaStore(t, "ybb_discussion")
+	ctx := t.Context()
+	discussion := ytcTask(t, s, ytbProject)
+	ordinary := ytcTask(t, s, ytbProject)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, discussion, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	ytcuRawComment(t, s, discussion, "worker")
+	ytcuRawComment(t, s, ordinary, "worker")
+
+	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	scan, err := s.ScanYTBindingCandidates(ctx, ytcTenant, 200, now)
+	if err != nil || scan.Comments != 2 || scan.Tasks != 1 {
+		t.Fatalf("scan %+v err=%v, want both comments scanned and one task intent", scan, err)
+	}
+	ybbNoIntent(t, s, "discussion task", discussion)
+	if in, ok := ybbIntent(t, s, ordinary); !ok || in.State != YTBindingIntentPending {
+		t.Fatalf("ordinary task intent %+v found=%v", in, ok)
+	}
+}
+
 func TestYTBindingIntentBackoffSchedule(t *testing.T) {
 	for attempts, want := range map[int]time.Duration{
 		0: time.Hour, 1: time.Hour, 2: 6 * time.Hour, 3: 24 * time.Hour, 4: 7 * 24 * time.Hour, 8: 7 * 24 * time.Hour,

@@ -136,6 +136,50 @@ func TestYTCommentCatchUpPreparesMissedComments(t *testing.T) {
 	}
 }
 
+func TestYTCommentCatchUpSkipsDiscussionLane(t *testing.T) {
+	s := schemaStore(t, "ytcu_discussion")
+	ctx := t.Context()
+	discussion := ytcTask(t, s, ytbProject)
+	ordinary := ytcTask(t, s, ytbProject)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, discussion, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	ytbBind(t, s, ytbBinding(discussion))
+	ytbBind(t, s, ytbBinding(ordinary))
+	ytcuRawComment(t, s, discussion, "worker")
+	ytcuRawComment(t, s, ordinary, "worker")
+	s.SetYTCommentsMode(YTCommentsOn)
+
+	got, err := s.CatchUpYTComments(ctx, 20, nil)
+	if err != nil || len(got.Prepared) != 1 {
+		t.Fatalf("catch-up prepared=%+v err=%v, want one ordinary comment op", got.Prepared, err)
+	}
+	if got.Prepared[0].EntityID != strconv.FormatInt(ordinary, 10) {
+		t.Fatalf("catch-up op %+v, want task %d", got.Prepared[0], ordinary)
+	}
+}
+
+func TestRelaneOutOfDiscussionDoesNotBackfillComments(t *testing.T) {
+	s := schemaStore(t, "ytcu_relaned_discussion")
+	ctx := t.Context()
+	task := ytcTask(t, s, ytbProject)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, task, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	ytbBind(t, s, ytbBinding(task))
+	old := ytcuRawComment(t, s, task, "worker")
+	if _, changed, err := s.RelaneTask(ctx, task, "ytc-lane", "tester", "move out of discussion", true); err != nil || !changed {
+		t.Fatalf("relane changed=%v err=%v", changed, err)
+	}
+	newComment := ytcuRawComment(t, s, task, "worker")
+	s.SetYTCommentsMode(YTCommentsOn)
+
+	got, err := s.CatchUpYTComments(ctx, 20, nil)
+	if err != nil || len(got.Prepared) != 1 || got.Prepared[0].Key != YTCommentKey(newComment.ID) {
+		t.Fatalf("catch-up prepared=%+v err=%v, want only post-relane comment %d (old %d)", got.Prepared, err, newComment.ID, old.ID)
+	}
+}
+
 // While comments are canonical in YouTrack the catch-up prepares nothing
 // (hk 4122, hk 4489): the same missed comment gets no op and no link, and a
 // pass writes nothing at all; back on hk the next pass copies it.
