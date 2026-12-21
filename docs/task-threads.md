@@ -25,10 +25,10 @@ Set these variables on the server.
 | `HANDOFFKEEP_DISCORD_OPERATOR_USER_ID` | The same variable that the decisions channel uses ([decision-discord.md](decision-discord.md)). The mentions below ping this user. If unset, no message pings anyone. |
 | `HANDOFFKEEP_CONSOLE_URL` | The same variable that the decisions channel uses. Links go to `<base>/ui/tasks/<id>` and `<base>/ui/decisions/<id>`. |
 
-Set both of the first two variables, or neither. If both are unset, the
-poster does not run. If only one is set, or the forum id is not a Discord id,
-`serve` stops at startup. The error names the variable and does not quote
-the value.
+Set the forum id to enable the poster. Without a forum id, the poster stays
+off even when the bot token is set. When a forum id is set, the bot token is
+required; an invalid forum id also makes `serve` stop at startup. The error
+names the variable and does not quote the value.
 
 When the poster runs for the first time, it records the newest task event.
 Tasks that started before that event get no thread, so hk posts no backlog
