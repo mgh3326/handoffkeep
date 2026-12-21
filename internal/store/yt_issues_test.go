@@ -132,6 +132,24 @@ func TestYTIssueCreateSkipsDiscussionLane(t *testing.T) {
 	}
 }
 
+func TestYTIssueGateHoldsPendingIssueForDiscussionTask(t *testing.T) {
+	s := schemaStore(t, "yti_discussion_gate")
+	ytbMapped(t, s)
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	task := ytiCreate(t, s, ytbProject)
+	ops := ytiOps(t, s, task.ID)
+	if len(ops) != 1 || ops[0].State != ytwrite.StatePrepared {
+		t.Fatalf("issue ops %+v, want one prepared op", ops)
+	}
+	if _, err := s.pool.Exec(t.Context(), s.q(`UPDATE tasks SET lane=$2 WHERE id=$1`, `UPDATE tasks SET lane=? WHERE id=?`), task.ID, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	_, outcome, err := s.YTTenantLedger(ytcTenant).Claim(t.Context(), time.Now().UTC(), ops[0].ID)
+	if err != nil || outcome != ytwrite.ClaimHeld {
+		t.Fatalf("discussion issue claim outcome=%s err=%v, want held", outcome, err)
+	}
+}
+
 func TestDiscussionRelaneWithIssueModeOffLeavesNoIntent(t *testing.T) {
 	s := schemaStore(t, "yti_discussion_mode_off")
 	ctx := t.Context()
@@ -164,7 +182,7 @@ func TestDiscussionRelaneWithIssueModeOffLeavesNoIntent(t *testing.T) {
 	}
 }
 
-func TestDiscussionTaskIssueProjectAndBackfillPathsSkip(t *testing.T) {
+func TestDiscussionTaskIssueProjectAndBackfillPathsHoldIntentUntilRelane(t *testing.T) {
 	s := schemaStore(t, "yti_discussion_paths")
 	ctx := t.Context()
 	project := "yti-discussion-project-paths"
@@ -195,17 +213,24 @@ func TestDiscussionTaskIssueProjectAndBackfillPathsSkip(t *testing.T) {
 	if report, err := s.BackfillYTIssueOps(ctx, ytcTenant, "", false); err != nil || len(report.Projects) != 0 {
 		t.Fatalf("backfill report %+v err=%v, want no discussion issue", report, err)
 	}
-	if _, err := s.pool.Exec(ctx, `INSERT INTO yt_issue_intents(task_id,tenant,recorded_at) VALUES($1,$2,now())`, task, ytcTenant); err != nil {
+	if _, err := s.pool.Exec(ctx, `INSERT INTO yt_issue_intents(task_id,tenant,recorded_at) VALUES($1,$2,now())`, task, ytrOtherTenant); err != nil {
 		t.Fatal(err)
 	}
 	if prepared, err := s.PrepareMappedYTIssues(ctx, 20); err != nil || prepared != 0 {
-		t.Fatalf("PrepareMappedYTIssues=%d err=%v, want no discussion issue", prepared, err)
+		t.Fatalf("PrepareMappedYTIssues=%d err=%v, want discussion intent held", prepared, err)
 	}
 	if ops := ytiOps(t, s, task); len(ops) != 0 {
 		t.Fatalf("discussion task issue ops %+v", ops)
 	}
-	if n := ytcCount(t, s, `SELECT count(*) FROM yt_issue_intents WHERE task_id=$1`, task); n != 0 {
-		t.Fatalf("discussion task retained %d issue intents", n)
+	if n := ytcCount(t, s, `SELECT count(*) FROM yt_issue_intents WHERE task_id=$1`, task); n != 1 {
+		t.Fatalf("discussion task retained %d issue intents, want one", n)
+	}
+	if _, changed, err := s.RelaneTask(ctx, task, "yti-relaned", "tester", "leave discussion", true); err != nil || !changed {
+		t.Fatalf("relane changed=%v err=%v", changed, err)
+	}
+	ops := ytiOps(t, s, task)
+	if len(ops) != 1 || ops[0].Tenant != ytrOtherTenant {
+		t.Fatalf("relane issue ops %+v, want one op on preserved tenant %q", ops, ytrOtherTenant)
 	}
 }
 

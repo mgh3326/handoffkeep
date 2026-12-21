@@ -146,9 +146,19 @@ func TestYTCommentCatchUpSkipsDiscussionLane(t *testing.T) {
 	}
 	ytbBind(t, s, ytbBinding(discussion))
 	ytbBind(t, s, ytbBinding(ordinary))
-	ytcuRawComment(t, s, discussion, "worker")
+	discussionComment := ytcuRawComment(t, s, discussion, "worker")
 	ytcuRawComment(t, s, ordinary, "worker")
 	s.SetYTCommentsMode(YTCommentsOn)
+	tx, release, err := s.begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, enqueued, source, err := ytCommentOnOpTx(ctx, tx, discussionComment, time.Now().UTC())
+	_ = tx.Rollback(ctx)
+	release()
+	if err != nil || enqueued || source != "" || op.ID != 0 {
+		t.Fatalf("discussion comment enqueue op=%+v enqueued=%v source=%q err=%v, want no op", op, enqueued, source, err)
+	}
 
 	got, err := s.CatchUpYTComments(ctx, 20, nil)
 	if err != nil || len(got.Prepared) != 1 {
@@ -159,7 +169,7 @@ func TestYTCommentCatchUpSkipsDiscussionLane(t *testing.T) {
 	}
 }
 
-func TestRelaneOutOfDiscussionDoesNotBackfillComments(t *testing.T) {
+func TestRelaneOutOfDiscussionCatchesUpEarlierComments(t *testing.T) {
 	s := schemaStore(t, "ytcu_relaned_discussion")
 	ctx := t.Context()
 	task := ytcTask(t, s, ytbProject)
@@ -175,12 +185,12 @@ func TestRelaneOutOfDiscussionDoesNotBackfillComments(t *testing.T) {
 	s.SetYTCommentsMode(YTCommentsOn)
 
 	got, err := s.CatchUpYTComments(ctx, 20, nil)
-	if err != nil || len(got.Prepared) != 1 || got.Prepared[0].Key != YTCommentKey(newComment.ID) {
-		t.Fatalf("catch-up prepared=%+v err=%v, want only post-relane comment %d (old %d)", got.Prepared, err, newComment.ID, old.ID)
+	if err != nil || len(got.Prepared) != 2 || got.Prepared[0].Key != YTCommentKey(old.ID) || got.Prepared[1].Key != YTCommentKey(newComment.ID) {
+		t.Fatalf("catch-up prepared=%+v err=%v, want discussion comment %d and post-relane comment %d", got.Prepared, err, old.ID, newComment.ID)
 	}
 }
 
-func TestUnboundDiscussionRelanePreservesNoBackfillBoundary(t *testing.T) {
+func TestUnboundDiscussionRelaneCatchesUpEarlierComments(t *testing.T) {
 	s := schemaStore(t, "ytcu_unbound_discussion_relay")
 	ctx := t.Context()
 	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
@@ -192,13 +202,6 @@ func TestUnboundDiscussionRelanePreservesNoBackfillBoundary(t *testing.T) {
 	old := ytcuRawComment(t, s, task, "worker")
 	if _, changed, err := s.RelaneTask(ctx, task, "ytc-lane", "tester", "leave discussion", true); err != nil || !changed {
 		t.Fatalf("relane changed=%v err=%v", changed, err)
-	}
-	var marker string
-	if err := s.pool.QueryRow(ctx, s.q(`SELECT tenant FROM yt_issue_intents WHERE task_id=$1`, `SELECT tenant FROM yt_issue_intents WHERE task_id=?`), task).Scan(&marker); err != nil {
-		t.Fatal(err)
-	}
-	if want := ytDiscussionRelaneIntent(old.ID); marker != want {
-		t.Fatalf("relane marker %q, want exact comment-id boundary %q", marker, want)
 	}
 	newComment := ytcuRawComment(t, s, task, "worker")
 	if err := s.PutYouTrackProject(ctx, YouTrackProject{HKProject: ytbProject, ProjectID: ytbProjectID, ShortName: "HK"}); err != nil {
@@ -228,8 +231,8 @@ func TestUnboundDiscussionRelanePreservesNoBackfillBoundary(t *testing.T) {
 	}
 
 	got, err := s.CatchUpYTComments(ctx, 20, nil)
-	if err != nil || len(got.Prepared) != 1 || got.Prepared[0].Key != YTCommentKey(newComment.ID) {
-		t.Fatalf("catch-up prepared=%+v err=%v, want post-relane comment %d only (discussion comment %d)", got.Prepared, err, newComment.ID, old.ID)
+	if err != nil || len(got.Prepared) != 2 || got.Prepared[0].Key != YTCommentKey(old.ID) || got.Prepared[1].Key != YTCommentKey(newComment.ID) {
+		t.Fatalf("catch-up prepared=%+v err=%v, want discussion comment %d and post-relane comment %d", got.Prepared, err, old.ID, newComment.ID)
 	}
 }
 

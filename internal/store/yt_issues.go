@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/ytwrite"
@@ -34,22 +33,6 @@ const (
 // YTIssuePrincipal owns the issue_create ops; their key is
 // ytwrite.IssueKey(task id), so a task has at most one.
 const YTIssuePrincipal = "hk:task-issues"
-
-// ytDiscussionRelaneIntentPrefix marks a task that left discussion before
-// its issue was prepared. The suffix is the exact task_comments id watermark.
-const ytDiscussionRelaneIntentPrefix = "__discussion_relane__:"
-
-func ytDiscussionRelaneIntent(commentsFrom int64) string {
-	return ytDiscussionRelaneIntentPrefix + strconv.FormatInt(commentsFrom, 10)
-}
-
-func ytDiscussionRelaneIntentBoundary(tenant string) (int64, bool) {
-	if !strings.HasPrefix(tenant, ytDiscussionRelaneIntentPrefix) {
-		return 0, false
-	}
-	id, err := strconv.ParseInt(strings.TrimPrefix(tenant, ytDiscussionRelaneIntentPrefix), 10, 64)
-	return id, err == nil && id >= 0
-}
 
 type ytIssuesGate struct {
 	mode     YTIssuesMode
@@ -110,25 +93,22 @@ func bindYTIssueApplyTx(s *Store, ctx context.Context, tx transaction, op ytwrit
 	}
 	// The new binding is also the target of the tasks that point at this one
 	// (hk 3841, I14).
-	if err := ytLinksOnBindTx(ctx, tx, taskID); err != nil {
-		return err
-	}
-	return dropYTIssueIntentTx(ctx, tx, taskID)
+	return ytLinksOnBindTx(ctx, tx, taskID)
 }
 
 // ytIssueGateSQL is the issue_create gate (ytAdmitSQL): mode on, and o's task
-// has no binding or a binding this op published. A binding from the import
-// (or another op) holds the op: the task already has its issue. Mode off
-// admits nothing. The legacy `youtrack sync` and the import are gone (hk
-// 4426), so the binding row is the whole coordination
+// is not in discussion and has no binding or a binding this op published. A
+// binding from the import (or another op) holds the op: the task already has
+// its issue. Mode off admits nothing. The legacy `youtrack sync` and the
+// import are gone (hk 4426), so the binding row is the whole coordination
 // (docs/youtrack-write-protocol.md).
 func ytIssueGateSQL(s *Store) string {
 	if mode, _ := s.ytIssuesNow(); mode != YTIssuesOn {
 		return `FALSE`
 	}
-	return `o.entity_kind = 'task' AND EXISTS (SELECT 1 FROM tasks t WHERE ` + s.q(`t.id::text = o.entity_id`, `CAST(t.id AS CHAR) = o.entity_id`) + ` AND t.lane <> 'discussion')
-		AND NOT EXISTS (SELECT 1 FROM yt_task_bindings b
-		WHERE ` + s.q(`b.task_id::text = o.entity_id`, `CAST(b.task_id AS CHAR) = o.entity_id`) + ` AND ` + s.q(`b.op_id IS DISTINCT FROM o.id`, `NOT (b.op_id <=> o.id)`) + `)`
+	return `o.entity_kind = 'task' AND NOT EXISTS (SELECT 1 FROM yt_task_bindings b
+		WHERE ` + s.q(`b.task_id::text = o.entity_id`, `CAST(b.task_id AS CHAR) = o.entity_id`) + ` AND ` + s.q(`b.op_id IS DISTINCT FROM o.id`, `NOT (b.op_id <=> o.id)`) + `)` +
+		` AND NOT EXISTS (SELECT 1 FROM tasks t WHERE ` + s.q(`t.id::text = o.entity_id`, `CAST(t.id AS CHAR) = o.entity_id`) + ` AND t.lane = '` + LaneDiscussion + `')`
 }
 
 // ytIssueProject is a task's hk project and the YouTrack project it maps to.
@@ -201,34 +181,10 @@ func prepareYTIssueTx(ctx context.Context, tx transaction, now time.Time, t Task
 // enqueueYTIssueTx is every task creator's step in mode on (CreateTask,
 // intake, ticket sets, dots, dispositions), after the task insert and before
 // its commit: the task's issue_create op, or, when its project maps to no
-// YouTrack project, an issue intent on the gate's tenant (hk 3942). A task
-// leaving discussion keeps a sentinel intent until its binding publishes the
-// relane comment boundary. Any database error fails the whole create.
+// YouTrack project, an issue intent on the gate's tenant (hk 3942). Any
+// database error fails the whole create.
 func (s *Store) enqueueYTIssueTx(ctx context.Context, tx transaction, t Task) error {
 	_, err := s.ensureYTIssueTx(ctx, tx, t, t.CreatedAt.UTC(), true)
-	return err
-}
-
-// ensureYTIssueAfterDiscussionRelaneTx starts the normal issue lifecycle when
-// issue mode is on. Its marker carries the comment id boundary used by
-// bindYTIssueTx, and mode-off relanes leave no durable intent behind.
-func (s *Store) ensureYTIssueAfterDiscussionRelaneTx(ctx context.Context, tx transaction, t Task, now time.Time, commentsFrom int64) error {
-	mode, _ := s.ytIssuesNow()
-	if mode != YTIssuesOn {
-		return nil
-	}
-	marker := ytDiscussionRelaneIntent(commentsFrom)
-	if err := lockYTEntity(ctx, tx, "task", strconv.FormatInt(t.ID, 10)); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, sqlFor(tx, `INSERT INTO yt_issue_intents(task_id, tenant, recorded_at) VALUES ($1,$2,$3)
-		ON CONFLICT (task_id) DO UPDATE SET tenant=EXCLUDED.tenant, recorded_at=EXCLUDED.recorded_at`,
-		`INSERT INTO yt_issue_intents(task_id, tenant, recorded_at) VALUES (?,?,?)
-		ON DUPLICATE KEY UPDATE tenant=VALUES(tenant), recorded_at=VALUES(recorded_at)`), t.ID, marker, now.UTC())
-	if err != nil {
-		return err
-	}
-	_, err = s.ensureYTIssueTx(ctx, tx, t, now.UTC(), false)
 	return err
 }
 
@@ -240,9 +196,8 @@ func (s *Store) ensureYTIssueAfterDiscussionRelaneTx(ctx context.Context, tx tra
 // whose project maps to no YouTrack project gets no op (one
 // ytwrite.issue_skipped line); atCreate records the intent then, so the
 // intent pass (PrepareMappedYTIssues) prepares the op once the project is
-// mapped. Ordinary intents are made at create time; a task moved to an
-// unmapped project keeps the op or the intent it has (hk 4318). A discussion
-// relane marker stays until its binding is published. created reports a new
+// mapped. An intent is made only at create time: a task moved to an unmapped
+// project keeps the op or the intent it has (hk 4318). created reports a new
 // op. A prepared op is never changed here: its claim targets the task's
 // project then (claimYTIssueTargetTx).
 //
@@ -263,6 +218,15 @@ func (s *Store) ensureYTIssueTx(ctx context.Context, tx transaction, t Task, now
 		return false, err
 	}
 	if lane == LaneDiscussion {
+		return false, nil
+	}
+	var exists bool
+	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT EXISTS(SELECT 1 FROM yt_write_ops WHERE principal=$1 AND kind=$2 AND idem_key=$3)`,
+		`SELECT EXISTS(SELECT 1 FROM yt_write_ops WHERE principal=? AND kind=? AND idem_key=?)`),
+		YTIssuePrincipal, ytwrite.KindIssueCreate, ytwrite.IssueKey(t.ID)).Scan(&exists); err != nil {
+		return false, err
+	}
+	if exists {
 		return false, dropYTIssueIntentTx(ctx, tx, t.ID)
 	}
 	var intent string
@@ -270,23 +234,8 @@ func (s *Store) ensureYTIssueTx(ctx context.Context, tx transaction, t Task, now
 		`SELECT coalesce((SELECT tenant FROM yt_issue_intents WHERE task_id=?),'')`), t.ID).Scan(&intent); err != nil {
 		return false, err
 	}
-	var opState ytwrite.State
-	if err = tx.QueryRow(ctx, sqlFor(tx, `SELECT state FROM yt_write_ops WHERE principal=$1 AND kind=$2 AND idem_key=$3`,
-		`SELECT state FROM yt_write_ops WHERE principal=? AND kind=? AND idem_key=?`),
-		YTIssuePrincipal, ytwrite.KindIssueCreate, ytwrite.IssueKey(t.ID)).Scan(&opState); err != nil {
-		if !errors.Is(err, ErrNoRows) {
-			return false, err
-		}
-	} else {
-		if _, isRelaneMarker := ytDiscussionRelaneIntentBoundary(intent); !isRelaneMarker || opState == ytwrite.StateApplied || opState == ytwrite.StateRejected {
-			return false, dropYTIssueIntentTx(ctx, tx, t.ID)
-		}
-		return false, nil
-	}
 	if intent != "" {
-		if _, isRelaneMarker := ytDiscussionRelaneIntentBoundary(intent); !isRelaneMarker {
-			tenant = intent
-		}
+		tenant = intent
 	}
 	owned, err := ytTaskHasIssueOwnershipTx(ctx, tx, t.ID)
 	if err != nil {
@@ -315,9 +264,6 @@ func (s *Store) ensureYTIssueTx(ctx context.Context, tx transaction, t Task, now
 		return false, err
 	}
 	log.Printf("ytwrite.issue_enqueued op_id=%d task_id=%d state=%s reason=%q", op.ID, t.ID, op.State, op.Reason)
-	if _, isRelaneMarker := ytDiscussionRelaneIntentBoundary(intent); isRelaneMarker && op.State != ytwrite.StateRejected {
-		return created, nil
-	}
 	return created, dropYTIssueIntentTx(ctx, tx, t.ID)
 }
 
@@ -383,8 +329,7 @@ func (s *Store) claimYTIssueTargetTx(ctx context.Context, tx transaction, op ytw
 // through ensureYTIssueTx, each task in its own transaction, and returns how
 // many ops it prepared (hk 3942). The write worker of that tenant runs it
 // before each Drive pass in issue mode on, so the op goes out in that pass;
-// an intent of another tenant is never consumed here. The relane marker is
-// consumed using the current gate tenant.
+// an intent of another tenant is never consumed here.
 func (s *Store) PrepareMappedYTIssues(ctx context.Context, limit int) (int, error) {
 	mode, tenant := s.ytIssuesNow()
 	if mode != YTIssuesOn {
@@ -394,18 +339,22 @@ func (s *Store) PrepareMappedYTIssues(ctx context.Context, limit int) (int, erro
 	if g := s.ytIssues.Load(); g != nil {
 		bucket = g.bucketID
 	}
+	args := []any{tenant, bucket, LaneDiscussion, ytLimit(limit)}
+	if s.dialect == mysqlDialect {
+		args = []any{tenant, LaneDiscussion, bucket, ytLimit(limit)}
+	}
 	rows, err := s.db().Query(ctx, sqlFor(s, `SELECT i.task_id FROM yt_issue_intents i JOIN tasks t ON t.id = i.task_id
-		WHERE (i.tenant = $1 OR LEFT(i.tenant, CHAR_LENGTH($3)) = $3) AND (
+		WHERE i.tenant = $1 AND t.lane <> $3 AND (
 			(coalesce(t.project,'') = '' AND $2 <> '')
 			OR EXISTS (SELECT 1 FROM youtrack_projects yp WHERE yp.hk_project = t.project
 				AND coalesce(yp.yt_project_id,'') <> '' AND coalesce(yp.short_name,'') <> ''))
 		ORDER BY i.task_id LIMIT $4`,
 		`SELECT i.task_id FROM yt_issue_intents i JOIN tasks t ON t.id = i.task_id
-		WHERE (i.tenant = ? OR LEFT(i.tenant, CHAR_LENGTH(?)) = ?) AND (
+		WHERE i.tenant = ? AND t.lane <> ? AND (
 			(coalesce(t.project,'') = '' AND ? <> '')
 			OR EXISTS (SELECT 1 FROM youtrack_projects yp WHERE yp.hk_project = t.project
 				AND coalesce(yp.yt_project_id,'') <> '' AND coalesce(yp.short_name,'') <> ''))
-		ORDER BY i.task_id LIMIT ?`), prepareYTIssueIntentArgs(s, tenant, bucket, ytLimit(limit)))
+		ORDER BY i.task_id LIMIT ?`), args...)
 	if err != nil {
 		return 0, err
 	}
@@ -424,13 +373,6 @@ func (s *Store) PrepareMappedYTIssues(ctx context.Context, limit int) (int, erro
 		}
 	}
 	return n, nil
-}
-
-func prepareYTIssueIntentArgs(s *Store, tenant, bucket string, limit int) []any {
-	if s.dialect == mysqlDialect {
-		return []any{tenant, ytDiscussionRelaneIntentPrefix, ytDiscussionRelaneIntentPrefix, bucket, limit}
-	}
-	return []any{tenant, bucket, ytDiscussionRelaneIntentPrefix, limit}
 }
 
 // prepareYTIssueIntent is one task of PrepareMappedYTIssues: the task's lane
@@ -465,7 +407,7 @@ func (s *Store) prepareYTIssueIntentOnce(ctx context.Context, tenant string, tas
 		return false, nil
 	} else if err != nil {
 		return false, err
-	} else if _, isRelaneMarker := ytDiscussionRelaneIntentBoundary(have); have != tenant && !isRelaneMarker {
+	} else if have != tenant {
 		return false, nil
 	}
 	var t Task
@@ -473,7 +415,7 @@ func (s *Store) prepareYTIssueIntentOnce(ctx context.Context, tenant string, tas
 		return false, err
 	}
 	if t.Lane == LaneDiscussion {
-		return false, dropYTIssueIntentTx(ctx, tx, taskID)
+		return false, tx.Commit(ctx)
 	}
 	created, err := s.ensureYTIssueTx(ctx, tx, t, time.Now().UTC(), false)
 	if err != nil {
@@ -586,42 +528,27 @@ func ytIssueConflictArgs(tx transaction, taskID int64, tenant, ytID, entityID st
 // readable id is not known here (the protocol carries only the stable id),
 // so it is left empty.
 //
-// comments_from is normally 0 for a new issue, or the task's highest comment
-// id at prepare time for an adopted issue (yt_issue_comment_bounds, hk 4301).
-// A relane marker overrides either value with the highest id written before
-// the task left discussion, keeping those comments out of catch-up.
+// comments_from: for an issue this op created, 0, so the comment catch-up
+// copies every comment the task has. For an adopted issue (made before the
+// op, by the importer or the legacy push), the task's highest comment id when
+// the op was prepared (yt_issue_comment_bounds, hk 4301): the issue already
+// holds the history before it, and copying that again would duplicate it,
+// but nothing copied a comment written while the op was pending (under hk
+// comments authority it got no op), so the catch-up copies those. An op
+// prepared by a release before that table has no row and gets the task's
+// highest comment id now, as a verified binding gets it.
 func bindYTIssueTx(ctx context.Context, tx transaction, op ytwrite.Op, ytID string, now time.Time, adopted bool) error {
 	taskID, _ := strconv.ParseInt(op.EntityID, 10, 64)
-	var intentTenant string
-	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT coalesce(i.tenant,'')
-		FROM tasks t LEFT JOIN yt_issue_intents i ON i.task_id=t.id WHERE t.id=$1`,
-		`SELECT coalesce(i.tenant,'')
-		FROM tasks t LEFT JOIN yt_issue_intents i ON i.task_id=t.id WHERE t.id=?`), taskID).Scan(&intentTenant); err != nil {
-		return err
-	}
-	commentsFrom := int64(0)
-	if boundary, isRelaneMarker := ytDiscussionRelaneIntentBoundary(intentTenant); isRelaneMarker {
-		commentsFrom = boundary
-	} else if strings.HasPrefix(intentTenant, ytDiscussionRelaneIntentPrefix) {
-		return fmt.Errorf("invalid discussion relane boundary %q", intentTenant)
-	} else if adopted {
-		err := tx.QueryRow(ctx, sqlFor(tx, `SELECT comments_from FROM yt_issue_comment_bounds WHERE op_id=$1`,
-			`SELECT comments_from FROM yt_issue_comment_bounds WHERE op_id=?`), op.ID).Scan(&commentsFrom)
-		if errors.Is(err, ErrNoRows) {
-			if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT coalesce(max(id),0) FROM task_comments WHERE task_id=$1`,
-				`SELECT coalesce(max(id),0) FROM task_comments WHERE task_id=?`), taskID).Scan(&commentsFrom); err != nil {
-				return err
-			}
-		} else if err != nil {
-			return err
-		}
-	}
 	n, err := tx.Exec(ctx, sqlFor(tx, `INSERT INTO yt_task_bindings(task_id, tenant, issue_id, issue_readable, project_id, bound_by, bound_at, origin, op_id, comments_from)
-		VALUES ($1,$2,$3,'',$4,$5,$6,'op_applied',$7,$8)
+		VALUES ($1,$2,$3,'',$4,$5,$6,'op_applied',$7,
+			CASE WHEN $8 THEN coalesce((SELECT comments_from FROM yt_issue_comment_bounds WHERE op_id=$7),
+				(SELECT coalesce(max(id),0) FROM task_comments WHERE task_id=$1)) ELSE 0 END)
 		ON CONFLICT DO NOTHING`,
 		`INSERT INTO yt_task_bindings(task_id, tenant, issue_id, issue_readable, project_id, bound_by, bound_at, origin, op_id, comments_from)
-		VALUES (?,?,?,'',?,?,?,'op_applied',?,?)`),
-		taskID, op.Tenant, ytID, op.YTTargetID, op.Principal, now.UTC(), op.ID, commentsFrom)
+		VALUES (?,?,?,'',?,?,?,'op_applied',?,
+			CASE WHEN ? THEN coalesce((SELECT comments_from FROM yt_issue_comment_bounds WHERE op_id=?),
+				(SELECT coalesce(max(id),0) FROM task_comments WHERE task_id=?)) ELSE 0 END)`),
+		ytBindIssueArgs(tx, taskID, op, ytID, now, adopted)...)
 	// A duplicate on either unique key (task_id, or the issue already bound
 	// elsewhere) writes nothing, as PostgreSQL's ON CONFLICT DO NOTHING does;
 	// the read-back below decides which it was.
@@ -642,6 +569,17 @@ func bindYTIssueTx(ctx context.Context, tx transaction, op ytwrite.Op, ytID stri
 	// writer holds that task's lane, not this one): roll the apply back; the
 	// op is retried and the next check records the conflict.
 	return fmt.Errorf("%w: issue %s on %s was bound to another task during the apply of op %d", ytwrite.ErrConflictingResult, ytID, op.Tenant, op.ID)
+}
+
+// ytBindIssueArgs orders bindYTIssueTx's insert arguments: eight shared
+// placeholders on PostgreSQL, ten `?` in statement order on MySQL (the CASE
+// repeats op_id and task_id).
+func ytBindIssueArgs(tx transaction, taskID int64, op ytwrite.Op, ytID string, now time.Time, adopted bool) []any {
+	base := []any{taskID, op.Tenant, ytID, op.YTTargetID, op.Principal, now.UTC(), op.ID, adopted}
+	if dialectFor(tx) == mysqlDialect {
+		return append(base, op.ID, taskID)
+	}
+	return base
 }
 
 // ytIssueOpPendingTx reports whether task has an issue_create op that is not
@@ -718,9 +656,6 @@ func (s *Store) BackfillYTIssueOps(ctx context.Context, tenant, project string, 
 		if err != nil {
 			return r, fmt.Errorf("task %d: %w", id, err)
 		}
-		if outcome == "" {
-			continue
-		}
 		p := byProject[taskProject]
 		if p == nil {
 			p = &YTIssueBackfillProject{Project: taskProject}
@@ -781,7 +716,7 @@ func (s *Store) backfillYTIssueOnce(ctx context.Context, tenant string, taskID i
 	}
 	name := deref(t.Project)
 	if t.Lane == LaneDiscussion {
-		return "", name, nil
+		return "", name, tx.Commit(ctx)
 	}
 	var exists bool
 	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT EXISTS(SELECT 1 FROM yt_write_ops WHERE principal=$1 AND kind=$2 AND idem_key=$3)`,
@@ -806,7 +741,7 @@ func (s *Store) backfillYTIssueOnce(ctx context.Context, tenant string, taskID i
 		`SELECT coalesce((SELECT tenant FROM yt_issue_intents WHERE task_id=?),'')`), taskID).Scan(&intent); err != nil {
 		return "", "", err
 	}
-	if _, isRelaneMarker := ytDiscussionRelaneIntentBoundary(intent); intent != "" && intent != tenant && !isRelaneMarker {
+	if intent != "" && intent != tenant {
 		return "other_tenant", name, nil
 	}
 	p, found, err := s.ytIssueProject(ctx, tx, name)
@@ -823,10 +758,8 @@ func (s *Store) backfillYTIssueOnce(ctx context.Context, tenant string, taskID i
 	if err != nil {
 		return "", "", err
 	}
-	if _, isRelaneMarker := ytDiscussionRelaneIntentBoundary(intent); !isRelaneMarker {
-		if err := dropYTIssueIntentTx(ctx, tx, taskID); err != nil {
-			return "", "", err
-		}
+	if err := dropYTIssueIntentTx(ctx, tx, taskID); err != nil {
+		return "", "", err
 	}
 	outcome := "prepared"
 	switch {

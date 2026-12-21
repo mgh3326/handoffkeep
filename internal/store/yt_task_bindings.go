@@ -240,6 +240,13 @@ func ytCommentOnOpTx(ctx context.Context, tx transaction, c TaskComment, now tim
 	if err := lockYTEntity(ctx, tx, "task", taskKey); err != nil {
 		return ytwrite.Op{}, false, "", err
 	}
+	var lane string
+	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT lane FROM tasks WHERE id=$1`, `SELECT lane FROM tasks WHERE id=?`), c.TaskID).Scan(&lane); err != nil {
+		return ytwrite.Op{}, false, "", err
+	}
+	if lane == LaneDiscussion {
+		return ytwrite.Op{}, false, "", nil
+	}
 	b, found, err := readYTBinding(ctx, tx, c.TaskID)
 	if err != nil || !found {
 		return ytwrite.Op{}, false, "", err

@@ -3039,8 +3039,8 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 	if err = s.lockTx(ctx, tx, coreTaskMutationLock); err != nil {
 		return Task{}, false, err
 	}
-	// Match the task writers that serialize lifecycle changes with comments:
-	// take this after the task-mutation lock, but before locking the task row.
+	// Serialize the lane update and its issue step with comment writes. Take
+	// this after the task-mutation lock, but before locking the task row.
 	if err = s.lockTx(ctx, tx, taskCommentInsertLock); err != nil {
 		return Task{}, false, err
 	}
@@ -3083,23 +3083,6 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 		}
 	}
 	from := x.Lane
-	var discussionCommentsFrom int64
-	if from == LaneDiscussion {
-		// taskCommentInsertLock above serializes this watermark with comment
-		// inserts: discussion comments remain below the boundary after relane.
-		if err = tx.QueryRow(ctx, sqlFor(tx, `SELECT coalesce(max(id),0) FROM task_comments WHERE task_id=$1`,
-			`SELECT coalesce(max(id),0) FROM task_comments WHERE task_id=?`), id).Scan(&discussionCommentsFrom); err != nil {
-			return Task{}, false, err
-		}
-		bindingArgs := []any{id, discussionCommentsFrom}
-		if s.dialect == mysqlDialect {
-			bindingArgs = []any{discussionCommentsFrom, id}
-		}
-		if _, err = tx.Exec(ctx, sqlFor(tx, `UPDATE yt_task_bindings SET comments_from=GREATEST(comments_from,$2) WHERE task_id=$1`,
-			`UPDATE yt_task_bindings SET comments_from=GREATEST(comments_from,?) WHERE task_id=?`), bindingArgs...); err != nil {
-			return Task{}, false, err
-		}
-	}
 	x.UpdatedAt = time.Now().UTC()
 	if err = s.updateTaskReturningCore(ctx, tx, &x, id,
 		`UPDATE tasks SET lane=$2,updated_at=$3 WHERE id=$1 RETURNING `, []any{id, to, x.UpdatedAt},
@@ -3107,7 +3090,7 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 		return Task{}, false, err
 	}
 	if from == LaneDiscussion {
-		if err := s.ensureYTIssueAfterDiscussionRelaneTx(ctx, tx, x, x.UpdatedAt, discussionCommentsFrom); err != nil {
+		if _, err := s.ensureYTIssueTx(ctx, tx, x, x.UpdatedAt, true); err != nil {
 			return Task{}, false, err
 		}
 	}
