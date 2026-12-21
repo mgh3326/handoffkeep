@@ -106,6 +106,9 @@ func (s *Store) GetProjectOwner(ctx context.Context, project string) (ProjectOwn
 // is a no-op and writes no event. An unknown project is ErrProjectNotFound; a
 // malformed lane is a validation error.
 func (s *Store) SetProjectDesignLane(ctx context.Context, project, lane, actor, note string) (ProjectOwner, error) {
+	if lane == LaneDiscussion {
+		return ProjectOwner{}, checkDiscussionLane(lane)
+	}
 	if !validName(project) || (lane != "" && !validName(lane)) || actor == "" || !validText(actor, 128) || !validText(note, MaxBytes) {
 		return ProjectOwner{}, errors.New("invalid project design lane change")
 	}

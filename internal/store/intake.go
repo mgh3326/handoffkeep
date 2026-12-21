@@ -87,15 +87,18 @@ func similarOpenTasks(ctx context.Context, q rowsQuerier, titles []string) ([]Si
 
 // IntakeInput is one item put into triage by an integration.
 type IntakeInput struct {
-	Source    string  `json:"source"`
-	SourceRef string  `json:"source_ref"`
-	Title     string  `json:"title"`
-	Body      string  `json:"body"`
-	Lane      string  `json:"lane,omitempty"`
-	Project   *string `json:"project,omitempty"`
-	Kind      string  `json:"kind,omitempty"`
-	Priority  int     `json:"priority,omitempty"`
-	CreatedBy string  `json:"-"`
+	Source    string `json:"source"`
+	SourceRef string `json:"source_ref"`
+	Title     string `json:"title"`
+	Body      string `json:"body"`
+	Lane      string `json:"lane,omitempty"`
+	// Discussion is set only by the MCP discussion flag path. It authorizes
+	// that path to choose LaneDiscussion; an ordinary explicit lane is refused.
+	Discussion bool    `json:"-"`
+	Project    *string `json:"project,omitempty"`
+	Kind       string  `json:"kind,omitempty"`
+	Priority   int     `json:"priority,omitempty"`
+	CreatedBy  string  `json:"-"`
 	// Client is the label the MCP caller reported about itself in its
 	// User-Agent. It is not authenticated; it only annotates the dots note.
 	Client string `json:"-"`
@@ -167,6 +170,13 @@ func checkIntakeHeader(source, sourceRef, lane, by string) error {
 		return err
 	}
 	return guard.Reject(sourceRef)
+}
+
+func checkDiscussionLane(lane string) error {
+	if lane == LaneDiscussion {
+		return fmt.Errorf("%w: lane discussion is reserved; set discussion: true", ErrDiscussionLaneReserved)
+	}
+	return nil
 }
 
 func checkGenericSourceRef(source, ref string) error {
@@ -255,6 +265,11 @@ func insertTriageTaskTx(ctx context.Context, tx transaction, item triageItem, so
 func CheckIntake(in IntakeInput) error {
 	if err := checkIntakeHeader(in.Source, in.SourceRef, in.Lane, in.CreatedBy); err != nil {
 		return err
+	}
+	if !in.Discussion {
+		if err := checkDiscussionLane(in.Lane); err != nil {
+			return err
+		}
 	}
 	item := triageItem{Title: in.Title, Body: in.Body, Kind: in.Kind, Project: in.Project, Priority: in.Priority}
 	if err := checkTriageItem(item); err != nil {
@@ -464,6 +479,9 @@ func ticketSetInvalid(format string, args ...any) error {
 // headings, refs, and that blocked_by among refs is acyclic.
 func checkTicketSet(in TicketSetInput) error {
 	if err := checkIntakeHeader(in.Source, in.SourceRef, in.Lane, in.CreatedBy); err != nil {
+		return err
+	}
+	if err := checkDiscussionLane(in.Lane); err != nil {
 		return err
 	}
 	if in.Parent.Ref != "" || len(in.Parent.BlockedBy) > 0 {

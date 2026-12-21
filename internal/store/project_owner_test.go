@@ -119,6 +119,21 @@ func TestSetProjectDesignLaneEvents(t *testing.T) {
 	}
 }
 
+func TestSetProjectDesignLaneRejectsDiscussion(t *testing.T) {
+	s, _, ctx := projectOwnerStore(t)
+	if _, err := s.SetProjectDesignLane(ctx, "handoffkeep", LaneDiscussion, "tester", "reserved lane"); !errors.Is(err, ErrDiscussionLaneReserved) || err.Error() != "invalid_context: lane discussion is reserved; set discussion: true" {
+		t.Fatalf("SetProjectDesignLane error=%v, want reserved discussion refusal", err)
+	}
+	owner, err := s.GetProjectOwner(ctx, "handoffkeep")
+	if err != nil || owner.DesignLane != "" {
+		t.Fatalf("owner after refusal=%+v err=%v", owner, err)
+	}
+	history, err := s.ProjectOwnerHistory(ctx, "handoffkeep", 10)
+	if err != nil || len(history) != 0 {
+		t.Fatalf("history after refusal=%+v err=%v", history, err)
+	}
+}
+
 func ownerEventCount(t *testing.T, s *Store, ctx context.Context, project string) int {
 	t.Helper()
 	var n int
