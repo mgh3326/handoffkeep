@@ -489,9 +489,13 @@ func TestDriftNoticesDeliverToProjectDesignLane(t *testing.T) {
 func driftCaseLegacyDiscussionOwner(t *testing.T, s *Store) {
 	ctx := t.Context()
 	task := ordersTask(t, s, "legacy owner drift")
+	args := []any{task.project, LaneDiscussion}
+	if s.dialect == mysqlDialect {
+		args = []any{LaneDiscussion, task.project}
+	}
 	if _, err := s.db().Exec(ctx, s.q(
 		`UPDATE task_projects SET design_lane=$2 WHERE name=$1`,
-		`UPDATE task_projects SET design_lane=? WHERE name=?`), task.project, LaneDiscussion); err != nil {
+		`UPDATE task_projects SET design_lane=? WHERE name=?`), args...); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
