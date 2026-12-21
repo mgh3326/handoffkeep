@@ -20,7 +20,7 @@ func discussionTurnTask(t *testing.T, st *store.Store, project, ref string, disc
 	}
 	task, _, err := st.IntakeServiceTask(context.Background(), store.MCPServiceDots, store.IntakeInput{
 		Source: "chatgpt", SourceRef: ref, Title: "Discussion turn " + ref, Body: "Discussion turn fixture.",
-		Project: &project, CreatedBy: "tester", Lane: lane, Discussion: discussion,
+		Project: &project, Kind: "implement", CreatedBy: "tester", Lane: lane, Discussion: discussion,
 	})
 	if err != nil {
 		t.Fatal(err)
