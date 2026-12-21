@@ -231,7 +231,7 @@ func TestDiscordReadAfterCursorContinuesPastOutputCap(t *testing.T) {
 	defer srv.Close()
 	cfg := DiscordReadConfig{Token: "private", Channels: []string{"123"}, BaseURL: srv.URL}
 	first := callDiscordTool(t, cfg, "discord_read_channel", map[string]any{"channel_id": "123", "after": "99"})
-	if first["truncated"] != true || first["next_before"] != nil {
+	if _, hasNextBefore := first["next_before"]; first["truncated"] != true || hasNextBefore {
 		t.Fatalf("first page=%#v", first)
 	}
 	firstMessages := first["messages"].([]any)
@@ -250,7 +250,8 @@ func TestDiscordReadAfterCursorContinuesPastOutputCap(t *testing.T) {
 	}
 	firstNewest, _ := strconv.Atoi(newest.(string))
 	secondOldest, _ := strconv.Atoi(secondMessages[0].(map[string]any)["id"].(string))
-	if second["error"] != nil || second["next_before"] != nil || secondOldest != firstNewest+1 || len(queries) != 2 || queries[1] != cursor {
+	_, hasNextBefore := second["next_before"]
+	if second["error"] != nil || hasNextBefore || secondOldest != firstNewest+1 || len(queries) != 2 || queries[1] != cursor {
 		t.Fatalf("second page=%#v queries=%v", second, queries)
 	}
 }
