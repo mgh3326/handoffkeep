@@ -206,6 +206,7 @@ type dotsInboxOut struct {
 		ReferencedAttachmentsTruncated bool                     `json:"referenced_attachments_truncated"`
 		Options                        []store.DecisionOption   `json:"options"`
 	} `json:"requests"`
+	DiscussionTurns []discussionTurnView `json:"discussion_turns"`
 }
 
 // dotsInboxText runs the tool directly so a test can carry its own context

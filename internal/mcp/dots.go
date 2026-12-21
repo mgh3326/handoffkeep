@@ -50,6 +50,7 @@ func registerDotsTools(s *gmcp.Server, service api.Service, p principal) {
 	gmcp.AddTool(s, &gmcp.Tool{Name: "dots_reply", Description: dotsReplyDescription, Annotations: writeAnnotations()}, o.dotsReply)
 	gmcp.AddTool(s, &gmcp.Tool{Name: "agent_reply", Description: agentReplyDescription, Annotations: writeAnnotations()}, o.dotsReply)
 	gmcp.AddTool(s, &gmcp.Tool{Name: "agent_send", Description: agentSendDescription, Annotations: writeAnnotations()}, o.agentSend)
+	registerDiscussionTurnTool(s, o)
 }
 
 type dotsReplyInput struct {
@@ -246,7 +247,11 @@ func (o operatorTools) dotsInbox(ctx context.Context, _ *gmcp.CallToolRequest, i
 		next = tasks[len(tasks)-1].ID
 	}
 	listed = len(items)
-	return jsonResult(map[string]any{"requests": items, "next_cursor": next})
+	turns, err := o.discussionTurnsForInbox(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return jsonResult(map[string]any{"requests": items, "next_cursor": next, "discussion_turns": turns})
 }
 
 // recordDotsInboxRead persists one dots_inbox call and logs it (hk 4924). The

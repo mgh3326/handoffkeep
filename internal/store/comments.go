@@ -265,3 +265,39 @@ func (s *Store) ListTaskComments(ctx context.Context, taskID, afterID int64, lim
 	}
 	return out, rows.Err()
 }
+
+// ListOpenDiscussionTurnComments returns marked comments on open discussion
+// tasks in task/comment order. Callers select the latest valid marker per
+// task and decide which named service still has the turn.
+func (s *Store) ListOpenDiscussionTurnComments(ctx context.Context) ([]TaskComment, error) {
+	query := `SELECT c.id,c.task_id,c.body,c.author,c.created_at
+		FROM task_comments c JOIN tasks t ON t.id=c.task_id
+		WHERE t.lane=$1 AND t.state NOT IN (` + settledStatesSQL + `)
+		AND c.body LIKE 'Discussion-Turn: round=%'
+		ORDER BY c.task_id,c.id`
+	rows, err := s.db().Query(ctx, s.q(query, `SELECT c.id,c.task_id,c.body,c.author,c.created_at
+		FROM task_comments c JOIN tasks t ON t.id=c.task_id
+		WHERE t.lane=? AND t.state NOT IN (`+settledStatesSQL+`)
+		AND c.body LIKE 'Discussion-Turn: round=%' ORDER BY c.task_id,c.id`), LaneDiscussion)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []TaskComment
+	for rows.Next() {
+		var x TaskComment
+		if err := scanTaskComment(rows, &x); err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// HasTaskCommentAfterByAuthor reports whether author commented after commentID.
+func (s *Store) HasTaskCommentAfterByAuthor(ctx context.Context, taskID, commentID int64, author string) (bool, error) {
+	var found bool
+	err := s.db().QueryRow(ctx, s.q(`SELECT EXISTS(SELECT 1 FROM task_comments WHERE task_id=$1 AND id>$2 AND author=$3)`,
+		`SELECT EXISTS(SELECT 1 FROM task_comments WHERE task_id=? AND id>? AND author=?)`), taskID, commentID, author).Scan(&found)
+	return found, err
+}
