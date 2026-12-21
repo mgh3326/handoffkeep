@@ -201,3 +201,59 @@ func TestDiscussionTurnRefusesInvalidContext(t *testing.T) {
 		t.Fatalf("refusals wrote comments=%+v err=%v", comments, err)
 	}
 }
+
+func TestDiscussionTurnRefusesWhenYouTrackCommentCopyIsUnavailable(t *testing.T) {
+	st, pool := operatorStoreAndPool(t)
+	ctx := context.Background()
+	project := "discussion-turn-youtrack-authority"
+	if _, err := st.AddTaskProject(ctx, project, "tester"); err != nil {
+		t.Fatal(err)
+	}
+	task := discussionTurnTask(t, st, project, "discussion-turn-youtrack-authority", true)
+	st.SetYTCommentsMode(store.YTCommentsOn)
+	if _, _, err := st.SetYTAuthority(ctx, []store.YTAuthorityKind{store.YTAuthorityComments}, store.YTAuthorityYouTrack, "operator", "discussion turn refusal test"); err != nil {
+		t.Fatal(err)
+	}
+	access := newAccessFixture(t)
+	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, nil, access.verifier, access.services))
+	t.Cleanup(srv.Close)
+	session := connectMCP(t, srv.URL, map[string]string{"Cf-Access-Jwt-Assertion": access.token(t, jwt.MapClaims{"email": access.email})})
+
+	var commentsBefore, auditBefore, ytWritesBefore, notesBefore int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM task_comments WHERE task_id=$1`, task.ID).Scan(&commentsBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE task_id=$1 AND tool='discussion_turn'`, task.ID).Scan(&auditBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM yt_write_ops`).Scan(&ytWritesBefore); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id LIKE 'dots-comment-%'`).Scan(&notesBefore); err != nil {
+		t.Fatal(err)
+	}
+	text, failed := toolText(t, session, "discussion_turn", map[string]any{
+		"task_id": task.ID, "round": 1, "participants": []string{"duet"},
+	})
+	const reason = "discussion_turn is unavailable while YouTrack comment authority applies to this task (hk 9581)"
+	if !failed || !strings.Contains(text, "invalid_context") || !strings.Contains(text, reason) {
+		t.Fatalf("discussion_turn failed=%v text=%q, want invalid_context and store-authored reason", failed, text)
+	}
+	var commentsAfter, auditAfter, ytWritesAfter, notesAfter int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM task_comments WHERE task_id=$1`, task.ID).Scan(&commentsAfter); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE task_id=$1 AND tool='discussion_turn'`, task.ID).Scan(&auditAfter); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM yt_write_ops`).Scan(&ytWritesAfter); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id LIKE 'dots-comment-%'`).Scan(&notesAfter); err != nil {
+		t.Fatal(err)
+	}
+	if commentsAfter != commentsBefore || auditAfter != auditBefore || ytWritesAfter != ytWritesBefore || notesAfter != notesBefore {
+		t.Fatalf("refusal wrote comment/audit/YouTrack/note counts: %d/%d/%d/%d -> %d/%d/%d/%d",
+			commentsBefore, auditBefore, ytWritesBefore, notesBefore, commentsAfter, auditAfter, ytWritesAfter, notesAfter)
+	}
+}
