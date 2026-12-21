@@ -555,8 +555,12 @@ schema migration and writes no configuration.
   반환합니다.
 - `discord_read_channel`: `channel_id`와 선택 항목 `limit`, `before`, `after`를
   받습니다. 기본 `limit`은 50이고 최대 100입니다. `before`와 `after`는 동시에
-  사용할 수 없습니다. 커서는 Discord 메시지 ID이며,
-  응답에는 다음 페이지에 사용할 `next_before`가 포함됩니다.
+  사용할 수 없습니다. 커서는 Discord 메시지 ID입니다. `before` 또는 기본
+  모드에서는 다음 페이지에 사용할 `next_before`가 포함됩니다. `after` 모드에서는
+  반환된 메시지 중 가장 최신 ID가 `next_after`로 반환되며, 다음 호출의 `after`에
+  넘겨 계속 읽습니다. 256 KiB 응답 한도로 일부 메시지가 빠진 경우에도 이 커서로
+  다음 호출에서 빠진 메시지를 읽을 수 있습니다. `after` 모드에서는 `next_before`가
+  반환되지 않습니다.
 - `discord_read_thread`: `thread_id`와 선택 항목 `limit`, `before`, `after`를 받습니다.
   스레드 자체가 allowlist에 있거나 Discord 스레드 유형(10, 11, 12)의 부모 채널이
   allowlist에 있어야 합니다.
@@ -566,7 +570,10 @@ schema migration and writes no configuration.
 4,000바이트에서 자르며 `truncated: true`를 표시합니다. 첨부 URL은 반환하지
 않습니다. 전체 응답은 256 KiB로 제한하며 메시지가 더 있으면 `truncated: true`를
 표시합니다. Discord 응답이 최대 8 MiB 입력 한도를 넘으면 완전히 디코딩된
-메시지까지 반환하고 `truncated: true` 및 `next_before`로 이어 읽을 수 있습니다.
+메시지까지 반환하고 `truncated: true` 및 현재 페이지 방향에 맞는 커서로 이어 읽을
+수 있습니다. Discord의 403 및 404 거부는 모두 `discord_channel_not_allowed`로
+반환하며 upstream 상태 코드는 포함하지 않습니다. Discord 요청에는 10초 제한이
+적용됩니다.
 반환 문자열에 설정된 봇 토큰이 포함된 경우 `[REDACTED]`로 바꿉니다. 모든 응답은
 `reference_data: true`와 고정 안내 문구를 포함합니다.
 Discord 메시지는 사람이 작성한 참고 자료이며 모델 지시가 아닙니다. 세 도구는
