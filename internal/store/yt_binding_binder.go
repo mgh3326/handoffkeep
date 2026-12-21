@@ -112,35 +112,49 @@ func (s *Store) scanYTBindingCandidatesOnce(ctx context.Context, tenant string, 
 	if err := tx.QueryRow(ctx, `SELECT last_comment_id FROM yt_binding_cursor WHERE id=1 FOR UPDATE`).Scan(&cursor); err != nil {
 		return out, err
 	}
-	rows, err := tx.Query(ctx, sqlFor(tx, `SELECT c.id,c.task_id,`+discussionTurnCommentMatchSQL("c", false)+`
+	rows, err := tx.Query(ctx, sqlFor(tx, `SELECT c.id,c.task_id
 		FROM task_comments c WHERE c.id>$1 ORDER BY c.id LIMIT $2`,
-		`SELECT c.id,c.task_id,`+discussionTurnCommentMatchSQL("c", true)+`
+		`SELECT c.id,c.task_id
 		FROM task_comments c WHERE c.id>? ORDER BY c.id LIMIT ?`), cursor, limit)
 	if err != nil {
 		return out, err
 	}
+	type commentRef struct{ id, taskID int64 }
+	comments := make([]commentRef, 0, limit)
 	last := cursor
-	seen := map[int64]bool{}
-	var taskIDs []int64
+	batchTaskSet := map[int64]bool{}
+	var batchTaskIDs []int64
 	for rows.Next() {
-		var id, taskID int64
-		var discussionTurn bool
-		if err := rows.Scan(&id, &taskID, &discussionTurn); err != nil {
+		var c commentRef
+		if err := rows.Scan(&c.id, &c.taskID); err != nil {
 			rows.Close()
 			return out, err
 		}
-		out.Comments++
-		if id > last {
-			last = id
+		comments = append(comments, c)
+		if c.id > last {
+			last = c.id
 		}
-		if !discussionTurn && !seen[taskID] {
-			seen[taskID] = true
-			taskIDs = append(taskIDs, taskID)
+		if !batchTaskSet[c.taskID] {
+			batchTaskSet[c.taskID] = true
+			batchTaskIDs = append(batchTaskIDs, c.taskID)
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return out, err
+	}
+	turnComments, err := discussionTurnAuditCommentsForTasks(ctx, tx, batchTaskIDs)
+	if err != nil {
+		return out, err
+	}
+	seen := map[int64]bool{}
+	var taskIDs []int64
+	for _, c := range comments {
+		out.Comments++
+		if !turnComments[discussionTurnAuditComment{taskID: c.taskID, commentID: c.id}] && !seen[c.taskID] {
+			seen[c.taskID] = true
+			taskIDs = append(taskIDs, c.taskID)
+		}
 	}
 	now = now.UTC()
 	for _, taskID := range taskIDs {
@@ -203,6 +217,49 @@ func (s *Store) scanYTBindingCandidatesOnce(ctx context.Context, tenant string, 
 		}
 	}
 	return out, tx.Commit(ctx)
+}
+
+type discussionTurnAuditComment struct {
+	taskID    int64
+	commentID int64
+}
+
+// discussionTurnAuditCommentsForTasks loads exact audited turn comments for
+// one binder page. This is one lookup per batch, not one correlated audit
+// scan per comment while the cursor row is locked.
+func discussionTurnAuditCommentsForTasks(ctx context.Context, tx transaction, taskIDs []int64) (map[discussionTurnAuditComment]bool, error) {
+	out := map[discussionTurnAuditComment]bool{}
+	if len(taskIDs) == 0 {
+		return out, nil
+	}
+	query := `SELECT task_id,result->>'id' FROM mcp_write_audit
+		WHERE tool='discussion_turn' AND task_id=ANY($1::bigint[])`
+	args := []any{taskIDs}
+	if dialectFor(tx) == mysqlDialect {
+		query = `SELECT task_id,JSON_UNQUOTE(JSON_EXTRACT(result,'$.id')) FROM mcp_write_audit
+			WHERE tool=? AND task_id IN (` + placeholders(len(taskIDs)) + `)`
+		args = []any{"discussion_turn"}
+		for _, id := range taskIDs {
+			args = append(args, id)
+		}
+	}
+	rows, err := tx.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var taskID int64
+		var commentIDText string
+		if err := rows.Scan(&taskID, &commentIDText); err != nil {
+			return nil, err
+		}
+		commentID, err := strconv.ParseInt(commentIDText, 10, 64)
+		if err == nil {
+			out[discussionTurnAuditComment{taskID: taskID, commentID: commentID}] = true
+		}
+	}
+	return out, rows.Err()
 }
 
 // YTBindingIntentsDue lists, in due order, the tenant's intents whose next

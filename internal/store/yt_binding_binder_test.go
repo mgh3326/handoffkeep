@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -119,7 +120,7 @@ func TestScanYTBindingCandidates(t *testing.T) {
 }
 
 func TestScanYTBindingCandidatesIgnoresDiscussionTurnComments(t *testing.T) {
-	s := schemaStore(t, "ybb_discussion_turn")
+	s, counter := countingStore(t, "ybb_discussion_turn")
 	ctx := t.Context()
 	if _, err := s.AddTaskProject(ctx, ytbProject, "tester"); err != nil {
 		t.Fatal(err)
@@ -140,6 +141,7 @@ func TestScanYTBindingCandidatesIgnoresDiscussionTurnComments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	counter.Reset()
 	scan, err := s.ScanYTBindingCandidates(ctx, ytcTenant, 20, time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
@@ -148,6 +150,10 @@ func TestScanYTBindingCandidatesIgnoresDiscussionTurnComments(t *testing.T) {
 		t.Fatalf("discussion turn scan=%+v, want cursor count 1 and no issue intent", scan)
 	}
 	ybbNoIntent(t, s, "discussion turn", task.ID)
+	auditReads := counter.StatementsMatching("FROM mcp_write_audit")
+	if len(auditReads) != 1 || !strings.Contains(auditReads[0].SQL, "task_id=ANY($1::bigint[])") {
+		t.Fatalf("binder audit reads %+v, want one task-id-batched lookup", auditReads)
+	}
 	if n := ytcCount(t, s, `SELECT count(*) FROM yt_write_ops WHERE entity_id=$1`, strconv.FormatInt(task.ID, 10)); n != 0 {
 		t.Fatalf("discussion turn comment queued %d YouTrack writes (comment %d)", n, comment.ID)
 	}
