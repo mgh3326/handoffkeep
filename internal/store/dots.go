@@ -1159,6 +1159,9 @@ func (s *Store) answerDotsQuestionTx(ctx context.Context, tx transaction, taskID
 	if x, err = s.reconcileDotsChoiceTx(ctx, tx, x, now); err != nil {
 		return DotsAnswerResult{}, nil, err
 	}
+	if err = s.returnAfterDecisionTx(ctx, tx, &x, caller); err != nil {
+		return DotsAnswerResult{}, nil, err
+	}
 
 	projection := ytProjectionOf(op, enqueued)
 

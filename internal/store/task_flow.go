@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -409,85 +410,123 @@ func (s *Store) returnTaskFromClosedChanges(ctx context.Context, taskID int64, b
 			}
 			return err
 		}
-		out, changed = x, false
-		if x.State != StateReviewing {
-			return nil
-		}
-		// The task row is the source record for both the flag and the
-		// structured request (decision_records.go); a task awaiting a
-		// decision stays in reviewing until its decision is answered.
-		if x.AwaitingDecision || (x.Refs.DecisionRequest != nil && x.Refs.DecisionRequest.Status == DecisionRequestOpen) {
-			return nil
-		}
-		var blocked bool
-		if err = tx.QueryRow(ctx, sqlFor(tx, `SELECT EXISTS(SELECT 1 FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=$1 AND ct.relation=$2 AND c.state IN ($3,$4))`,
-			`SELECT EXISTS(SELECT 1 FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=? AND ct.relation=? AND c.state IN (?,?))`),
-			taskID, ChangeImplements, ChangeOpen, ChangeMerged).Scan(&blocked); err != nil {
+		changed, err = s.returnTaskFromClosedChangesTx(ctx, tx, &x, by, closed, reason)
+		if err != nil {
 			return err
 		}
-		if blocked {
-			return nil
-		}
-		ref := closed
-		if ref == nil {
-			var repo string
-			var n int
-			if err = tx.QueryRow(ctx, sqlFor(tx, `SELECT c.repo,c.pr_number FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=$1 AND ct.relation=$2 AND c.state=$3 ORDER BY c.updated_at DESC,c.id DESC LIMIT 1`,
-				`SELECT c.repo,c.pr_number FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=? AND ct.relation=? AND c.state=? ORDER BY c.updated_at DESC,c.id DESC LIMIT 1`),
-				taskID, ChangeImplements, ChangeClosed).Scan(&repo, &n); err != nil {
-				if errors.Is(err, ErrNoRows) {
-					return nil
-				}
-				return err
-			}
-			ref = &ChangeRef{Repo: repo, PR: n}
-		}
-		previousJob := x.Refs.JobID
-		if previousJob == "" {
-			previousJob = "none"
-		}
-		note := fmt.Sprintf("PR %s#%d closed without merge; returned from reviewing (previous job %s)", ref.Repo, ref.PR, previousJob)
-		if reason != "" {
-			note += "; reason: " + reason
-		}
-		if !validText(note, MaxBytes) {
-			return errors.New("invalid task return: note is too long")
-		}
-		if err = guard.Reject(note); err != nil {
-			return err
-		}
-		now := time.Now().UTC()
-		from := x.State
-		clearCycleRefs(&x, now)
-		if err = s.supersedeDotsRunTokensFlowTx(ctx, tx, x, now); err != nil {
-			return err
-		}
-		x.State = StateUnstarted
-		if err = applyLifecycle(&x, from, StateUnstarted, now, nil); err != nil {
-			return err
-		}
-		x.UpdatedAt = now
-		if x, err = writeTaskTx(ctx, tx, x); err != nil {
-			return err
-		}
-		if _, moved, err := insertEvent(ctx, tx, taskEventInput{TaskID: taskID, From: from, To: StateUnstarted, By: by, Note: note, Refs: x.Refs, At: now}); err != nil {
-			return err
-		} else if moved {
-			x.LastActivityAt = now.Truncate(time.Microsecond)
-		}
-		if err = s.afterStateChangeTx(ctx, tx, x, from, by, now); err != nil {
-			return err
-		}
+		out = x
 		if err = tx.Commit(ctx); err != nil {
 			return err
 		}
-		out, changed = x, true
 		return nil
 	})
 	if err != nil {
 		return Task{}, false, err
 	}
 	return out, changed, nil
+}
+
+// returnTaskFromClosedChangesTx applies the closed-change return rule to the
+// caller's already locked task. It leaves x unchanged unless the full return
+// write succeeds; the caller owns the transaction commit.
+func (s *Store) returnTaskFromClosedChangesTx(ctx context.Context, tx transaction, x *Task, by string, closed *ChangeRef, reason string) (bool, error) {
+	if x.State != StateReviewing {
+		return false, nil
+	}
+	// The task row is the source record for both the flag and the structured
+	// request (decision_records.go); a task awaiting a decision stays in
+	// reviewing until its decision is answered.
+	if x.AwaitingDecision || (x.Refs.DecisionRequest != nil && x.Refs.DecisionRequest.Status == DecisionRequestOpen) {
+		return false, nil
+	}
+	var blocked bool
+	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT EXISTS(SELECT 1 FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=$1 AND ct.relation=$2 AND c.state IN ($3,$4))`,
+		`SELECT EXISTS(SELECT 1 FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=? AND ct.relation=? AND c.state IN (?,?))`),
+		x.ID, ChangeImplements, ChangeOpen, ChangeMerged).Scan(&blocked); err != nil {
+		return false, err
+	}
+	if blocked {
+		return false, nil
+	}
+	ref := closed
+	if ref == nil {
+		var repo string
+		var n int
+		if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT c.repo,c.pr_number FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=$1 AND ct.relation=$2 AND c.state=$3 ORDER BY c.updated_at DESC,c.id DESC LIMIT 1`,
+			`SELECT c.repo,c.pr_number FROM change_tasks ct JOIN changes c ON c.id=ct.change_id WHERE ct.task_id=? AND ct.relation=? AND c.state=? ORDER BY c.updated_at DESC,c.id DESC LIMIT 1`),
+			x.ID, ChangeImplements, ChangeClosed).Scan(&repo, &n); err != nil {
+			if errors.Is(err, ErrNoRows) {
+				return false, nil
+			}
+			return false, err
+		}
+		ref = &ChangeRef{Repo: repo, PR: n}
+	}
+	candidate := *x
+	previousJob := candidate.Refs.JobID
+	if previousJob == "" {
+		previousJob = "none"
+	}
+	note := fmt.Sprintf("PR %s#%d closed without merge; returned from reviewing (previous job %s)", ref.Repo, ref.PR, previousJob)
+	if reason != "" {
+		note += "; reason: " + reason
+	}
+	if !validText(note, MaxBytes) {
+		return false, errors.New("invalid task return: note is too long")
+	}
+	if err := guard.Reject(note); err != nil {
+		return false, err
+	}
+	now := time.Now().UTC()
+	from := candidate.State
+	clearCycleRefs(&candidate, now)
+	if err := s.supersedeDotsRunTokensFlowTx(ctx, tx, candidate, now); err != nil {
+		return false, err
+	}
+	candidate.State = StateUnstarted
+	if err := applyLifecycle(&candidate, from, StateUnstarted, now, nil); err != nil {
+		return false, err
+	}
+	candidate.UpdatedAt = now
+	var err error
+	if candidate, err = writeTaskTx(ctx, tx, candidate); err != nil {
+		return false, err
+	}
+	if _, moved, err := insertEvent(ctx, tx, taskEventInput{TaskID: candidate.ID, From: from, To: StateUnstarted, By: by, Note: note, Refs: candidate.Refs, At: now}); err != nil {
+		return false, err
+	} else if moved {
+		candidate.LastActivityAt = now.Truncate(time.Microsecond)
+	}
+	if err := s.afterStateChangeTx(ctx, tx, candidate, from, by, now); err != nil {
+		return false, err
+	}
+	*x = candidate
+	return true, nil
+}
+
+// returnAfterDecisionTx isolates the optional return in a savepoint. An error
+// in the follow-up rolls back only that work; a failed savepoint rollback is
+// returned so retryTx can recover a deadlocked outer transaction.
+func (s *Store) returnAfterDecisionTx(ctx context.Context, tx transaction, x *Task, by string) error {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		log.Printf("decision.closed_pr_task_return_failed task_id=%d err=%q", x.ID, err)
+		return nil
+	}
+	candidate := *x
+	if _, err = s.returnTaskFromClosedChangesTx(ctx, sp, &candidate, by, nil, "결정 응답 후 닫힌 PR 반환"); err == nil {
+		err = sp.Commit(ctx)
+		if err == nil {
+			*x = candidate
+			return nil
+		}
+	}
+	if rollbackErr := sp.Rollback(ctx); rollbackErr != nil {
+		log.Printf("decision.closed_pr_task_return_failed task_id=%d err=%q", x.ID, rollbackErr)
+		return rollbackErr
+	}
+	log.Printf("decision.closed_pr_task_return_failed task_id=%d err=%q", x.ID, err)
+	return nil
 }
 
 // TransitionTaskWith applies one manual transition. A settled task leaves
@@ -963,6 +1002,11 @@ func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, 
 	}
 	if err = s.mirrorTaskDecisionsFlowTx(ctx, tx, decisionBefore, x, by, note, flagEvent, now); err != nil {
 		return Task{}, err
+	}
+	if action == actClearFlag && flagWas && x.State == StateReviewing {
+		if err = s.returnAfterDecisionTx(ctx, tx, &x, by); err != nil {
+			return Task{}, err
+		}
 	}
 	if action == actMove && from == StateDuplicate {
 		// Leaving duplicate (reopen) archives its relation: the state and the

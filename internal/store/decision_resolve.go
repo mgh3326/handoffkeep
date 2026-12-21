@@ -740,6 +740,9 @@ func (s *Store) resolveDecisionOnce(ctx context.Context, in ResolveDecisionInput
 	if err = s.closeQuestionTaskTx(ctx, tx, &x, resolved.ID, in.Actor, now); err != nil {
 		return ResolveDecisionOutcome{}, err
 	}
+	if err = s.returnAfterDecisionTx(ctx, tx, &x, in.Actor); err != nil {
+		return ResolveDecisionOutcome{}, err
+	}
 	if err = tx.Commit(ctx); err != nil {
 		return ResolveDecisionOutcome{}, err
 	}
