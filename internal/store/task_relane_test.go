@@ -94,7 +94,7 @@ func TestRelaneTaskSameLaneIsNoop(t *testing.T) {
 	}
 }
 
-func TestRelaneTaskRefusesDiscussionInEitherDirection(t *testing.T) {
+func TestRelaneTaskDiscussionRecoveryAndNoop(t *testing.T) {
 	s, _ := searchTestStore(t)
 	ctx := context.Background()
 	from := relaneLane(t, "relane-discussion-from")
@@ -109,8 +109,16 @@ func TestRelaneTaskRefusesDiscussionInEitherDirection(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("create discussion task=%+v created=%v err=%v", discussion, created, err)
 	}
-	if _, _, err := s.RelaneTask(ctx, discussion.ID, from, "tester", "move out of discussion", true); !errors.Is(err, ErrDiscussionLaneReserved) {
-		t.Fatalf("relane out of discussion error=%v, want reserved-lane refusal", err)
+	if same, changed, err := s.RelaneTask(ctx, discussion.ID, LaneDiscussion, "tester", "same lane retry", true); err != nil || changed || same.Lane != LaneDiscussion {
+		t.Fatalf("relane discussion to discussion task=%+v changed=%v err=%v, want same-lane no-op", same, changed, err)
+	}
+	moved, changed, err := s.RelaneTask(ctx, discussion.ID, from, "tester", "move out of discussion", true)
+	if err != nil || !changed || moved.Lane != from {
+		t.Fatalf("relane out of discussion task=%+v changed=%v err=%v", moved, changed, err)
+	}
+	got, found, err := s.GetTask(ctx, discussion.ID)
+	if err != nil || !found || len(got.Events) != 1 || got.Events[0].Kind != TaskEventRelane || got.Events[0].From != LaneDiscussion || got.Events[0].To != from || got.Events[0].By != "tester" || got.Events[0].Note != "move out of discussion" {
+		t.Fatalf("discussion recovery events=%+v found=%v err=%v", got.Events, found, err)
 	}
 }
 

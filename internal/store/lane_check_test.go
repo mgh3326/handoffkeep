@@ -625,6 +625,25 @@ func TestLaneCheckTriageStaleGoesToProjectOwner(t *testing.T) {
 	}
 }
 
+func TestLegacyDiscussionProjectOwnerFallsBackToOperatorDesk(t *testing.T) {
+	ctx := context.Background()
+	s := schemaStore(t, "lane_discussion_owner_recovery")
+	laneCheckFixture(t, s, "legacy-discussion-owner", "old-design-lane")
+	if _, err := s.pool.Exec(ctx, `UPDATE task_projects SET design_lane=$2 WHERE name=$1`, "legacy-discussion-owner", LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	owner, err := s.GetProjectOwner(ctx, "legacy-discussion-owner")
+	if err != nil || owner.DesignLane != LaneDiscussion || owner.EffectiveOwner != OperatorDeskLane {
+		t.Fatalf("legacy project owner=%+v err=%v, want effective owner %q", owner, err, OperatorDeskLane)
+	}
+	project := "legacy-discussion-owner"
+	stale := laneCheckTriageIntake(t, s, "legacy-discussion-owner-stale", "legacy discussion owner stale intake", &project, 48*time.Hour)
+	got := laneCheckFinding(laneCheckFindings(t, s, OperatorDeskLane, time.Now().UTC()), LaneFindingTriageStale)
+	if !slices.Equal(got.TaskIDs, []int64{stale.ID}) {
+		t.Fatalf("operator-desk triage_stale ids=%v, want [%d] for legacy owner", got.TaskIDs, stale.ID)
+	}
+}
+
 func TestLaneCheckDoesNotNotifyAboutDiscussionTasks(t *testing.T) {
 	ctx := context.Background()
 	s := schemaStore(t, "lane_discussion")

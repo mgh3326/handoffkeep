@@ -3062,11 +3062,11 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 	if IsSettledState(x.State) {
 		return Task{}, false, ErrTaskTerminal
 	}
-	if to == LaneDiscussion || x.Lane == LaneDiscussion {
-		return Task{}, false, checkDiscussionLane(LaneDiscussion)
-	}
 	if x.Lane == to {
 		return x, false, nil
+	}
+	if to == LaneDiscussion {
+		return Task{}, false, checkDiscussionLane(LaneDiscussion)
 	}
 	if !allowNewLane {
 		known, err := knownTaskLanesTx(ctx, tx, to)

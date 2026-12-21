@@ -46,7 +46,7 @@ type ProjectOwnerDetail struct {
 }
 
 func effectiveProjectOwner(designLane string) string {
-	if designLane == "" {
+	if designLane == "" || designLane == LaneDiscussion {
 		return OperatorDeskLane
 	}
 	return designLane

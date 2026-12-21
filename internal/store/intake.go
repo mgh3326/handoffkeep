@@ -266,11 +266,6 @@ func CheckIntake(in IntakeInput) error {
 	if err := checkIntakeHeader(in.Source, in.SourceRef, in.Lane, in.CreatedBy); err != nil {
 		return err
 	}
-	if !in.Discussion {
-		if err := checkDiscussionLane(in.Lane); err != nil {
-			return err
-		}
-	}
 	item := triageItem{Title: in.Title, Body: in.Body, Kind: in.Kind, Project: in.Project, Priority: in.Priority}
 	if err := checkTriageItem(item); err != nil {
 		return err
@@ -331,6 +326,11 @@ func (s *Store) intakeTask(ctx context.Context, in IntakeInput, service string) 
 		if found {
 			out = existing
 			return tx.Commit(ctx)
+		}
+		if !in.Discussion {
+			if err := checkDiscussionLane(in.Lane); err != nil {
+				return err
+			}
 		}
 		now := time.Now().UTC()
 		x, err := insertTriageTaskTx(ctx, tx, item, in.Source, in.SourceRef, in.Lane, nil, in.CreatedBy, now)
@@ -479,9 +479,6 @@ func ticketSetInvalid(format string, args ...any) error {
 // headings, refs, and that blocked_by among refs is acyclic.
 func checkTicketSet(in TicketSetInput) error {
 	if err := checkIntakeHeader(in.Source, in.SourceRef, in.Lane, in.CreatedBy); err != nil {
-		return err
-	}
-	if err := checkDiscussionLane(in.Lane); err != nil {
 		return err
 	}
 	if in.Parent.Ref != "" || len(in.Parent.BlockedBy) > 0 {
@@ -643,6 +640,9 @@ func (s *Store) emitTicketSetOnce(ctx context.Context, in TicketSetInput, hash s
 		}
 		return out, false, tx.Commit(ctx)
 	case !errors.Is(err, ErrNoRows):
+		return TicketSet{}, false, err
+	}
+	if err := checkDiscussionLane(in.Lane); err != nil {
 		return TicketSet{}, false, err
 	}
 	keys := []string{in.SourceRef}

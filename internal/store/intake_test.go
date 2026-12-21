@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -101,8 +102,8 @@ func TestDiscussionLaneReservedForFlaggedServiceIntake(t *testing.T) {
 	s, pool := searchTestStore(t)
 	ctx := t.Context()
 	in := IntakeInput{Source: "chatgpt", SourceRef: "reserved-discussion", Title: "Reserved lane", CreatedBy: "tester", Lane: LaneDiscussion}
-	if err := CheckIntake(in); !errors.Is(err, ErrDiscussionLaneReserved) || err.Error() != "invalid_context: lane discussion is reserved; set discussion: true" {
-		t.Fatalf("CheckIntake error=%v, want reserved discussion refusal with reason", err)
+	if err := CheckIntake(in); err != nil {
+		t.Fatalf("CheckIntake error=%v, want valid request shape before idempotency lookup", err)
 	}
 	before := countIntakeTables(t, pool)
 	if _, created, err := s.IntakeServiceTask(ctx, MCPServiceDuet, in); !errors.Is(err, ErrDiscussionLaneReserved) || created {
@@ -115,6 +116,20 @@ func TestDiscussionLaneReservedForFlaggedServiceIntake(t *testing.T) {
 	x, created, err := s.IntakeServiceTask(ctx, MCPServiceDuet, in)
 	if err != nil || !created || x.Lane != LaneDiscussion {
 		t.Fatalf("flagged service intake task=%+v created=%v err=%v", x, created, err)
+	}
+	replayed, created, err := s.IntakeServiceTask(ctx, MCPServiceDuet, in)
+	if err != nil || created || replayed.ID != x.ID {
+		t.Fatalf("discussion intake replay task=%+v created=%v err=%v, want task %d", replayed, created, err, x.ID)
+	}
+	in.Discussion = false
+	replayed, created, err = s.IntakeServiceTask(ctx, MCPServiceDuet, in)
+	if err != nil || created || replayed.ID != x.ID {
+		t.Fatalf("unflagged discussion replay task=%+v created=%v err=%v, want task %d", replayed, created, err, x.ID)
+	}
+	newKey := in
+	newKey.SourceRef = "reserved-discussion-new"
+	if _, created, err := s.IntakeServiceTask(ctx, MCPServiceDuet, newKey); !errors.Is(err, ErrDiscussionLaneReserved) || created {
+		t.Fatalf("new unflagged discussion intake created=%v err=%v, want reserved-lane refusal", created, err)
 	}
 }
 
@@ -224,6 +239,31 @@ func ticketSetFixture(ref string) TicketSetInput {
 			{Ref: "a", Title: "first slice " + ref, Body: ticketBody("a")},
 			{Ref: "b", Title: "second slice " + ref, Body: ticketBody("b"), BlockedBy: []TicketBlocker{{Ref: "a"}}},
 		},
+	}
+}
+
+func TestTicketSetReplayReturnsLegacyDiscussionRows(t *testing.T) {
+	s, pool := searchTestStore(t)
+	ctx := context.Background()
+	legacy := ticketSetFixture("set-legacy-discussion")
+	created, wasCreated, err := s.EmitTicketSet(ctx, legacy)
+	if err != nil || !wasCreated {
+		t.Fatalf("seed ticket set=%+v created=%v err=%v", created, wasCreated, err)
+	}
+	legacy.Lane = LaneDiscussion
+	hash, err := ticketSetHash(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE ticket_sets SET payload_sha256=$2 WHERE id=$1`, created.ID, hash); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE source=$1 AND (source_ref=$3 OR source_ref LIKE $4)`, legacy.Source, LaneDiscussion, legacy.SourceRef, legacy.SourceRef+"/%"); err != nil {
+		t.Fatal(err)
+	}
+	replayed, wasCreated, err := s.EmitTicketSet(ctx, legacy)
+	if err != nil || wasCreated || replayed.ID != created.ID || replayed.ParentID != created.ParentID || len(replayed.Children) != len(created.Children) {
+		t.Fatalf("legacy ticket set replay=%+v created=%v err=%v, want recorded set %+v", replayed, wasCreated, err, created)
 	}
 }
 
