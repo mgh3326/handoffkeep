@@ -3101,6 +3101,11 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 		`UPDATE tasks SET lane=?,updated_at=? WHERE id=?`, []any{to, x.UpdatedAt, id}); err != nil {
 		return Task{}, false, err
 	}
+	if from == LaneDiscussion {
+		if err := s.ensureYTIssueAfterDiscussionRelaneTx(ctx, tx, x, x.UpdatedAt); err != nil {
+			return Task{}, false, err
+		}
+	}
 	if _, _, err = insertEvent(ctx, tx, taskEventInput{TaskID: id, Kind: "relane", From: from, To: to, By: by, Note: note, Refs: x.Refs, Into: &x, At: x.UpdatedAt, Field: "lane", FromValue: from, ToValue: to, Source: source, SourceRef: ref}); err != nil {
 		return Task{}, false, err
 	}

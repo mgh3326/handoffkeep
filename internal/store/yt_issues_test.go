@@ -132,6 +132,51 @@ func TestYTIssueCreateSkipsDiscussionLane(t *testing.T) {
 	}
 }
 
+func TestDiscussionTaskIssueProjectAndBackfillPathsSkip(t *testing.T) {
+	s := schemaStore(t, "yti_discussion_paths")
+	ctx := t.Context()
+	project := "yti-discussion-project-paths"
+	if _, err := s.AddTaskProject(ctx, project, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutYouTrackProject(ctx, YouTrackProject{HKProject: project, ProjectID: ytbProjectID, ShortName: "HK"}); err != nil {
+		t.Fatal(err)
+	}
+	task := ytcTask(t, s, project)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, task, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	if _, changed, err := s.SetTaskProject(ctx, task, project, "tester", "same project"); err != nil || changed {
+		t.Fatalf("same project changed=%v err=%v", changed, err)
+	}
+	other := project + "-other"
+	if _, err := s.AddTaskProject(ctx, other, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutYouTrackProject(ctx, YouTrackProject{HKProject: other, ProjectID: "0-83", ShortName: "OT"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := s.SetTaskProject(ctx, task, other, "tester", "change project"); err != nil || !changed {
+		t.Fatalf("project change changed=%v err=%v", changed, err)
+	}
+	if report, err := s.BackfillYTIssueOps(ctx, ytcTenant, "", false); err != nil || len(report.Projects) != 0 {
+		t.Fatalf("backfill report %+v err=%v, want no discussion issue", report, err)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO yt_issue_intents(task_id,tenant,recorded_at) VALUES($1,$2,now())`, task, ytcTenant); err != nil {
+		t.Fatal(err)
+	}
+	if prepared, err := s.PrepareMappedYTIssues(ctx, 20); err != nil || prepared != 0 {
+		t.Fatalf("PrepareMappedYTIssues=%d err=%v, want no discussion issue", prepared, err)
+	}
+	if ops := ytiOps(t, s, task); len(ops) != 0 {
+		t.Fatalf("discussion task issue ops %+v", ops)
+	}
+	if n := ytcCount(t, s, `SELECT count(*) FROM yt_issue_intents WHERE task_id=$1`, task); n != 0 {
+		t.Fatalf("discussion task retained %d issue intents", n)
+	}
+}
+
 func TestYTIssueNoProjectDotsRequestUsesImportBucket(t *testing.T) {
 	s := schemaStore(t, "yti_no_project")
 	s.SetYTIssuesBucketProject("0-hk")

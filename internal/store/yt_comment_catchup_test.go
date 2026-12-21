@@ -180,6 +180,52 @@ func TestRelaneOutOfDiscussionDoesNotBackfillComments(t *testing.T) {
 	}
 }
 
+func TestUnboundDiscussionRelanePreservesNoBackfillBoundary(t *testing.T) {
+	s := schemaStore(t, "ytcu_unbound_discussion_relay")
+	ctx := t.Context()
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	s.SetYTCommentsMode(YTCommentsOn)
+	task := ytcTask(t, s, ytbProject)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, task, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	old := ytcuRawComment(t, s, task, "worker")
+	if _, changed, err := s.RelaneTask(ctx, task, "ytc-lane", "tester", "leave discussion", true); err != nil || !changed {
+		t.Fatalf("relane changed=%v err=%v", changed, err)
+	}
+	newComment := ytcuRawComment(t, s, task, "worker")
+	if err := s.PutYouTrackProject(ctx, YouTrackProject{HKProject: ytbProject, ProjectID: ytbProjectID, ShortName: "HK"}); err != nil {
+		t.Fatal(err)
+	}
+	if prepared, err := s.PrepareMappedYTIssues(ctx, 20); err != nil || prepared != 1 {
+		t.Fatalf("PrepareMappedYTIssues=%d err=%v, want one issue op", prepared, err)
+	}
+	ops := ytiOps(t, s, task)
+	if len(ops) != 1 {
+		t.Fatalf("issue ops %+v, want one", ops)
+	}
+	tx, release, err := s.begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	defer tx.Rollback(ctx)
+	if err := bindYTIssueTx(ctx, tx, ops[0], "2-"+strconv.FormatInt(task, 10), time.Now().UTC(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := dropYTIssueIntentTx(ctx, tx, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.CatchUpYTComments(ctx, 20, nil)
+	if err != nil || len(got.Prepared) != 1 || got.Prepared[0].Key != YTCommentKey(newComment.ID) {
+		t.Fatalf("catch-up prepared=%+v err=%v, want post-relane comment %d only (discussion comment %d)", got.Prepared, err, newComment.ID, old.ID)
+	}
+}
+
 // While comments are canonical in YouTrack the catch-up prepares nothing
 // (hk 4122, hk 4489): the same missed comment gets no op and no link, and a
 // pass writes nothing at all; back on hk the next pass copies it.

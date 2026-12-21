@@ -222,6 +222,34 @@ func TestYTCommentsOnDiscussionTaskSkipsMirror(t *testing.T) {
 	}
 }
 
+func TestDiscussionRelaneQueuesIssueAndAllowsLaterComment(t *testing.T) {
+	s := schemaStore(t, "ytb_discussion_relane")
+	ctx := t.Context()
+	ytbMapped(t, s)
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	s.SetYTCommentsMode(YTCommentsOn)
+	if _, _, err := s.SetYTAuthority(ctx, []YTAuthorityKind{YTAuthorityComments}, YTAuthorityYouTrack, "operator", "discussion relane test"); err != nil {
+		t.Fatal(err)
+	}
+	task := ytcTask(t, s, ytbProject)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, task, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateTaskComment(ctx, task, "worker", "discussion era"); err != nil {
+		t.Fatalf("discussion comment: %v", err)
+	}
+	if _, changed, err := s.RelaneTask(ctx, task, "ytc-lane", "tester", "leave discussion", true); err != nil || !changed {
+		t.Fatalf("relane changed=%v err=%v", changed, err)
+	}
+	if ops := ytiOps(t, s, task); len(ops) != 1 || ops[0].State != ytwrite.StatePrepared {
+		t.Fatalf("relane issue ops %+v, want one prepared op", ops)
+	}
+	comment, err := s.CreateTaskCommentProjected(ctx, task, "worker", "after relane")
+	if err != nil || comment.YouTrackProjection == nil || comment.YouTrackProjection.Status != string(ytwrite.StatusPending) {
+		t.Fatalf("post-relane comment %+v err=%v, want queued projection", comment, err)
+	}
+}
+
 // T3: any local source that disagrees with the binding skips the op (no op,
 // no link, one log event naming the source); the legacy push keeps the
 // comment.
