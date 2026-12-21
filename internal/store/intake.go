@@ -259,9 +259,9 @@ func insertTriageTaskTx(ctx context.Context, tx transaction, item triageItem, so
 	return x, err
 }
 
-// CheckIntake reports why IntakeTask would refuse in, with the same checks and
-// the same errors, and never touches the database. A caller that reads before
-// it files runs it first, so refused text never reaches PostgreSQL.
+// CheckIntake validates an intake's shape and text without touching the
+// database. The reserved-lane rule runs after idempotency lookup because a
+// committed request must remain replayable.
 func CheckIntake(in IntakeInput) error {
 	if err := checkIntakeHeader(in.Source, in.SourceRef, in.Lane, in.CreatedBy); err != nil {
 		return err
