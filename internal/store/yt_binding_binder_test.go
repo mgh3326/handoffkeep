@@ -120,6 +120,9 @@ func TestScanYTBindingCandidates(t *testing.T) {
 func TestScanYTBindingCandidatesIgnoresDiscussionTurnComments(t *testing.T) {
 	s := schemaStore(t, "ybb_discussion_turn")
 	ctx := t.Context()
+	if _, err := s.AddTaskProject(ctx, ytbProject, "tester"); err != nil {
+		t.Fatal(err)
+	}
 	ytbMapped(t, s)
 	project := ytbProject
 	task, _, err := s.IntakeServiceTask(ctx, MCPServiceDots, IntakeInput{
