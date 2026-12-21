@@ -1071,7 +1071,8 @@ func (o operatorTools) taskIntake(ctx context.Context, _ *gmcp.CallToolRequest, 
 	intake := store.IntakeInput{
 		Source: "chatgpt", SourceRef: sourceRef,
 		Title: title, Body: in.Body, Project: &project, Lane: lane,
-		CreatedBy: intakeActor(principal{Actor: write.Author}), Client: o.principal.Client, Audit: &write,
+		Discussion: in.Discussion,
+		CreatedBy:  intakeActor(principal{Actor: write.Author}), Client: o.principal.Client, Audit: &write,
 	}
 	// Refuse the intake before the duplicate search reads its title, so text the
 	// store cannot hold (a NUL byte, a second line) never reaches PostgreSQL.

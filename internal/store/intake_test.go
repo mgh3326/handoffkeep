@@ -97,6 +97,27 @@ func TestIntakeCreatesOnceAndAllowsUnsetKindOnlyInTriageOrDeclined(t *testing.T)
 	}
 }
 
+func TestDiscussionLaneReservedForFlaggedServiceIntake(t *testing.T) {
+	s, pool := searchTestStore(t)
+	ctx := t.Context()
+	in := IntakeInput{Source: "chatgpt", SourceRef: "reserved-discussion", Title: "Reserved lane", CreatedBy: "tester", Lane: LaneDiscussion}
+	if err := CheckIntake(in); !errors.Is(err, ErrDiscussionLaneReserved) || err.Error() != "invalid_context: lane discussion is reserved; set discussion: true" {
+		t.Fatalf("CheckIntake error=%v, want reserved discussion refusal with reason", err)
+	}
+	before := countIntakeTables(t, pool)
+	if _, created, err := s.IntakeServiceTask(ctx, MCPServiceDuet, in); !errors.Is(err, ErrDiscussionLaneReserved) || created {
+		t.Fatalf("unflagged service intake created=%v err=%v, want refusal", created, err)
+	}
+	if after := countIntakeTables(t, pool); after != before {
+		t.Fatalf("refused intake wrote rows: before=%+v after=%+v", before, after)
+	}
+	in.Discussion = true
+	x, created, err := s.IntakeServiceTask(ctx, MCPServiceDuet, in)
+	if err != nil || !created || x.Lane != LaneDiscussion {
+		t.Fatalf("flagged service intake task=%+v created=%v err=%v", x, created, err)
+	}
+}
+
 func TestTriageGateOnIntakeTask(t *testing.T) {
 	s, pool := searchTestStore(t)
 	ctx := t.Context()
@@ -305,6 +326,12 @@ func TestTicketSetIsAtomicAndIdempotent(t *testing.T) {
 		in   TicketSetInput
 		want error
 	}{badProject, ErrTaskProjectUnknown}
+	reservedDiscussion := ticketSetFixture("set-discussion")
+	reservedDiscussion.Lane = LaneDiscussion
+	refused["reserved discussion lane"] = struct {
+		in   TicketSetInput
+		want error
+	}{reservedDiscussion, ErrDiscussionLaneReserved}
 	for name, tc := range refused {
 		if _, _, err := s.EmitTicketSet(ctx, tc.in); !errors.Is(err, tc.want) {
 			t.Errorf("%s: err=%v, want %v", name, err, tc.want)

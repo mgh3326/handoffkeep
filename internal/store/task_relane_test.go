@@ -94,6 +94,26 @@ func TestRelaneTaskSameLaneIsNoop(t *testing.T) {
 	}
 }
 
+func TestRelaneTaskRefusesDiscussionInEitherDirection(t *testing.T) {
+	s, _ := searchTestStore(t)
+	ctx := context.Background()
+	from := relaneLane(t, "relane-discussion-from")
+	ordinary := relaneTask(t, s, from, "ordinary task")
+	if _, _, err := s.RelaneTask(ctx, ordinary.ID, LaneDiscussion, "tester", "move into discussion", true); !errors.Is(err, ErrDiscussionLaneReserved) {
+		t.Fatalf("relane into discussion error=%v, want reserved-lane refusal", err)
+	}
+	discussion, created, err := s.IntakeServiceTask(ctx, MCPServiceDuet, IntakeInput{
+		Source: "chatgpt", SourceRef: "relane-discussion-source", Title: "discussion task",
+		Lane: LaneDiscussion, Discussion: true, CreatedBy: "tester",
+	})
+	if err != nil || !created {
+		t.Fatalf("create discussion task=%+v created=%v err=%v", discussion, created, err)
+	}
+	if _, _, err := s.RelaneTask(ctx, discussion.ID, from, "tester", "move out of discussion", true); !errors.Is(err, ErrDiscussionLaneReserved) {
+		t.Fatalf("relane out of discussion error=%v, want reserved-lane refusal", err)
+	}
+}
+
 // Terminal rows are immutable history: merged and dropped tasks refuse a
 // relane even with allow-new-lane, and neither lane nor events change.
 func TestRelaneTaskTerminalRejected(t *testing.T) {

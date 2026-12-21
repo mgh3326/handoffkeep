@@ -629,7 +629,11 @@ func TestLaneCheckDoesNotNotifyAboutDiscussionTasks(t *testing.T) {
 	ctx := context.Background()
 	s := schemaStore(t, "lane_discussion")
 	laneCheckFixture(t, s, "discussion-project", "discussion-owner")
-	laneCheckFixture(t, s, "discussion-lane-owner-project", LaneDiscussion)
+	laneCheckFixture(t, s, "discussion-lane-owner-project", "discussion-owner")
+	// Seed a legacy owner accepted before discussion became a reserved lane.
+	if _, err := s.pool.Exec(ctx, `UPDATE task_projects SET design_lane=$2 WHERE name=$1`, "discussion-lane-owner-project", LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
 
 	project := "discussion-project"
 	ownerTask := laneCheckTriageIntake(t, s, "discussion-owner-task", "discussion task owned by design lane", &project, 48*time.Hour)

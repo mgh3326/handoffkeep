@@ -108,6 +108,10 @@ var (
 	// current row uses. It exists so a mistyped lane name cannot quietly
 	// strand a task where no lane owner ever lists it.
 	ErrTaskLaneUnknown = errors.New("unknown_lane")
+	// ErrDiscussionLaneReserved refuses writes that would route ordinary work
+	// through the discussion lane. Its reason is store-authored and tells the
+	// caller to use the explicit discussion intake path.
+	ErrDiscussionLaneReserved = errors.New("invalid_context")
 	// ErrTaskJobRequired rejects a claim or a transition that would leave a
 	// task in claimed/in_progress without claimed_by and refs.job_id
 	// (decision/2026-09-27/task-job-linkage). A jobless task needs a recorded
@@ -2710,6 +2714,9 @@ func (s *Store) CreateTaskChecked(ctx context.Context, x Task, check DuplicateCh
 }
 
 func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (Task, error) {
+	if x.Lane == LaneDiscussion {
+		return x, checkDiscussionLane(x.Lane)
+	}
 	if x.Expected != nil {
 		normalized, ok := normalizeExpected(*x.Expected)
 		if !ok {
@@ -3054,6 +3061,9 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 	}
 	if IsSettledState(x.State) {
 		return Task{}, false, ErrTaskTerminal
+	}
+	if to == LaneDiscussion || x.Lane == LaneDiscussion {
+		return Task{}, false, checkDiscussionLane(LaneDiscussion)
 	}
 	if x.Lane == to {
 		return x, false, nil
