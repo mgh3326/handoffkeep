@@ -132,6 +132,38 @@ func TestYTIssueCreateSkipsDiscussionLane(t *testing.T) {
 	}
 }
 
+func TestDiscussionRelaneWithIssueModeOffLeavesNoIntent(t *testing.T) {
+	s := schemaStore(t, "yti_discussion_mode_off")
+	ctx := t.Context()
+	project := "yti-discussion-mode-off-project"
+	if _, err := s.AddTaskProject(ctx, project, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutYouTrackProject(ctx, YouTrackProject{HKProject: project, ProjectID: ytbProjectID, ShortName: "HK"}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.CreateTask(ctx, Task{Lane: "yti-mode-off-lane", Title: "discussion mode-off task", Kind: "implement", CreatedBy: "test", Project: &project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, s.q(`UPDATE tasks SET lane=$2 WHERE id=$1`, `UPDATE tasks SET lane=? WHERE id=?`), task.ID, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := s.RelaneTask(ctx, task.ID, "yti-mode-off-lane", "tester", "leave discussion with issue mode off", true); err != nil || !changed {
+		t.Fatalf("relane changed=%v err=%v", changed, err)
+	}
+	if n := ytcCount(t, s, `SELECT count(*) FROM yt_issue_intents WHERE task_id=`+strconv.FormatInt(task.ID, 10)); n != 0 {
+		t.Fatalf("mode-off relane left %d issue intents", n)
+	}
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	if prepared, err := s.PrepareMappedYTIssues(ctx, 20); err != nil || prepared != 0 {
+		t.Fatalf("PrepareMappedYTIssues=%d err=%v, want no later issue creation", prepared, err)
+	}
+	if ops := ytiOps(t, s, task.ID); len(ops) != 0 {
+		t.Fatalf("mode-off relane later created issue ops %+v", ops)
+	}
+}
+
 func TestDiscussionTaskIssueProjectAndBackfillPathsSkip(t *testing.T) {
 	s := schemaStore(t, "yti_discussion_paths")
 	ctx := t.Context()

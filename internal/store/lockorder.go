@@ -158,8 +158,11 @@ package store
 //   - Other advisory locks (disposition origin, task comment insert, labels,
 //     quota presence) are each the first lock of
 //     their transaction, and no transaction requests one while it holds a
-//     lock from levels 2-5, with one exception: ReplyDots takes level 2, then
-//     taskCommentInsertLock, then the task row.
+//     lock from levels 2-5, with exceptions: ReplyDots takes level 2, then
+//     taskCommentInsertLock, then the task row; RelaneTask takes
+//     coreTaskMutationLock, then taskCommentInsertLock, then the task row so
+//     its lane change and comment watermark serialize with comment inserts;
+//     MCP task lane updates take the same lock before their task row.
 //     CreateTaskComment takes the comment lock first and reaches the task row
 //     only through the foreign key's KEY SHARE, so it cannot wait on level 2
 //     and the pair cannot cycle.

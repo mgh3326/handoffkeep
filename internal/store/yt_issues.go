@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/ytwrite"
@@ -34,9 +35,21 @@ const (
 // ytwrite.IssueKey(task id), so a task has at most one.
 const YTIssuePrincipal = "hk:task-issues"
 
-// ytDiscussionRelaneIntentTenant marks the comment boundary of a task that
-// has left discussion before a YouTrack tenant is available.
-const ytDiscussionRelaneIntentTenant = "__discussion_relane__"
+// ytDiscussionRelaneIntentPrefix marks a task that left discussion before
+// its issue was prepared. The suffix is the exact task_comments id watermark.
+const ytDiscussionRelaneIntentPrefix = "__discussion_relane__:"
+
+func ytDiscussionRelaneIntent(commentsFrom int64) string {
+	return ytDiscussionRelaneIntentPrefix + strconv.FormatInt(commentsFrom, 10)
+}
+
+func ytDiscussionRelaneIntentBoundary(tenant string) (int64, bool) {
+	if !strings.HasPrefix(tenant, ytDiscussionRelaneIntentPrefix) {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(strings.TrimPrefix(tenant, ytDiscussionRelaneIntentPrefix), 10, 64)
+	return id, err == nil && id >= 0
+}
 
 type ytIssuesGate struct {
 	mode     YTIssuesMode
@@ -197,19 +210,21 @@ func (s *Store) enqueueYTIssueTx(ctx context.Context, tx transaction, t Task) er
 }
 
 // ensureYTIssueAfterDiscussionRelaneTx starts the normal issue lifecycle when
-// a discussion task leaves that lane. Its intent timestamp is the boundary
-// used by bindYTIssueTx to leave earlier discussion comments out of catch-up.
-func (s *Store) ensureYTIssueAfterDiscussionRelaneTx(ctx context.Context, tx transaction, t Task, now time.Time) error {
-	// Keep the marker until bindYTIssueTx has used its timestamp to set the
-	// catch-up boundary. The gate's current tenant is used for the op.
-	tenant := ytDiscussionRelaneIntentTenant
+// issue mode is on. Its marker carries the comment id boundary used by
+// bindYTIssueTx, and mode-off relanes leave no durable intent behind.
+func (s *Store) ensureYTIssueAfterDiscussionRelaneTx(ctx context.Context, tx transaction, t Task, now time.Time, commentsFrom int64) error {
+	mode, _ := s.ytIssuesNow()
+	if mode != YTIssuesOn {
+		return nil
+	}
+	marker := ytDiscussionRelaneIntent(commentsFrom)
 	if err := lockYTEntity(ctx, tx, "task", strconv.FormatInt(t.ID, 10)); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, sqlFor(tx, `INSERT INTO yt_issue_intents(task_id, tenant, recorded_at) VALUES ($1,$2,$3)
 		ON CONFLICT (task_id) DO UPDATE SET tenant=EXCLUDED.tenant, recorded_at=EXCLUDED.recorded_at`,
 		`INSERT INTO yt_issue_intents(task_id, tenant, recorded_at) VALUES (?,?,?)
-		ON DUPLICATE KEY UPDATE tenant=VALUES(tenant), recorded_at=VALUES(recorded_at)`), t.ID, tenant, now.UTC())
+		ON DUPLICATE KEY UPDATE tenant=VALUES(tenant), recorded_at=VALUES(recorded_at)`), t.ID, marker, now.UTC())
 	if err != nil {
 		return err
 	}
@@ -263,13 +278,13 @@ func (s *Store) ensureYTIssueTx(ctx context.Context, tx transaction, t Task, now
 			return false, err
 		}
 	} else {
-		if intent != ytDiscussionRelaneIntentTenant || opState == ytwrite.StateApplied || opState == ytwrite.StateRejected {
+		if _, isRelaneMarker := ytDiscussionRelaneIntentBoundary(intent); !isRelaneMarker || opState == ytwrite.StateApplied || opState == ytwrite.StateRejected {
 			return false, dropYTIssueIntentTx(ctx, tx, t.ID)
 		}
 		return false, nil
 	}
 	if intent != "" {
-		if intent != ytDiscussionRelaneIntentTenant {
+		if _, isRelaneMarker := ytDiscussionRelaneIntentBoundary(intent); !isRelaneMarker {
 			tenant = intent
 		}
 	}
@@ -300,7 +315,7 @@ func (s *Store) ensureYTIssueTx(ctx context.Context, tx transaction, t Task, now
 		return false, err
 	}
 	log.Printf("ytwrite.issue_enqueued op_id=%d task_id=%d state=%s reason=%q", op.ID, t.ID, op.State, op.Reason)
-	if intent == ytDiscussionRelaneIntentTenant && op.State != ytwrite.StateRejected {
+	if _, isRelaneMarker := ytDiscussionRelaneIntentBoundary(intent); isRelaneMarker && op.State != ytwrite.StateRejected {
 		return created, nil
 	}
 	return created, dropYTIssueIntentTx(ctx, tx, t.ID)
@@ -380,13 +395,13 @@ func (s *Store) PrepareMappedYTIssues(ctx context.Context, limit int) (int, erro
 		bucket = g.bucketID
 	}
 	rows, err := s.db().Query(ctx, sqlFor(s, `SELECT i.task_id FROM yt_issue_intents i JOIN tasks t ON t.id = i.task_id
-		WHERE (i.tenant = $1 OR i.tenant = $3) AND (
+		WHERE (i.tenant = $1 OR LEFT(i.tenant, CHAR_LENGTH($3)) = $3) AND (
 			(coalesce(t.project,'') = '' AND $2 <> '')
 			OR EXISTS (SELECT 1 FROM youtrack_projects yp WHERE yp.hk_project = t.project
 				AND coalesce(yp.yt_project_id,'') <> '' AND coalesce(yp.short_name,'') <> ''))
 		ORDER BY i.task_id LIMIT $4`,
 		`SELECT i.task_id FROM yt_issue_intents i JOIN tasks t ON t.id = i.task_id
-		WHERE (i.tenant = ? OR i.tenant = ?) AND (
+		WHERE (i.tenant = ? OR LEFT(i.tenant, CHAR_LENGTH(?)) = ?) AND (
 			(coalesce(t.project,'') = '' AND ? <> '')
 			OR EXISTS (SELECT 1 FROM youtrack_projects yp WHERE yp.hk_project = t.project
 				AND coalesce(yp.yt_project_id,'') <> '' AND coalesce(yp.short_name,'') <> ''))
@@ -413,9 +428,9 @@ func (s *Store) PrepareMappedYTIssues(ctx context.Context, limit int) (int, erro
 
 func prepareYTIssueIntentArgs(s *Store, tenant, bucket string, limit int) []any {
 	if s.dialect == mysqlDialect {
-		return []any{tenant, ytDiscussionRelaneIntentTenant, bucket, limit}
+		return []any{tenant, ytDiscussionRelaneIntentPrefix, ytDiscussionRelaneIntentPrefix, bucket, limit}
 	}
-	return []any{tenant, bucket, ytDiscussionRelaneIntentTenant, limit}
+	return []any{tenant, bucket, ytDiscussionRelaneIntentPrefix, limit}
 }
 
 // prepareYTIssueIntent is one task of PrepareMappedYTIssues: the task's lane
@@ -450,7 +465,7 @@ func (s *Store) prepareYTIssueIntentOnce(ctx context.Context, tenant string, tas
 		return false, nil
 	} else if err != nil {
 		return false, err
-	} else if have != tenant && have != ytDiscussionRelaneIntentTenant {
+	} else if _, isRelaneMarker := ytDiscussionRelaneIntentBoundary(have); have != tenant && !isRelaneMarker {
 		return false, nil
 	}
 	var t Task
@@ -578,19 +593,17 @@ func ytIssueConflictArgs(tx transaction, taskID int64, tenant, ytID, entityID st
 func bindYTIssueTx(ctx context.Context, tx transaction, op ytwrite.Op, ytID string, now time.Time, adopted bool) error {
 	taskID, _ := strconv.ParseInt(op.EntityID, 10, 64)
 	var intentTenant string
-	var intentAt time.Time
-	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT coalesce(i.tenant,''), coalesce(i.recorded_at,t.created_at)
+	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT coalesce(i.tenant,'')
 		FROM tasks t LEFT JOIN yt_issue_intents i ON i.task_id=t.id WHERE t.id=$1`,
-		`SELECT coalesce(i.tenant,''), coalesce(i.recorded_at,t.created_at)
-		FROM tasks t LEFT JOIN yt_issue_intents i ON i.task_id=t.id WHERE t.id=?`), taskID).Scan(&intentTenant, &intentAt); err != nil {
+		`SELECT coalesce(i.tenant,'')
+		FROM tasks t LEFT JOIN yt_issue_intents i ON i.task_id=t.id WHERE t.id=?`), taskID).Scan(&intentTenant); err != nil {
 		return err
 	}
 	commentsFrom := int64(0)
-	if intentTenant == ytDiscussionRelaneIntentTenant {
-		if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT coalesce(max(id),0) FROM task_comments WHERE task_id=$1 AND created_at < $2`,
-			`SELECT coalesce(max(id),0) FROM task_comments WHERE task_id=? AND created_at < ?`), taskID, intentAt).Scan(&commentsFrom); err != nil {
-			return err
-		}
+	if boundary, isRelaneMarker := ytDiscussionRelaneIntentBoundary(intentTenant); isRelaneMarker {
+		commentsFrom = boundary
+	} else if strings.HasPrefix(intentTenant, ytDiscussionRelaneIntentPrefix) {
+		return fmt.Errorf("invalid discussion relane boundary %q", intentTenant)
 	} else if adopted {
 		err := tx.QueryRow(ctx, sqlFor(tx, `SELECT comments_from FROM yt_issue_comment_bounds WHERE op_id=$1`,
 			`SELECT comments_from FROM yt_issue_comment_bounds WHERE op_id=?`), op.ID).Scan(&commentsFrom)
@@ -793,7 +806,7 @@ func (s *Store) backfillYTIssueOnce(ctx context.Context, tenant string, taskID i
 		`SELECT coalesce((SELECT tenant FROM yt_issue_intents WHERE task_id=?),'')`), taskID).Scan(&intent); err != nil {
 		return "", "", err
 	}
-	if intent != "" && intent != tenant && intent != ytDiscussionRelaneIntentTenant {
+	if _, isRelaneMarker := ytDiscussionRelaneIntentBoundary(intent); intent != "" && intent != tenant && !isRelaneMarker {
 		return "other_tenant", name, nil
 	}
 	p, found, err := s.ytIssueProject(ctx, tx, name)
@@ -810,7 +823,7 @@ func (s *Store) backfillYTIssueOnce(ctx context.Context, tenant string, taskID i
 	if err != nil {
 		return "", "", err
 	}
-	if intent != ytDiscussionRelaneIntentTenant {
+	if _, isRelaneMarker := ytDiscussionRelaneIntentBoundary(intent); !isRelaneMarker {
 		if err := dropYTIssueIntentTx(ctx, tx, taskID); err != nil {
 			return "", "", err
 		}

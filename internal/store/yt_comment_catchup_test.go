@@ -193,6 +193,13 @@ func TestUnboundDiscussionRelanePreservesNoBackfillBoundary(t *testing.T) {
 	if _, changed, err := s.RelaneTask(ctx, task, "ytc-lane", "tester", "leave discussion", true); err != nil || !changed {
 		t.Fatalf("relane changed=%v err=%v", changed, err)
 	}
+	var marker string
+	if err := s.pool.QueryRow(ctx, s.q(`SELECT tenant FROM yt_issue_intents WHERE task_id=$1`, `SELECT tenant FROM yt_issue_intents WHERE task_id=?`), task).Scan(&marker); err != nil {
+		t.Fatal(err)
+	}
+	if want := ytDiscussionRelaneIntent(old.ID); marker != want {
+		t.Fatalf("relane marker %q, want exact comment-id boundary %q", marker, want)
+	}
 	newComment := ytcuRawComment(t, s, task, "worker")
 	if err := s.PutYouTrackProject(ctx, YouTrackProject{HKProject: ytbProject, ProjectID: ytbProjectID, ShortName: "HK"}); err != nil {
 		t.Fatal(err)

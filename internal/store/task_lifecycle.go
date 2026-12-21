@@ -310,6 +310,12 @@ func (s *Store) operatorRelaneOnce(ctx context.Context, id int64, to, by, note, 
 	if err = s.lockTx(ctx, tx, flowTaskMutationLockID); err != nil {
 		return RelaneResult{}, err
 	}
+	if err = s.lockTx(ctx, tx, coreTaskMutationLock); err != nil {
+		return RelaneResult{}, err
+	}
+	if err = s.lockTx(ctx, tx, taskCommentInsertLock); err != nil {
+		return RelaneResult{}, err
+	}
 	var x Task
 	if err := scanTask(tx.QueryRow(ctx, s.q(`SELECT `+taskColumns+` FROM tasks WHERE id=$1 FOR UPDATE`, `SELECT `+taskColumns+` FROM tasks WHERE id=? FOR UPDATE`), id), &x); err != nil {
 		if errors.Is(err, ErrNoRows) {

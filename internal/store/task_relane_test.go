@@ -94,6 +94,46 @@ func TestRelaneTaskSameLaneIsNoop(t *testing.T) {
 	}
 }
 
+func TestRelaneTaskSerializesWithCommentInsertLock(t *testing.T) {
+	s := schemaStore(t, "relane_comment_lock")
+	task := relaneTask(t, s, relaneLane(t, "relane-lock"), "relane comment lock")
+	lockTx, release, err := s.begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	defer lockTx.Rollback(t.Context())
+	if err := s.lockTx(t.Context(), lockTx, taskCommentInsertLock); err != nil {
+		t.Fatal(err)
+	}
+
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	to := relaneLane(t, "relane-out")
+	go func() {
+		close(started)
+		_, _, err := s.RelaneTask(t.Context(), task.ID, to, "tester", "move while comment lock is held", true)
+		done <- err
+	}()
+	<-started
+	select {
+	case err := <-done:
+		t.Fatalf("relane completed while comment insert lock was held: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := lockTx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("relane did not continue after comment insert lock was released")
+	}
+}
+
 func TestRelaneTaskDiscussionRecoveryAndNoop(t *testing.T) {
 	s, _ := searchTestStore(t)
 	ctx := context.Background()

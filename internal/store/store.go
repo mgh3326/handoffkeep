@@ -3039,6 +3039,11 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 	if err = s.lockTx(ctx, tx, coreTaskMutationLock); err != nil {
 		return Task{}, false, err
 	}
+	// Match the task writers that serialize lifecycle changes with comments:
+	// take this after the task-mutation lock, but before locking the task row.
+	if err = s.lockTx(ctx, tx, taskCommentInsertLock); err != nil {
+		return Task{}, false, err
+	}
 
 	if err = scanTask(tx.QueryRow(ctx, s.q(`SELECT `+taskColumns+` FROM tasks WHERE id=$1 FOR UPDATE`, `SELECT `+taskColumns+` FROM tasks WHERE id=? FOR UPDATE`), id), &x); err != nil {
 		if errors.Is(err, ErrNoRows) {
@@ -3078,17 +3083,17 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 		}
 	}
 	from := x.Lane
+	var discussionCommentsFrom int64
 	if from == LaneDiscussion {
-		// The task row lock serializes this watermark with comment inserts:
-		// discussion comments remain below the catch-up boundary after relane.
-		var lastCommentID int64
+		// taskCommentInsertLock above serializes this watermark with comment
+		// inserts: discussion comments remain below the boundary after relane.
 		if err = tx.QueryRow(ctx, sqlFor(tx, `SELECT coalesce(max(id),0) FROM task_comments WHERE task_id=$1`,
-			`SELECT coalesce(max(id),0) FROM task_comments WHERE task_id=?`), id).Scan(&lastCommentID); err != nil {
+			`SELECT coalesce(max(id),0) FROM task_comments WHERE task_id=?`), id).Scan(&discussionCommentsFrom); err != nil {
 			return Task{}, false, err
 		}
-		bindingArgs := []any{id, lastCommentID}
+		bindingArgs := []any{id, discussionCommentsFrom}
 		if s.dialect == mysqlDialect {
-			bindingArgs = []any{lastCommentID, id}
+			bindingArgs = []any{discussionCommentsFrom, id}
 		}
 		if _, err = tx.Exec(ctx, sqlFor(tx, `UPDATE yt_task_bindings SET comments_from=GREATEST(comments_from,$2) WHERE task_id=$1`,
 			`UPDATE yt_task_bindings SET comments_from=GREATEST(comments_from,?) WHERE task_id=?`), bindingArgs...); err != nil {
@@ -3102,7 +3107,7 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 		return Task{}, false, err
 	}
 	if from == LaneDiscussion {
-		if err := s.ensureYTIssueAfterDiscussionRelaneTx(ctx, tx, x, x.UpdatedAt); err != nil {
+		if err := s.ensureYTIssueAfterDiscussionRelaneTx(ctx, tx, x, x.UpdatedAt, discussionCommentsFrom); err != nil {
 			return Task{}, false, err
 		}
 	}
