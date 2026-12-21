@@ -2714,6 +2714,9 @@ func (s *Store) CreateTaskChecked(ctx context.Context, x Task, check DuplicateCh
 }
 
 func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (Task, error) {
+	if x.Lane == LaneDiscussion {
+		return x, checkDiscussionLane(x.Lane)
+	}
 	if x.Expected != nil {
 		normalized, ok := normalizeExpected(*x.Expected)
 		if !ok {
