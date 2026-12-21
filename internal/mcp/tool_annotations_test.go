@@ -45,6 +45,7 @@ func TestEveryRegisteredToolHasAnnotations(t *testing.T) {
 	readOnly := []string{
 		"search_context", "get_document", "list_documents",
 		"attachment_list", "attachment_get_url", "attachment_read",
+		"discord_list_channels", "discord_read_channel", "discord_read_thread",
 		"waits_list", "agent_assignments", "agent_inbox",
 	}
 	for _, name := range readOnly {

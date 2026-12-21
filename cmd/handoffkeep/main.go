@@ -1695,7 +1695,11 @@ func serve(args []string, errout io.Writer) error {
 	if e != nil {
 		return e
 	}
-	handler := serverHandler(api.Server{Service: svc, Tokens: tokens, QuotaAccounts: quotaAccounts, HostGrants: hostGrants, JobOwners: jobOwners, UI: uiHandler, ClientRevisions: api.NewClientRevisions()}, monitor, mcpAccess, mcpAccessServices)
+	discordRead, e := discordReadConfigFromEnv()
+	if e != nil {
+		return e
+	}
+	handler := serverHandler(api.Server{Service: svc, Tokens: tokens, QuotaAccounts: quotaAccounts, HostGrants: hostGrants, JobOwners: jobOwners, UI: uiHandler, ClientRevisions: api.NewClientRevisions()}, monitor, mcpAccess, mcpAccessServices, discordRead)
 	addresses := []string{*listen}
 	if *tail != "" {
 		addresses = append(addresses, *tail)
@@ -1718,9 +1722,9 @@ func serve(args []string, errout io.Writer) error {
 	return runServer(ctx, serveOptions{bindings: bindings, workers: workers, store: st})
 }
 
-func serverHandler(server api.Server, monitor *telemetry.Monitor, mcpAccess *cfaccess.Verifier, mcpAccessServices map[string]string) http.Handler {
+func serverHandler(server api.Server, monitor *telemetry.Monitor, mcpAccess *cfaccess.Verifier, mcpAccessServices map[string]string, discord ...hkmcp.DiscordReadConfig) http.Handler {
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", hkmcp.HTTPHandler(server.Service, server.Tokens, mcpAccess, mcpAccessServices))
+	mux.Handle("/mcp", hkmcp.HTTPHandler(server.Service, server.Tokens, mcpAccess, mcpAccessServices, discord...))
 	mux.Handle("/", server.Handler())
 	return monitor.Handler(mux)
 }
@@ -1851,8 +1855,9 @@ func decisionNotifierFromEnv(st *store.Store) (backgroundWorker, error) {
 // taskThreadPosterFromEnv builds the Discord task-thread poster (hk 3990,
 // hk 4040, docs/task-threads.md). It posts as the bot
 // HANDOFFKEEP_DISCORD_BOT_TOKEN into the forum
-// HANDOFFKEEP_DISCORD_TASKS_FORUM_ID: both unset is off (nil), and exactly
-// one set or a forum id that is not a Discord id stops the server.
+// HANDOFFKEEP_DISCORD_TASKS_FORUM_ID: an unset forum id keeps posting off
+// even when the shared bot token is configured for another Discord feature;
+// a forum id without a token or an invalid forum id stops the server.
 // HANDOFFKEEP_DISCORD_TASKS_PROJECTS is a comma list of task projects
 // (default store.DefaultTaskThreadProjects); the console URL and operator
 // user id are the decisions channel's. No message quotes a value; the token
@@ -1860,13 +1865,11 @@ func decisionNotifierFromEnv(st *store.Store) (backgroundWorker, error) {
 func taskThreadPosterFromEnv(st *store.Store) (*api.TaskThreadPoster, error) {
 	token := strings.TrimSpace(os.Getenv("HANDOFFKEEP_DISCORD_BOT_TOKEN"))
 	forum := strings.TrimSpace(os.Getenv("HANDOFFKEEP_DISCORD_TASKS_FORUM_ID"))
-	switch {
-	case token == "" && forum == "":
+	if forum == "" {
 		return nil, nil
-	case token == "":
+	}
+	if token == "" {
 		return nil, errors.New("HANDOFFKEEP_DISCORD_BOT_TOKEN must be set when HANDOFFKEEP_DISCORD_TASKS_FORUM_ID is")
-	case forum == "":
-		return nil, errors.New("HANDOFFKEEP_DISCORD_TASKS_FORUM_ID must be set when HANDOFFKEEP_DISCORD_BOT_TOKEN is")
 	}
 	forum, err := api.ParseDiscordSnowflake("HANDOFFKEEP_DISCORD_TASKS_FORUM_ID", forum)
 	if err != nil {
@@ -1891,6 +1894,21 @@ func taskThreadPosterFromEnv(st *store.Store) (*api.TaskThreadPoster, error) {
 		}
 	}
 	return p, nil
+}
+
+func discordReadConfigFromEnv() (hkmcp.DiscordReadConfig, error) {
+	raw := strings.TrimSpace(os.Getenv("HANDOFFKEEP_DISCORD_READ_CHANNELS"))
+	var channels []string
+	if raw != "" {
+		for _, id := range strings.Split(raw, ",") {
+			id = strings.TrimSpace(id)
+			if _, err := api.ParseDiscordSnowflake("HANDOFFKEEP_DISCORD_READ_CHANNELS", id); err != nil {
+				return hkmcp.DiscordReadConfig{}, err
+			}
+			channels = append(channels, id)
+		}
+	}
+	return hkmcp.DiscordReadConfig{Token: strings.TrimSpace(os.Getenv("HANDOFFKEEP_DISCORD_BOT_TOKEN")), Channels: channels}, nil
 }
 
 // parseTaskThreadProjects reads the comma list of projects with threads;
@@ -1957,7 +1975,11 @@ func runMCP() error {
 	if err := remote.CFAccessPairError(c.CFAccessClientID, c.CFAccessClientSecret); err != nil {
 		return err
 	}
-	return hkmcp.NewStdio(c, "stdio").Run(context.Background(), &mcp.StdioTransport{})
+	discordRead, err := discordReadConfigFromEnv()
+	if err != nil {
+		return err
+	}
+	return hkmcp.NewStdio(c, "stdio", discordRead).Run(context.Background(), &mcp.StdioTransport{})
 }
 
 // reportError writes the one stderr line for a failed command. A store the

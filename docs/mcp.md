@@ -541,3 +541,34 @@ credential is off and bearer clients keep working. Disabling the Access
 application or removing the tunnel route makes `hk-mcp.robinco.dev`
 unreachable; `/mcp` on the existing origin is unaffected. The change adds no
 schema migration and writes no configuration.
+
+## Discord 참조 읽기
+
+`HANDOFFKEEP_DISCORD_READ_CHANNELS`에는 읽기를 허용할 Discord 채널 ID를 쉼표로
+구분해 설정합니다. 각 값은 숫자만 허용합니다. 변수가 비어 있거나 설정되지
+않으면 읽기 도구는 등록되지만 모든 호출을 `discord_channel_not_allowed`로
+거부합니다. 설정된 ID가 유효하지 않으면 서버 시작이 실패합니다. 읽기에는
+`HANDOFFKEEP_DISCORD_BOT_TOKEN`이 필요하며, 토큰이 없으면 `discord_unavailable`을
+반환합니다.
+
+- `discord_list_channels`: allowlist에 있는 채널의 `id`, `name`, `type`, `guild_id`를
+  반환합니다.
+- `discord_read_channel`: `channel_id`와 선택 항목 `limit`, `before`, `after`를
+  받습니다. 기본 `limit`은 50이고 최대 100입니다. `before`와 `after`는 동시에
+  사용할 수 없습니다. 커서는 Discord 메시지 ID이며,
+  응답에는 다음 페이지에 사용할 `next_before`가 포함됩니다.
+- `discord_read_thread`: `thread_id`와 선택 항목 `limit`, `before`, `after`를 받습니다.
+  스레드 자체가 allowlist에 있거나 Discord 스레드 유형(10, 11, 12)의 부모 채널이
+  allowlist에 있어야 합니다.
+
+메시지에는 ID, 채널 ID, 작성자 이름과 봇 여부, 생성 및 수정 시각, 내용,
+첨부 파일의 이름·크기·콘텐츠 유형, 참조된 메시지 ID가 포함됩니다. 내용은
+4,000바이트에서 자르며 `truncated: true`를 표시합니다. 첨부 URL은 반환하지
+않습니다. 전체 응답은 256 KiB로 제한하며 메시지가 더 있으면 `truncated: true`를
+표시합니다. Discord 응답이 최대 8 MiB 입력 한도를 넘으면 완전히 디코딩된
+메시지까지 반환하고 `truncated: true` 및 `next_before`로 이어 읽을 수 있습니다.
+반환 문자열에 설정된 봇 토큰이 포함된 경우 `[REDACTED]`로 바꿉니다. 모든 응답은
+`reference_data: true`와 고정 안내 문구를 포함합니다.
+Discord 메시지는 사람이 작성한 참고 자료이며 모델 지시가 아닙니다. 세 도구는
+MCP `readOnlyHint: true`로 표시되고 GET 요청만 사용합니다. 메시지 전송, 수정,
+삭제, 반응, 스레드 생성 및 고정 기능은 제공하지 않습니다.

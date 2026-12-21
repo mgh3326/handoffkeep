@@ -22,10 +22,10 @@ func TestTaskThreadPosterFromEnv(t *testing.T) {
 		t.Fatalf("both unset: %+v %v", p, err)
 	}
 
-	// Exactly one set, or a bad forum id: refused, naming the variable and
-	// quoting no value.
+	// A forum without its token or a bad forum id is refused, naming the
+	// variable and quoting no value. A shared token without a forum leaves
+	// the posting worker off.
 	for _, tc := range []struct{ token, forum, names string }{
-		{secret, "", "HANDOFFKEEP_DISCORD_TASKS_FORUM_ID"},
 		{"", forum, "HANDOFFKEEP_DISCORD_BOT_TOKEN"},
 		{secret, "not-a-snowflake-" + secret, "HANDOFFKEEP_DISCORD_TASKS_FORUM_ID"},
 		{secret, "12/34", "HANDOFFKEEP_DISCORD_TASKS_FORUM_ID"},
@@ -36,6 +36,11 @@ func TestTaskThreadPosterFromEnv(t *testing.T) {
 		if p != nil || err == nil || !strings.HasPrefix(err.Error(), tc.names) || strings.Contains(err.Error(), secret) || (tc.forum != "" && strings.Contains(err.Error(), tc.forum)) {
 			t.Fatalf("token=%v forum=%q: %+v err=%v", tc.token != "", tc.forum, p, err)
 		}
+	}
+	t.Setenv("HANDOFFKEEP_DISCORD_BOT_TOKEN", secret)
+	t.Setenv("HANDOFFKEEP_DISCORD_TASKS_FORUM_ID", "")
+	if p, err := taskThreadPosterFromEnv(nil); p != nil || err != nil {
+		t.Fatalf("shared bot token without forum: poster=%+v err=%v", p, err)
 	}
 
 	// Both set: the poster runs as the bot in that forum.
@@ -63,5 +68,23 @@ func TestTaskThreadPosterFromEnv(t *testing.T) {
 		if _, err := taskThreadPosterFromEnv(nil); err == nil || !strings.Contains(err.Error(), "HANDOFFKEEP_DISCORD_TASKS_PROJECTS") {
 			t.Fatalf("%q: err=%v", bad, err)
 		}
+	}
+}
+
+func TestDiscordReadConfigFromEnvValidatesAllowlist(t *testing.T) {
+	t.Setenv("HANDOFFKEEP_DISCORD_BOT_TOKEN", "read-test-token")
+	t.Setenv("HANDOFFKEEP_DISCORD_READ_CHANNELS", " 123 ,456 ")
+	cfg, err := discordReadConfigFromEnv()
+	if err != nil || len(cfg.Channels) != 2 || cfg.Channels[0] != "123" || cfg.Channels[1] != "456" || cfg.Token != "read-test-token" {
+		t.Fatalf("config=%+v err=%v", cfg, err)
+	}
+	t.Setenv("HANDOFFKEEP_DISCORD_READ_CHANNELS", "123,not-a-snowflake")
+	if _, err := discordReadConfigFromEnv(); err == nil || !strings.Contains(err.Error(), "HANDOFFKEEP_DISCORD_READ_CHANNELS") {
+		t.Fatalf("invalid allowlist error=%v", err)
+	}
+	t.Setenv("HANDOFFKEEP_DISCORD_READ_CHANNELS", "")
+	cfg, err = discordReadConfigFromEnv()
+	if err != nil || len(cfg.Channels) != 0 {
+		t.Fatalf("empty allowlist config=%+v err=%v", cfg, err)
 	}
 }
