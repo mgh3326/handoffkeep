@@ -139,6 +139,7 @@ func TestYTCommentCatchUpPreparesMissedComments(t *testing.T) {
 func TestYTCommentCatchUpSkipsDiscussionLane(t *testing.T) {
 	s := schemaStore(t, "ytcu_discussion")
 	ctx := t.Context()
+	ytbMapped(t, s)
 	discussion := ytcTask(t, s, ytbProject)
 	ordinary := ytcTask(t, s, ytbProject)
 	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, discussion, LaneDiscussion); err != nil {
@@ -172,6 +173,7 @@ func TestYTCommentCatchUpSkipsDiscussionLane(t *testing.T) {
 func TestRelaneOutOfDiscussionCatchesUpEarlierComments(t *testing.T) {
 	s := schemaStore(t, "ytcu_relaned_discussion")
 	ctx := t.Context()
+	ytbMapped(t, s)
 	task := ytcTask(t, s, ytbProject)
 	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, task, LaneDiscussion); err != nil {
 		t.Fatal(err)
