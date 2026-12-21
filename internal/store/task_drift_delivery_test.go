@@ -482,6 +482,37 @@ func TestDriftNoticesDeliverToProjectDesignLane(t *testing.T) {
 	}
 }
 
+func TestDriftNoticesRouteLegacyDiscussionOwnerToOperatorDesk(t *testing.T) {
+	s, pool := searchTestStore(t)
+	ctx := t.Context()
+	project := "drift-legacy-discussion"
+	dotsNoteProject(t, s, project, "old-design-lane")
+	task := dotsNoteTask(t, s, "builder-legacy", project, "legacy owner drift")
+	if _, err := pool.Exec(ctx, `UPDATE task_projects SET design_lane=$2 WHERE name=$1`, project, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	day := DriftDayOf(now)
+	drift := TaskDrift{IdleStarted: TaskDriftClass{Count: 1, Tasks: []TaskDriftTask{{
+		ID: task.ID, Lane: task.Lane, Title: task.Title, Kind: task.Kind, State: task.State, Since: now.Add(-48 * time.Hour),
+	}}}}
+	if _, err := s.EnqueueDriftNotices(ctx, now, drift, TaskHygieneReport{}); err != nil {
+		t.Fatal(err)
+	}
+	var desk, discussion int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE kind=$1 AND event_id=$2 AND target_lane=$3`,
+		OutboxKindTaskDrift, DriftNoticeEventID(OperatorDeskLane, day), OperatorDeskLane).Scan(&desk); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE kind=$1 AND event_id=$2 AND target_lane=$3`,
+		OutboxKindTaskDrift, DriftNoticeEventID(LaneDiscussion, day), LaneDiscussion).Scan(&discussion); err != nil {
+		t.Fatal(err)
+	}
+	if desk != 1 || discussion != 0 {
+		t.Fatalf("legacy discussion drift notices: operator-desk=%d discussion=%d, want 1 and 0", desk, discussion)
+	}
+}
+
 // TestDriftEnqueueSplitsLongLaneDelivery: a lane whose delivery is several
 // parts writes one outbox row per part, once; a repeat the same day writes
 // nothing. The lane name is unique to this test.

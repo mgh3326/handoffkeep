@@ -268,11 +268,10 @@ func DriftSummaryText(day string, ds []DriftLaneDelivery, drift TaskDrift, hygie
 	return b.String()
 }
 
-// driftDeliveryLanes maps each listed drift task to its delivery lane: the
-// design_lane of its project when it names one, else its own lane. That is the
-// rule TaskOrder uses (task_orders.go). Only tasks in projects with a design
-// lane appear in the map. It reads in tx, so the rows agree with the outbox
-// writes made in the same transaction.
+// driftDeliveryLanes maps each listed drift task to its effective project
+// owner, else its own lane. That is the rule TaskOrder uses (task_orders.go).
+// Only tasks in projects with a design lane appear in the map. It reads in tx,
+// so the rows agree with the outbox writes made in the same transaction.
 func (s *Store) driftDeliveryLanes(ctx context.Context, tx transaction, drift TaskDrift) (map[int64]string, error) {
 	var ids []any
 	seen := map[int64]bool{}
@@ -318,7 +317,7 @@ func (s *Store) driftDeliveryLanes(ctx context.Context, tx transaction, drift Ta
 		return nil, err
 	}
 	for _, x := range pairs {
-		out[x.id] = x.lane
+		out[x.id] = effectiveProjectOwner(x.lane)
 	}
 	return out, nil
 }

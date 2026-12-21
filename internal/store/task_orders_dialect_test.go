@@ -289,6 +289,28 @@ func ordersCaseTargetLane(t *testing.T, s *Store) {
 	if err != nil || got.Order.TargetLane != bare.task.Lane || got.Order.WaitsOnLane != bare.task.Lane {
 		t.Fatalf("task lane: %+v err=%v, want %s", got, err, bare.task.Lane)
 	}
+	// A project owner stored as discussion predates the reservation. Orders
+	// must reach its effective owner so the request can be acknowledged.
+	legacy := ordersTask(t, s, "legacy discussion owner")
+	if _, err := s.db().Exec(ctx, s.q(
+		`UPDATE task_projects SET design_lane=CASE name WHEN $1 THEN $2 END WHERE name=$3`,
+		`UPDATE task_projects SET design_lane=CASE name WHEN ? THEN ? END WHERE name=?`), legacy.project, LaneDiscussion, legacy.project); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.CreateTaskOrder(ctx, ordersInput(legacy, "k-legacy-discussion"))
+	if err != nil || got.Order.TargetLane != OperatorDeskLane || got.Order.WaitsOnLane != OperatorDeskLane {
+		t.Fatalf("legacy discussion owner order: %+v err=%v, want %s", got, err, OperatorDeskLane)
+	}
+	notices := ordersOutbox(t, s)
+	foundDeskNotice := false
+	for _, notice := range notices {
+		if notice.EventID == taskOrderNoticeEventID(got.Order.ID) {
+			foundDeskNotice = notice.TargetLane == OperatorDeskLane
+		}
+	}
+	if !foundDeskNotice {
+		t.Fatalf("legacy order notice was not queued for %s: %+v", OperatorDeskLane, notices)
+	}
 	// With neither, the order is refused and nothing is written.
 	none := ordersTask(t, s, "no lane")
 	if _, err := s.SetProjectDesignLane(ctx, none.project, "", "tester", "clear"); err != nil {
