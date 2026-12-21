@@ -144,13 +144,17 @@ type discussionTurnOut struct {
 }
 
 func TestDiscussionTurnRefusesInvalidContext(t *testing.T) {
-	st := newOperatorStore(t)
+	st, pool := operatorStoreAndPool(t)
 	project := "discussion-turn-refusals"
 	if _, err := st.AddTaskProject(context.Background(), project, "tester"); err != nil {
 		t.Fatal(err)
 	}
 	discussion := discussionTurnTask(t, st, project, "discussion-turn-refusal-discussion", true)
 	ordinary := discussionTurnTask(t, st, project, "discussion-turn-refusal-ordinary", false)
+	closed := discussionTurnTask(t, st, project, "discussion-turn-refusal-closed", true)
+	if _, err := pool.Exec(context.Background(), `UPDATE tasks SET state='completed' WHERE id=$1`, closed.ID); err != nil {
+		t.Fatal(err)
+	}
 	access := newAccessFixture(t)
 	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, nil, access.verifier, access.services))
 	t.Cleanup(srv.Close)
@@ -161,6 +165,7 @@ func TestDiscussionTurnRefusesInvalidContext(t *testing.T) {
 		edit func(map[string]any)
 	}{
 		{"non-discussion", func(in map[string]any) { in["task_id"] = ordinary.ID }},
+		{"closed-task", func(in map[string]any) { in["task_id"] = closed.ID }},
 		{"round-zero", func(in map[string]any) { in["round"] = 0 }},
 		{"round-four", func(in map[string]any) { in["round"] = 4 }},
 		{"six-participants", func(in map[string]any) {

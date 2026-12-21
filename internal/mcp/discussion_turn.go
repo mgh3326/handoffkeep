@@ -57,7 +57,7 @@ func (o operatorTools) discussionTurn(ctx context.Context, _ *gmcp.CallToolReque
 	if err != nil {
 		return nil, nil, err
 	}
-	comment, _, err := o.service.Store.CreateMCPTaskComment(ctx, in.TaskID, body, write)
+	comment, err := o.service.Store.CreateMCPDiscussionTurnComment(ctx, in.TaskID, body, write)
 	if err != nil {
 		return nil, nil, err
 	}

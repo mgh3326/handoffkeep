@@ -24,9 +24,10 @@ const TaskCommentListMax = 500
 const taskCommentInsertLock = 824180046
 
 var (
-	ErrTaskCommentEmpty   = errors.New("comment_empty")
-	ErrTaskCommentTooLong = errors.New("comment_too_long")
-	ErrTaskCommentInvalid = errors.New("invalid_comment")
+	ErrTaskCommentEmpty      = errors.New("comment_empty")
+	ErrTaskCommentTooLong    = errors.New("comment_too_long")
+	ErrTaskCommentInvalid    = errors.New("invalid_comment")
+	ErrDiscussionTurnContext = errors.New("invalid_context")
 )
 
 // TaskComment is one append-only note on a task. Comments are data only: they
@@ -145,6 +146,19 @@ func (s *Store) CreateMCPTaskComment(ctx context.Context, taskID int64, body str
 // comment's YouTrack projection too; a replay reports the projection of the
 // original comment's op, which a replay never creates a second time.
 func (s *Store) CreateMCPTaskCommentProjected(ctx context.Context, taskID int64, body string, w MCPWrite) (CreatedTaskComment, bool, error) {
+	return s.createMCPTaskCommentProjected(ctx, taskID, body, w, false)
+}
+
+// CreateMCPDiscussionTurnComment writes a service comment only while its task
+// remains open in the discussion lane. The task row is locked and rechecked
+// in the comment transaction so a concurrent close cannot slip between the
+// caller's initial read and this write.
+func (s *Store) CreateMCPDiscussionTurnComment(ctx context.Context, taskID int64, body string, w MCPWrite) (TaskComment, error) {
+	x, _, err := s.createMCPTaskCommentProjected(ctx, taskID, body, w, true)
+	return x.TaskComment, err
+}
+
+func (s *Store) createMCPTaskCommentProjected(ctx context.Context, taskID int64, body string, w MCPWrite, discussionTurn bool) (CreatedTaskComment, bool, error) {
 	if taskID < 1 || w.Tool == "" {
 		return CreatedTaskComment{}, false, ErrTaskCommentInvalid
 	}
@@ -155,6 +169,9 @@ func (s *Store) CreateMCPTaskCommentProjected(ctx context.Context, taskID int64,
 		return CreatedTaskComment{}, false, err
 	}
 	if s.dialect == mysqlDialect {
+		if discussionTurn {
+			return s.mysqlCreateComment(ctx, taskID, w.Author, body, &w, true)
+		}
 		return s.mysqlCreateComment(ctx, taskID, w.Author, body, &w)
 	}
 	var out CreatedTaskComment
@@ -167,6 +184,19 @@ func (s *Store) CreateMCPTaskCommentProjected(ctx context.Context, taskID int64,
 		defer tx.Rollback(ctx)
 		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, taskCommentInsertLock); err != nil {
 			return err
+		}
+		if discussionTurn {
+			var lane, state string
+			err = tx.QueryRow(ctx, `SELECT lane,state FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&lane, &state)
+			if errors.Is(err, ErrNoRows) {
+				return ErrDiscussionTurnContext
+			}
+			if err != nil {
+				return err
+			}
+			if lane != LaneDiscussion || IsSettledState(state) {
+				return ErrDiscussionTurnContext
+			}
 		}
 		var x TaskComment
 		rp, err := replayMCPWriteTx(ctx, tx, w, &x)
@@ -191,6 +221,9 @@ func (s *Store) CreateMCPTaskCommentProjected(ctx context.Context, taskID int64,
 		now := time.Now().UTC()
 		err = scanTaskComment(tx.QueryRow(ctx, `INSERT INTO task_comments(task_id,body,author,created_at,source_ref) SELECT $1,$2,$3,$4,$5 WHERE EXISTS(SELECT 1 FROM tasks WHERE id=$1) RETURNING `+taskCommentColumns, taskID, body, w.Author, now, w.Key), &x)
 		if errors.Is(err, ErrNoRows) {
+			if discussionTurn {
+				return ErrDiscussionTurnContext
+			}
 			return ErrTaskNotFound
 		}
 		if err != nil {
