@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -173,6 +175,104 @@ func TestDiscordReadThreadChecksAllowlistedParent(t *testing.T) {
 	out := callDiscordTool(t, cfg, "discord_read_thread", map[string]any{"thread_id": "654"})
 	if out["error"] != nil || out["reference_data"] != true || requests.Load() != 2 {
 		t.Fatalf("out=%#v requests=%d", out, requests.Load())
+	}
+}
+
+func TestDiscordReadThreadRejectsUnallowlistedParents(t *testing.T) {
+	for _, threadType := range []int{10, 11, 12} {
+		t.Run(fmt.Sprintf("thread_type_%d", threadType), func(t *testing.T) {
+			var messageRequests atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/messages") {
+					messageRequests.Add(1)
+					_, _ = w.Write([]byte("[]"))
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"parent_id":"999","type":%d}`, threadType)
+			}))
+			defer srv.Close()
+			out := callDiscordTool(t, DiscordReadConfig{Token: "private", Channels: []string{"321"}, BaseURL: srv.URL}, "discord_read_thread", map[string]any{"thread_id": "654"})
+			if out["error"] != "discord_channel_not_allowed" || messageRequests.Load() != 0 {
+				t.Fatalf("out=%#v message_requests=%d", out, messageRequests.Load())
+			}
+		})
+	}
+	var messageRequests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/messages") {
+			messageRequests.Add(1)
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"parent_id":"999","type":4}`))
+	}))
+	defer srv.Close()
+	out := callDiscordTool(t, DiscordReadConfig{Token: "private", Channels: []string{"321"}, BaseURL: srv.URL}, "discord_read_thread", map[string]any{"thread_id": "654"})
+	if out["error"] != "discord_channel_not_allowed" || messageRequests.Load() != 0 {
+		t.Fatalf("category out=%#v message_requests=%d", out, messageRequests.Load())
+	}
+}
+
+func TestDiscordReadAfterCursorContinuesPastOutputCap(t *testing.T) {
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := 100
+		if after := r.URL.Query().Get("after"); after != "" {
+			_, _ = fmt.Sscanf(after, "%d", &start)
+			start++
+		}
+		queries = append(queries, r.URL.Query().Get("after"))
+		messages := make([]string, 0, 100)
+		for id := start; id < start+100; id++ {
+			messages = append(messages, fmt.Sprintf(`{"id":"%d","content":"%s"}`, id, strings.Repeat("x", 4000)))
+		}
+		_, _ = fmt.Fprintf(w, "[%s]", strings.Join(messages, ","))
+	}))
+	defer srv.Close()
+	cfg := DiscordReadConfig{Token: "private", Channels: []string{"123"}, BaseURL: srv.URL}
+	first := callDiscordTool(t, cfg, "discord_read_channel", map[string]any{"channel_id": "123", "after": "99"})
+	if first["truncated"] != true || first["next_before"] != nil {
+		t.Fatalf("first page=%#v", first)
+	}
+	firstMessages := first["messages"].([]any)
+	if len(firstMessages) == 0 {
+		t.Fatal("first page returned no messages")
+	}
+	cursor := first["next_after"]
+	newest := firstMessages[len(firstMessages)-1].(map[string]any)["id"]
+	if cursor != newest {
+		t.Fatalf("next_after=%v newest=%v", cursor, newest)
+	}
+	second := callDiscordTool(t, cfg, "discord_read_channel", map[string]any{"channel_id": "123", "after": cursor})
+	secondMessages := second["messages"].([]any)
+	if len(secondMessages) == 0 {
+		t.Fatalf("second page returned no messages: %#v", second)
+	}
+	firstNewest, _ := strconv.Atoi(newest.(string))
+	secondOldest, _ := strconv.Atoi(secondMessages[0].(map[string]any)["id"].(string))
+	if second["error"] != nil || second["next_before"] != nil || secondOldest != firstNewest+1 || len(queries) != 2 || queries[1] != cursor {
+		t.Fatalf("second page=%#v queries=%v", second, queries)
+	}
+}
+
+func TestDiscordReadForbiddenAndMissingAreSameRefusal(t *testing.T) {
+	var status int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
+	defer srv.Close()
+	cfg := DiscordReadConfig{Token: "private", Channels: []string{"123"}, BaseURL: srv.URL}
+	status = http.StatusForbidden
+	forbidden := callDiscordTool(t, cfg, "discord_read_channel", map[string]any{"channel_id": "123"})
+	status = http.StatusNotFound
+	notFound := callDiscordTool(t, cfg, "discord_read_channel", map[string]any{"channel_id": "123"})
+	if forbidden["error"] != "discord_channel_not_allowed" || notFound["error"] != forbidden["error"] || forbidden["detail"] != nil || notFound["detail"] != nil {
+		t.Fatalf("403=%#v 404=%#v", forbidden, notFound)
+	}
+}
+
+func TestDiscordReadDefaultClientHasTimeout(t *testing.T) {
+	client := defaultDiscordReadHTTPClient()
+	if client.Timeout != 10*time.Second {
+		t.Fatalf("timeout=%v", client.Timeout)
 	}
 }
 
