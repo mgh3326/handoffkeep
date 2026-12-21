@@ -625,6 +625,47 @@ func TestLaneCheckTriageStaleGoesToProjectOwner(t *testing.T) {
 	}
 }
 
+func TestLaneCheckDoesNotNotifyAboutDiscussionTasks(t *testing.T) {
+	ctx := context.Background()
+	s := schemaStore(t, "lane_discussion")
+	laneCheckFixture(t, s, "discussion-project", "discussion-owner")
+	laneCheckFixture(t, s, "discussion-lane-owner-project", LaneDiscussion)
+
+	project := "discussion-project"
+	ownerTask := laneCheckTriageIntake(t, s, "discussion-owner-task", "discussion task owned by design lane", &project, 48*time.Hour)
+	discussionProject := "discussion-lane-owner-project"
+	discussionLaneTask := laneCheckTriageIntake(t, s, "discussion-lane-task", "discussion task in discussion owner project", &discussionProject, 48*time.Hour)
+	noProjectTask := laneCheckTriageIntake(t, s, "discussion-no-project", "discussion task owned by operator desk", nil, 48*time.Hour)
+	for _, task := range []Task{ownerTask, discussionLaneTask, noProjectTask} {
+		if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2, created_at=$3 WHERE id=$1`, task.ID, LaneDiscussion, time.Now().UTC().Add(-48*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	checks, err := s.LaneChecks(ctx, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range checks {
+		if check.Lane == LaneDiscussion {
+			t.Fatalf("lane checks included discussion lane: %+v", check)
+		}
+		if got := laneCheckFinding(check, LaneFindingTriageStale); len(got.TaskIDs) != 0 {
+			t.Fatalf("%s triage_stale task ids=%v, want none for discussion tasks", check.Lane, got.TaskIDs)
+		}
+	}
+	if wrote, err := s.RunLaneCheck(ctx, time.Now().UTC()); err != nil || wrote != 0 {
+		t.Fatalf("RunLaneCheck wrote=%d err=%v, want no discussion notice", wrote, err)
+	}
+	var notices int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE kind='lane_check'`).Scan(&notices); err != nil {
+		t.Fatal(err)
+	}
+	if notices != 0 {
+		t.Fatalf("lane_check notices=%d want 0", notices)
+	}
+}
+
 // TestLaneCheckTriageStaleSkipsOpenDecisionAndWait: an intake with an open
 // decision request or an open wait is not named; one with neither is.
 func TestLaneCheckTriageStaleSkipsOpenDecisionAndWait(t *testing.T) {

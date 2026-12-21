@@ -2,6 +2,10 @@ package store
 
 import "slices"
 
+// LaneDiscussion is the built-in lane for MCP discussion tasks. These tasks
+// are kept out of owner-lane dots_note notifications.
+const LaneDiscussion = "discussion"
+
 const (
 	// MCPServiceDots is the ChatGPT connector's service label.
 	MCPServiceDots = "dots"

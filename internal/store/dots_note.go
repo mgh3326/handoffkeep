@@ -136,7 +136,7 @@ func queueDotsCommentNoteTx(ctx context.Context, tx transaction, service string,
 	if err != nil {
 		return err
 	}
-	if task.Lane == "dots" {
+	if task.Lane == "dots" || task.Lane == LaneDiscussion {
 		return nil
 	}
 	lane, err := dotsNoteOwnerTx(ctx, tx, task.Project)
@@ -154,6 +154,9 @@ func queueDotsCommentNoteTx(ctx context.Context, tx transaction, service string,
 // the intake's own transaction and only for a task that intake created, so a
 // retry that finds the task queues nothing.
 func queueDotsIntakeNoteTx(ctx context.Context, tx transaction, x Task, service, client string, at time.Time) error {
+	if x.Lane == LaneDiscussion {
+		return nil
+	}
 	lane, err := dotsNoteOwnerTx(ctx, tx, x.Project)
 	if err != nil {
 		return err

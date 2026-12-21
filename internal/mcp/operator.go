@@ -103,12 +103,12 @@ func registerOperatorTools(s *gmcp.Server, service api.Service, p principal) {
 	}, o.decisionAnswerBatch)
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "task_comment",
-		Description: "Append one comment to an hk task. Comments are data only: they never change state, priority or lane. The author is the authenticated principal.",
+		Description: "hk 작업에 댓글 하나를 추가합니다. 댓글은 데이터이며 상태, 우선순위, 레인을 바꾸지 않습니다. 작성자는 인증된 주체입니다. 서비스 댓글은 작업 레인이 dots 또는 discussion인 경우를 제외하고 소유 레인 dots_note를 큐에 넣습니다.",
 		Annotations: writeAnnotations(),
 	}, o.taskComment)
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "task_intake",
-		Description: "File a new hk task into triage. Returns the created task, or the task already recorded for an identical intake, plus duplicate candidates found before filing when there are any. An optional idempotency_key makes a repeat return the task that key filed, whatever the title.",
+		Description: "새 hk 작업을 triage에 접수합니다. 만든 작업 또는 같은 접수로 이미 기록된 작업을 반환하며, 있으면 접수 전 찾은 중복 후보도 반환합니다. 선택 필드 idempotency_key를 쓰면 제목이 달라져도 같은 키로 처음 접수한 작업을 반환합니다. 선택 필드 discussion=true는 레인을 discussion으로 설정하고 접수 소유 레인 dots_note를 억제합니다. 생략하거나 false면 기존 동작을 유지합니다.",
 		Annotations: writeAnnotations(),
 	}, o.taskIntake)
 	gmcp.AddTool(s, &gmcp.Tool{
@@ -1040,6 +1040,7 @@ type taskIntakeInput struct {
 	Body           string `json:"body" jsonschema:"Required. New task body text; valid UTF-8 without a NUL byte. Example: Describe the task body and acceptance here."`
 	Project        string `json:"project" jsonschema:"Required. Existing hk project name to file the task into. Example: handoffkeep."`
 	Lane           string `json:"lane,omitempty" jsonschema:"Optional. Lane name for the new task; empty uses the store intake lane triage. Example: dots."`
+	Discussion     bool   `json:"discussion,omitempty" jsonschema:"선택 항목. true이면 triage 작업을 discussion 레인에 만들고 접수 및 댓글 소유 레인 알림을 억제합니다."`
 	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional. Client-chosen idempotency key of at most 128 bytes with no NUL byte; a repeat returns the task that key filed. Example: intake-1."`
 }
 
@@ -1051,6 +1052,10 @@ func (o operatorTools) taskIntake(ctx context.Context, _ *gmcp.CallToolRequest, 
 	project := strings.TrimSpace(in.Project)
 	if project == "" {
 		return nil, nil, errors.New("project is required")
+	}
+	lane := strings.TrimSpace(in.Lane)
+	if in.Discussion {
+		lane = store.LaneDiscussion
 	}
 	write, err := o.write(toolTaskIntake, strings.TrimSpace(in.IdempotencyKey))
 	if err != nil {
@@ -1065,7 +1070,7 @@ func (o operatorTools) taskIntake(ctx context.Context, _ *gmcp.CallToolRequest, 
 	}
 	intake := store.IntakeInput{
 		Source: "chatgpt", SourceRef: sourceRef,
-		Title: title, Body: in.Body, Project: &project, Lane: strings.TrimSpace(in.Lane),
+		Title: title, Body: in.Body, Project: &project, Lane: lane,
 		CreatedBy: intakeActor(principal{Actor: write.Author}), Client: o.principal.Client, Audit: &write,
 	}
 	// Refuse the intake before the duplicate search reads its title, so text the
@@ -1073,7 +1078,7 @@ func (o operatorTools) taskIntake(ctx context.Context, _ *gmcp.CallToolRequest, 
 	if err := store.CheckIntake(intake); err != nil {
 		return nil, nil, err
 	}
-	candidates, err := o.duplicateCandidates(ctx, title, strings.TrimSpace(in.Lane))
+	candidates, err := o.duplicateCandidates(ctx, title, lane)
 	if err != nil {
 		return nil, nil, err
 	}

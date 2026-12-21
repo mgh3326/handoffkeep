@@ -301,7 +301,9 @@ An Access identity becomes the principal `operator:<email>` with channel
 - `task_comment` stores the author `dots` for a write through this channel. The
   principal `operator:<email>` and channel `chatgpt` are recorded in the
   `mcp_write_audit` row and in the response, so the record reads as dots while
-  the operator's own console writes keep `operator:<email>`.
+  the operator's own console writes keep `operator:<email>`. 서비스 주체의 댓글은
+  작업 레인이 `dots` 또는 `discussion`일 때를 제외하고 소유 레인 `dots_note`를
+  큐에 넣습니다.
 - `decision_answer` closes the request with actor `operator:<email>` and, on an
   ordinary request, provenance `operator_direct`. A request marked operator_only
   (`answer_policy` `operator_direct`, `human_only`, or a disposition item) closes
@@ -397,8 +399,8 @@ attachment id) is untouched.
 | `operator_attention` | read | none | Counts and bounded items for open decisions and tasks awaiting a decision or stalled |
 | `decision_answer` | write | `request_id`, `option` or `text`, optional `note`, optional `idempotency_key`, and on the dots channel optional `provenance`/`operator_quote`/`decision_ref` for an operator-only request | Store result with channel `mcp` or `dots`; an operator-only request refuses a dots answer that lacks the operator's words and request id, keeping the refusal as an attempt; an already answered or stale request returns its error code |
 | `decision_answer_batch` | write | `request_ids` (1 to 20 distinct ids), `option` or `text`, optional `note`, optional `idempotency_key`; no `provenance`, `operator_quote` or `decision_ref` | One result per request id in input order: `{"request_id", "ok": true, "result", "task": {"id", "state", "console_url"}}` or `{"request_id", "ok": false, "error"}`, plus `answered` and `refused` counts. Each item goes through the same `decision_answer` path and writes its own `mcp_write_audit` row as `decision_answer`; one refusal does not stop or roll back the others. With `idempotency_key` K, request R uses key `K/R`, so a retry replays each item's first result without new audit rows. `K/R` must be at most 128 bytes for every request id or the whole call is refused before any item is answered. An `operator_only` request gets the same refusal as `decision_answer` without provenance and stays open; answer it with `decision_answer` and the operator's words |
-| `task_comment` | write | `id`, `body`, optional `idempotency_key` | The appended comment, its author, and `replayed` (a repeated key returns the comment it first made) |
-| `task_intake` | write | `title`, `body`, `project`, optional `lane`, optional `idempotency_key` | The triage task, `created`, and duplicate candidates found before filing; a repeated key returns the task that key first filed |
+| `task_comment` | write | `id`, `body`, optional `idempotency_key` | 추가된 댓글, 작성자, `replayed` (같은 키를 다시 쓰면 처음 만든 댓글 반환). 서비스 댓글은 작업 레인이 `dots` 또는 `discussion`일 때를 빼고 소유 레인 알림을 큐에 넣음 |
+| `task_intake` | write | `title`, `body`, `project`, optional `lane`, optional `discussion`, optional `idempotency_key` | triage 작업, `created`, 접수 전 찾은 중복 후보. 같은 키를 다시 쓰면 처음 접수한 작업 반환. `discussion: true`는 레인을 `discussion`으로 만들고 소유 레인 알림을 큐에 넣지 않음. 생략하거나 false면 기존 접수 레인과 알림 동작을 유지 |
 | `task_update` | write | `id`, `expected_updated_at`, `idempotency_key`, one or more of `state`, `lane`, `priority`, optional `note` | `changed`, the new `revision`, `replayed`, `console_url` and `youtrack_sync`; a stale revision returns `revision_conflict` and writes nothing |
 | `decision_ask` | write | `task_id`, `idempotency_key`, `question`, `options`, `default_action`, optional `answer_policy`, `human_only`, `block` and the other `tasks decision-request` fields | The recorded request id and whether it was a duplicate |
 | `decision_record` | write | `key`, `lane`, `reading`, `quote`, `decided_at`, `grounds` | Verified Cloudflare Access operators only; bearer callers receive `operator_required`. The CLI uses the reserved `operator` credential. Same-key retries replay, changed content is refused |
@@ -509,7 +511,13 @@ an identical repeat returns `created:false` and the task already recorded. With
 an `idempotency_key` the source reference is the key (scoped to the caller), so a
 repeat returns the task that key filed even when its title or body changed.
 Candidate duplicates come from the same task search the console uses and are
-returned with the new task.
+returned with the new task. 선택 필드인 boolean `discussion`을 true로 설정하면
+제목과 본문을 그대로 유지하고 지정한 프로젝트의 `discussion` 레인에
+`triage` 상태로 작업을 만듭니다. discussion 접수는 프로젝트 소유자에게
+`dots_note`를 큐에 넣지 않습니다. discussion 작업에 서비스 댓글을 달아도
+`dots_note`를 큐에 넣지 않습니다. 다른 작업의 댓글은 기존 소유 레인 알림
+동작을 유지합니다. `discussion`을 생략하거나 false로 두면 기존 접수 레인과
+서비스 접수 알림 동작을 유지합니다.
 
 The three read-only meta tools answer questions about the queue itself.
 `projects_list` reads the owner rule from the store, so `effective_owner` is
