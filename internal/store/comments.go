@@ -318,17 +318,16 @@ type DiscussionTurnInboxComment struct {
 // DiscussionTurnInboxComments returns verified turn comments and the
 // service's later comments in one statement snapshot, in task/comment order.
 func (s *Store) DiscussionTurnInboxComments(ctx context.Context, service string) ([]DiscussionTurnInboxComment, error) {
-	query := `SELECT c.id,c.task_id,c.body,c.author,c.created_at,(a.id IS NOT NULL)
+	query := `SELECT c.id,c.task_id,c.body,c.author,c.created_at,` + discussionTurnCommentMatchSQL("c", false) + `
 		FROM task_comments c JOIN tasks t ON t.id=c.task_id
-		LEFT JOIN mcp_write_audit a ON a.tool='discussion_turn' AND a.task_id=c.task_id AND a.result->>'id'=c.id::text
 		WHERE t.lane=$1 AND t.state NOT IN (` + settledStatesSQL + `)
-		AND (a.id IS NOT NULL OR c.author=$2)
+		AND (` + discussionTurnCommentMatchSQL("c", false) + ` OR c.author=$2)
 		ORDER BY c.task_id,c.id`
-	mysqlQuery := `SELECT c.id,c.task_id,c.body,c.author,c.created_at,(a.id IS NOT NULL)
+	mysqlMatch := discussionTurnCommentMatchSQL("c", true)
+	mysqlQuery := `SELECT c.id,c.task_id,c.body,c.author,c.created_at,` + mysqlMatch + `
 		FROM task_comments c JOIN tasks t ON t.id=c.task_id
-		LEFT JOIN mcp_write_audit a ON a.tool='discussion_turn' AND a.task_id=c.task_id AND JSON_UNQUOTE(JSON_EXTRACT(a.result,'$.id'))=CAST(c.id AS CHAR)
 		WHERE t.lane=? AND t.state NOT IN (` + settledStatesSQL + `)
-		AND (a.id IS NOT NULL OR c.author=?) ORDER BY c.task_id,c.id`
+		AND (` + mysqlMatch + ` OR c.author=?) ORDER BY c.task_id,c.id`
 	rows, err := s.db().Query(ctx, s.q(query, mysqlQuery), LaneDiscussion, service)
 	if err != nil {
 		return nil, err

@@ -45,9 +45,12 @@ type YTCatchUp struct {
 // committed between the binder's listing and its publication got no op, and
 // is above the binding's comments_from, so this pass copies it even when the
 // general catch-up is off.
-const ytCatchUpSelectSQL = `SELECT c.id, c.task_id, c.body, c.author, c.created_at
+const ytCatchUpSelectSQLHead = `SELECT c.id, c.task_id, c.body, c.author, c.created_at
 	FROM yt_task_bindings b JOIN task_comments c ON c.task_id = b.task_id AND c.id > b.comments_from
 	WHERE c.author <> $1 AND (NOT $7 OR b.origin IN ('op_applied','auto_verified'))
+	  AND NOT `
+
+const ytCatchUpSelectSQLTail = `
 	  AND NOT EXISTS (SELECT 1 FROM youtrack_comment_links l WHERE l.hk_comment_id = c.id)
 	  AND NOT EXISTS (SELECT 1 FROM yt_comment_write_links w WHERE w.comment_id = c.id)
 	  AND NOT EXISTS (SELECT 1 FROM yt_write_ops o WHERE o.principal = $2 AND o.kind = $3 AND o.idem_key = $4 || c.id::text)
@@ -59,6 +62,9 @@ const ytCatchUpSelectSQL = `SELECT c.id, c.task_id, c.body, c.author, c.created_
 const ytCatchUpSelectMySQLHead = `SELECT c.id, c.task_id, c.body, c.author, c.created_at
 	FROM yt_task_bindings b JOIN task_comments c ON c.task_id = b.task_id AND c.id > b.comments_from
 	WHERE c.author <> ? AND (NOT ? OR b.origin IN ('op_applied','auto_verified'))
+	  AND NOT `
+
+const ytCatchUpSelectMySQLMid = `
 	  AND NOT EXISTS (SELECT 1 FROM youtrack_comment_links l WHERE l.hk_comment_id = c.id)
 	  AND NOT EXISTS (SELECT 1 FROM yt_comment_write_links w WHERE w.comment_id = c.id)
 	  AND NOT EXISTS (SELECT 1 FROM yt_write_ops o WHERE o.principal = ? AND o.kind = ? AND o.idem_key = CONCAT(?, CAST(c.id AS CHAR)))
@@ -140,9 +146,9 @@ func (s *Store) catchUpYTComments(ctx context.Context, limit int, skip []int64, 
 	if side == YTAuthorityYouTrack {
 		return out, nil
 	}
-	selectSQL := ytCatchUpSelectSQL
+	selectSQL := ytCatchUpSelectSQLHead + discussionTurnCommentMatchSQL("c", false) + ytCatchUpSelectSQLTail
 	if s.dialect == mysqlDialect {
-		selectSQL = ytCatchUpSelectMySQLHead + placeholders(len(skip)) + ytCatchUpSelectMySQLTail
+		selectSQL = ytCatchUpSelectMySQLHead + discussionTurnCommentMatchSQL("c", true) + ytCatchUpSelectMySQLMid + placeholders(len(skip)) + ytCatchUpSelectMySQLTail
 	}
 	rows, err := s.db().Query(ctx, selectSQL, ytCatchUpArgs(s, skip, limit, issueOnly)...)
 	if err != nil {
