@@ -292,7 +292,7 @@ func ordersCaseTargetLane(t *testing.T, s *Store) {
 	// A project owner stored as discussion predates the reservation. Orders
 	// must reach its effective owner so the request can be acknowledged.
 	legacy := ordersTask(t, s, "legacy discussion owner")
-	if _, err := s.db().Exec(ctx, `UPDATE task_projects SET design_lane=$2 WHERE name=$1`, legacy.project, LaneDiscussion); err != nil {
+	if _, err := s.db().Exec(ctx, s.q(`UPDATE task_projects SET design_lane=$2 WHERE name=$1`, `UPDATE task_projects SET design_lane=? WHERE name=?`), legacy.project, LaneDiscussion); err != nil {
 		t.Fatal(err)
 	}
 	got, err = s.CreateTaskOrder(ctx, ordersInput(legacy, "k-legacy-discussion"))
