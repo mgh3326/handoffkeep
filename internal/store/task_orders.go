@@ -273,6 +273,9 @@ func (s *Store) CreateTaskOrder(ctx context.Context, in CreateTaskOrderInput) (T
 				return err
 			}
 		}
+		if target != "" {
+			target = effectiveProjectOwner(target)
+		}
 		if target == "" {
 			target = x.Lane
 		}
