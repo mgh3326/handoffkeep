@@ -239,24 +239,16 @@ func (s *Store) createMCPTaskCommentProjected(ctx context.Context, taskID int64,
 				return err
 			}
 		}
-		var projection *YTProjection
-		var logOp ytwrite.Op
-		var logEnqueued bool
-		if !discussionTurn {
-			logOp, logEnqueued, err = s.enqueueYTCommentTx(ctx, pgTransaction{tx}, x)
-			if err != nil {
-				return err
-			}
-			p := ytProjectionOf(logOp, logEnqueued)
-			projection = &p
+		logOp, logEnqueued, err := s.enqueueYTCommentTx(ctx, pgTransaction{tx}, x)
+		if err != nil {
+			return err
 		}
+		projection := ytProjectionOf(logOp, logEnqueued)
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
-		if !discussionTurn {
-			logYTCommentEnqueued(x, logOp, logEnqueued)
-		}
-		out = CreatedTaskComment{TaskComment: x, YouTrackProjection: projection}
+		logYTCommentEnqueued(x, logOp, logEnqueued)
+		out = CreatedTaskComment{TaskComment: x, YouTrackProjection: &projection}
 		outReplayed = false
 		return nil
 	})

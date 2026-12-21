@@ -2,8 +2,6 @@ package store
 
 import (
 	"errors"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -116,98 +114,6 @@ func TestScanYTBindingCandidates(t *testing.T) {
 	}
 	if got, _ := ybbIntent(t, s, first); got.State != YTBindingIntentRefused || got.Attempts != 1 || !got.NextAttemptAt.Equal(before.NextAttemptAt) {
 		t.Fatalf("the re-scan reset the intent: %+v, want %+v", got, before)
-	}
-}
-
-func TestScanYTBindingCandidatesIgnoresDiscussionTurnComments(t *testing.T) {
-	s, counter := countingStore(t, "ybb_discussion_turn")
-	ctx := t.Context()
-	if _, err := s.AddTaskProject(ctx, ytbProject, "tester"); err != nil {
-		t.Fatal(err)
-	}
-	ytbMapped(t, s)
-	project := ytbProject
-	task, _, err := s.IntakeServiceTask(ctx, MCPServiceDots, IntakeInput{
-		Source: "chatgpt", SourceRef: "ybb-discussion-turn", Title: "Discussion turn binder test",
-		Body: "test body", CreatedBy: "tester", Project: &project, Lane: LaneDiscussion, Discussion: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	comment, err := s.CreateMCPDiscussionTurnComment(ctx, task.ID, "Discussion-Turn: round=1 participants=duet", MCPWrite{
-		Tool: "discussion_turn", Actor: "operator:discussion-turn-test", Channel: "chatgpt",
-		Author: MCPServiceDots, Service: MCPServiceDots,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	counter.Reset()
-	scan, err := s.ScanYTBindingCandidates(ctx, ytcTenant, 20, time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if scan.Comments != 1 || scan.Tasks != 0 {
-		t.Fatalf("discussion turn scan=%+v, want cursor count 1 and no issue intent", scan)
-	}
-	ybbNoIntent(t, s, "discussion turn", task.ID)
-	auditReads := counter.StatementsMatching("FROM mcp_write_audit")
-	if len(auditReads) != 1 || !strings.Contains(auditReads[0].SQL, "task_id=ANY($1::bigint[])") {
-		t.Fatalf("binder audit reads %+v, want one task-id-batched lookup", auditReads)
-	}
-	if n := ytcCount(t, s, `SELECT count(*) FROM yt_write_ops WHERE entity_id=$1`, strconv.FormatInt(task.ID, 10)); n != 0 {
-		t.Fatalf("discussion turn comment queued %d YouTrack writes (comment %d)", n, comment.ID)
-	}
-}
-
-func TestDiscussionTurnCommentsExcludedFromYouTrackAuditAndCatchUp(t *testing.T) {
-	s := schemaStore(t, "ybb_turn_readers")
-	ctx := t.Context()
-	if _, err := s.AddTaskProject(ctx, ytbProject, "tester"); err != nil {
-		t.Fatal(err)
-	}
-	ytbMapped(t, s)
-	project := ytbProject
-	task, _, err := s.IntakeServiceTask(ctx, MCPServiceDots, IntakeInput{
-		Source: "chatgpt", SourceRef: "ybb-turn-readers", Title: "Discussion turn YouTrack reader test",
-		Body: "test body", CreatedBy: "tester", Project: &project, Lane: LaneDiscussion, Discussion: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	verified, err := s.YTCanaryCandidate(ctx, task.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	binding := ytbBinding(task.ID)
-	if _, err := s.PublishYTAutoBinding(ctx, binding, verified, YTAutoBindEvidence{Authority: YTAuthorityHK}, ytBindTestActor); err != nil {
-		t.Fatal(err)
-	}
-	s.SetYTCommentsMode(YTCommentsOff)
-	turn, err := s.CreateMCPDiscussionTurnComment(ctx, task.ID, "Discussion-Turn: round=1 participants=duet", MCPWrite{
-		Tool: "discussion_turn", Actor: "operator:discussion-turn-test", Channel: "chatgpt",
-		Author: MCPServiceDots, Service: MCPServiceDots,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ordinary, err := s.CreateTaskCommentProjected(ctx, task.ID, "worker", "ordinary reply")
-	if err != nil {
-		t.Fatal(err)
-	}
-	audit, err := s.YTAuditTaskComments(ctx, task.ID, binding.IssueID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(audit.Comments) != 1 || audit.Comments[0].ID != ordinary.ID {
-		t.Fatalf("audit comments %+v, want only ordinary comment %d (turn %d)", audit.Comments, ordinary.ID, turn.ID)
-	}
-	s.SetYTCommentsMode(YTCommentsOn)
-	got, err := s.CatchUpYTIssueComments(ctx, 100, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Prepared) != 1 || got.Prepared[0].Key != YTCommentKey(ordinary.ID) {
-		t.Fatalf("issue catch-up prepared %+v, want only ordinary comment %d (turn %d)", got.Prepared, ordinary.ID, turn.ID)
 	}
 }
 

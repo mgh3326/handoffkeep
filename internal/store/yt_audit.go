@@ -78,11 +78,11 @@ func (s *Store) YTAuditTaskComments(ctx context.Context, taskID int64, issueID s
 			coalesce((SELECT o.id FROM yt_comment_write_links w JOIN yt_write_ops o ON o.id = w.op_id
 				WHERE w.comment_id = c.id AND o.kind = $2 AND o.yt_target_id = $3), 0),
 			coalesce((SELECT l.youtrack_comment_id FROM youtrack_comment_links l WHERE l.hk_comment_id = c.id), '')
-		FROM task_comments c WHERE c.task_id = $1 AND NOT `+discussionTurnCommentMatchSQL("c", false)+` ORDER BY c.id`, `SELECT c.id, c.body, c.author,
+		FROM task_comments c WHERE c.task_id = $1 ORDER BY c.id`, `SELECT c.id, c.body, c.author,
 			coalesce((SELECT o.id FROM yt_comment_write_links w JOIN yt_write_ops o ON o.id = w.op_id
 				WHERE w.comment_id = c.id AND o.kind = ? AND o.yt_target_id = ?), 0),
 			coalesce((SELECT l.youtrack_comment_id FROM youtrack_comment_links l WHERE l.hk_comment_id = c.id), '')
-		FROM task_comments c WHERE c.task_id = ? AND NOT `+discussionTurnCommentMatchSQL("c", true)+` ORDER BY c.id`)
+		FROM task_comments c WHERE c.task_id = ? ORDER BY c.id`)
 	args := []any{taskID, ytwrite.KindCommentAppend, issueID}
 	if s.dialect == mysqlDialect {
 		// Statement order on MySQL: the select list's two placeholders come

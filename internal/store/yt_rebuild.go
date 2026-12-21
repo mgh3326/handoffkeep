@@ -90,8 +90,7 @@ func (s *Store) YTRebuildSampleTasks(ctx context.Context, tenant, project string
 	}
 	rows, err := s.db().Query(ctx, sqlFor(s, `WITH bound AS (
 			SELECT t.id, t.title, coalesce(t.project,'') AS project, b.issue_id, b.issue_readable,
-				(SELECT count(*) FROM task_comments c WHERE c.task_id = t.id AND c.author <> $4
-					AND NOT `+discussionTurnCommentMatchSQL("c", false)+`) AS n
+				(SELECT count(*) FROM task_comments c WHERE c.task_id = t.id AND c.author <> $4) AS n
 			FROM yt_task_bindings b JOIN tasks t ON t.id = b.task_id
 			WHERE b.tenant = $1 AND ($2 = '' OR t.project = $2)),
 		top AS (SELECT id FROM bound WHERE n > 0 ORDER BY n DESC, id LIMIT $5),
@@ -101,8 +100,7 @@ func (s *Store) YTRebuildSampleTasks(ctx context.Context, tenant, project string
 		FROM bound b WHERE b.id IN (SELECT id FROM top) OR b.id IN (SELECT id FROM rnd) ORDER BY b.id`,
 		`WITH bound AS (
 			SELECT t.id, t.title, coalesce(t.project,'') AS project, b.issue_id, b.issue_readable,
-				(SELECT count(*) FROM task_comments c WHERE c.task_id = t.id AND c.author <> ?
-					AND NOT `+discussionTurnCommentMatchSQL("c", true)+`) AS n
+				(SELECT count(*) FROM task_comments c WHERE c.task_id = t.id AND c.author <> ?) AS n
 			FROM yt_task_bindings b JOIN tasks t ON t.id = b.task_id
 			WHERE b.tenant = ? AND (? = '' OR t.project = ?)),
 		top AS (SELECT id FROM bound WHERE n > 0 ORDER BY n DESC, id LIMIT ?),
@@ -185,12 +183,12 @@ func (s *Store) YTRebuildTaskComments(ctx context.Context, taskID int64, issueID
 		FROM task_comments c
 		LEFT JOIN LATERAL (SELECT o.id, o.created_at FROM yt_comment_write_links w JOIN yt_write_ops o ON o.id = w.op_id
 			WHERE w.comment_id = c.id AND o.kind = $2 AND o.yt_target_id = $3 ORDER BY o.id LIMIT 1) o ON true
-		WHERE c.task_id = $1 AND NOT `+discussionTurnCommentMatchSQL("c", false)+` ORDER BY c.id`, `SELECT c.id, c.author, c.body, c.created_at, coalesce(lop.id, 0), coalesce(lop.created_at, c.created_at),
+		WHERE c.task_id = $1 ORDER BY c.id`, `SELECT c.id, c.author, c.body, c.created_at, coalesce(lop.id, 0), coalesce(lop.created_at, c.created_at),
 			coalesce((SELECT l.youtrack_comment_id FROM youtrack_comment_links l WHERE l.hk_comment_id = c.id), '')
 		FROM task_comments c
 		LEFT JOIN LATERAL (SELECT o.id, o.created_at FROM yt_comment_write_links w JOIN yt_write_ops o ON o.id = w.op_id
 			WHERE w.comment_id = c.id AND o.kind = ? AND o.yt_target_id = ? ORDER BY o.id LIMIT 1) lop ON true
-		WHERE c.task_id = ? AND NOT `+discussionTurnCommentMatchSQL("c", true)+` ORDER BY c.id`), args...)
+		WHERE c.task_id = ? ORDER BY c.id`), args...)
 	if err != nil {
 		return YTRebuildComments{}, err
 	}
