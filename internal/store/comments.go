@@ -239,16 +239,24 @@ func (s *Store) createMCPTaskCommentProjected(ctx context.Context, taskID int64,
 				return err
 			}
 		}
-		op, enqueued, err := s.enqueueYTCommentTx(ctx, pgTransaction{tx}, x)
-		if err != nil {
-			return err
+		var projection *YTProjection
+		var logOp ytwrite.Op
+		var logEnqueued bool
+		if !discussionTurn {
+			logOp, logEnqueued, err = s.enqueueYTCommentTx(ctx, pgTransaction{tx}, x)
+			if err != nil {
+				return err
+			}
+			p := ytProjectionOf(logOp, logEnqueued)
+			projection = &p
 		}
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
-		logYTCommentEnqueued(x, op, enqueued)
-		projection := ytProjectionOf(op, enqueued)
-		out = CreatedTaskComment{TaskComment: x, YouTrackProjection: &projection}
+		if !discussionTurn {
+			logYTCommentEnqueued(x, logOp, logEnqueued)
+		}
+		out = CreatedTaskComment{TaskComment: x, YouTrackProjection: projection}
 		outReplayed = false
 		return nil
 	})
@@ -299,38 +307,40 @@ func (s *Store) ListTaskComments(ctx context.Context, taskID, afterID int64, lim
 	return out, rows.Err()
 }
 
-// ListOpenDiscussionTurnComments returns marked comments on open discussion
-// tasks in task/comment order. Callers select the latest valid marker per
-// task and decide which named service still has the turn.
-func (s *Store) ListOpenDiscussionTurnComments(ctx context.Context) ([]TaskComment, error) {
-	query := `SELECT c.id,c.task_id,c.body,c.author,c.created_at
+// DiscussionTurnInboxComment is one comment relevant to a service's turn
+// inbox. DiscussionTurn is true only when mcp_write_audit proves that the
+// discussion_turn tool wrote this exact comment.
+type DiscussionTurnInboxComment struct {
+	Comment        TaskComment
+	DiscussionTurn bool
+}
+
+// DiscussionTurnInboxComments returns verified turn comments and the
+// service's later comments in one statement snapshot, in task/comment order.
+func (s *Store) DiscussionTurnInboxComments(ctx context.Context, service string) ([]DiscussionTurnInboxComment, error) {
+	query := `SELECT c.id,c.task_id,c.body,c.author,c.created_at,(a.id IS NOT NULL)
 		FROM task_comments c JOIN tasks t ON t.id=c.task_id
+		LEFT JOIN mcp_write_audit a ON a.tool='discussion_turn' AND a.task_id=c.task_id AND a.result->>'id'=c.id::text
 		WHERE t.lane=$1 AND t.state NOT IN (` + settledStatesSQL + `)
-		AND c.body LIKE 'Discussion-Turn: round=%'
+		AND (a.id IS NOT NULL OR c.author=$2)
 		ORDER BY c.task_id,c.id`
-	rows, err := s.db().Query(ctx, s.q(query, `SELECT c.id,c.task_id,c.body,c.author,c.created_at
+	mysqlQuery := `SELECT c.id,c.task_id,c.body,c.author,c.created_at,(a.id IS NOT NULL)
 		FROM task_comments c JOIN tasks t ON t.id=c.task_id
-		WHERE t.lane=? AND t.state NOT IN (`+settledStatesSQL+`)
-		AND c.body LIKE 'Discussion-Turn: round=%' ORDER BY c.task_id,c.id`), LaneDiscussion)
+		LEFT JOIN mcp_write_audit a ON a.tool='discussion_turn' AND a.task_id=c.task_id AND JSON_UNQUOTE(JSON_EXTRACT(a.result,'$.id'))=CAST(c.id AS CHAR)
+		WHERE t.lane=? AND t.state NOT IN (` + settledStatesSQL + `)
+		AND (a.id IS NOT NULL OR c.author=?) ORDER BY c.task_id,c.id`
+	rows, err := s.db().Query(ctx, s.q(query, mysqlQuery), LaneDiscussion, service)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []TaskComment
+	var out []DiscussionTurnInboxComment
 	for rows.Next() {
-		var x TaskComment
-		if err := scanTaskComment(rows, &x); err != nil {
+		var x DiscussionTurnInboxComment
+		if err := rows.Scan(&x.Comment.ID, &x.Comment.TaskID, &x.Comment.Body, &x.Comment.Author, &x.Comment.CreatedAt, &x.DiscussionTurn); err != nil {
 			return nil, err
 		}
 		out = append(out, x)
 	}
 	return out, rows.Err()
-}
-
-// HasTaskCommentAfterByAuthor reports whether author commented after commentID.
-func (s *Store) HasTaskCommentAfterByAuthor(ctx context.Context, taskID, commentID int64, author string) (bool, error) {
-	var found bool
-	err := s.db().QueryRow(ctx, s.q(`SELECT EXISTS(SELECT 1 FROM task_comments WHERE task_id=$1 AND id>$2 AND author=$3)`,
-		`SELECT EXISTS(SELECT 1 FROM task_comments WHERE task_id=? AND id>? AND author=?)`), taskID, commentID, author).Scan(&found)
-	return found, err
 }

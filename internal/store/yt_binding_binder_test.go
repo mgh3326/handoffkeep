@@ -117,6 +117,38 @@ func TestScanYTBindingCandidates(t *testing.T) {
 	}
 }
 
+func TestScanYTBindingCandidatesIgnoresDiscussionTurnComments(t *testing.T) {
+	s := schemaStore(t, "ybb_discussion_turn")
+	ctx := t.Context()
+	ytbMapped(t, s)
+	project := ytbProject
+	task, _, err := s.IntakeServiceTask(ctx, MCPServiceDots, IntakeInput{
+		Source: "chatgpt", SourceRef: "ybb-discussion-turn", Title: "Discussion turn binder test",
+		Body: "test body", CreatedBy: "tester", Project: &project, Lane: LaneDiscussion, Discussion: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment, err := s.CreateMCPDiscussionTurnComment(ctx, task.ID, "Discussion-Turn: round=1 participants=duet", MCPWrite{
+		Tool: "discussion_turn", Actor: "operator:discussion-turn-test", Channel: "chatgpt",
+		Author: MCPServiceDots, Service: MCPServiceDots,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scan, err := s.ScanYTBindingCandidates(ctx, ytcTenant, 20, time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scan.Comments != 1 || scan.Tasks != 0 {
+		t.Fatalf("discussion turn scan=%+v, want cursor count 1 and no issue intent", scan)
+	}
+	ybbNoIntent(t, s, "discussion turn", task.ID)
+	if n := ytcCount(t, s, `SELECT count(*) FROM yt_write_ops WHERE entity_id=$1`, task.ID); n != 0 {
+		t.Fatalf("discussion turn comment queued %d YouTrack writes (comment %d)", n, comment.ID)
+	}
+}
+
 func TestYTBindingIntentBackoffSchedule(t *testing.T) {
 	for attempts, want := range map[int]time.Duration{
 		0: time.Hour, 1: time.Hour, 2: 6 * time.Hour, 3: 24 * time.Hour, 4: 7 * 24 * time.Hour, 8: 7 * 24 * time.Hour,

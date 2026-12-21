@@ -340,7 +340,8 @@ type YTCommentCandidate struct {
 // tasks.
 func (s *Store) YTCommentCandidates(ctx context.Context, since time.Time, project string, all bool) ([]YTCommentCandidate, error) {
 	rows, err := s.db().Query(ctx, sqlFor(s, `WITH ids AS (
-			SELECT task_id FROM task_comments WHERE created_at >= $1
+			SELECT c.task_id FROM task_comments c WHERE c.created_at >= $1 AND NOT EXISTS (
+				SELECT 1 FROM mcp_write_audit a WHERE a.tool='discussion_turn' AND a.task_id=c.task_id AND a.result->>'id'=c.id::text)
 			UNION SELECT task_id FROM yt_comment_canary
 			UNION SELECT CASE WHEN entity_id ~ '^[0-9]{1,18}$' THEN entity_id::bigint END FROM yt_write_ops
 				WHERE principal=$3 AND kind=$4 AND entity_kind='task' AND state NOT IN ('applied','rejected')
@@ -348,7 +349,8 @@ func (s *Store) YTCommentCandidates(ctx context.Context, since time.Time, projec
 		SELECT t.id, coalesce(t.project,'') FROM tasks t JOIN ids ON ids.task_id = t.id
 		WHERE $2 = '' OR t.project = $2 ORDER BY t.id`,
 		`WITH ids AS (
-			SELECT task_id FROM task_comments WHERE created_at >= ?
+			SELECT c.task_id FROM task_comments c WHERE c.created_at >= ? AND NOT EXISTS (
+				SELECT 1 FROM mcp_write_audit a WHERE a.tool='discussion_turn' AND a.task_id=c.task_id AND JSON_UNQUOTE(JSON_EXTRACT(a.result,'$.id'))=CAST(c.id AS CHAR))
 			UNION SELECT task_id FROM yt_comment_canary
 			UNION SELECT CASE WHEN entity_id REGEXP '^[0-9]{1,18}$' THEN CAST(entity_id AS UNSIGNED) END FROM yt_write_ops
 				WHERE principal=? AND kind=? AND entity_kind='task' AND state NOT IN ('applied','rejected')
@@ -390,10 +392,12 @@ func (s *Store) YTCommentVolume(ctx context.Context, since time.Time, project st
 	err = s.db().QueryRow(ctx, sqlFor(s, `SELECT coalesce(sum(n),0), coalesce(max(n),0) FROM (
 			SELECT count(*) AS n FROM task_comments c JOIN tasks t ON t.id = c.task_id
 			WHERE c.created_at >= $1 AND c.author <> $3 AND ($2 = '' OR t.project = $2)
+			AND NOT EXISTS (SELECT 1 FROM mcp_write_audit a WHERE a.tool='discussion_turn' AND a.task_id=c.task_id AND a.result->>'id'=c.id::text)
 			GROUP BY date_trunc('hour', c.created_at AT TIME ZONE 'UTC')) h`,
 		`SELECT coalesce(sum(n),0), coalesce(max(n),0) FROM (
 			SELECT count(*) AS n FROM task_comments c JOIN tasks t ON t.id = c.task_id
 			WHERE c.created_at >= ? AND c.author <> ? AND (? = '' OR t.project = ?)
+			AND NOT EXISTS (SELECT 1 FROM mcp_write_audit a WHERE a.tool='discussion_turn' AND a.task_id=c.task_id AND JSON_UNQUOTE(JSON_EXTRACT(a.result,'$.id'))=CAST(c.id AS CHAR))
 			GROUP BY DATE_FORMAT(c.created_at, '%Y-%m-%d %H:00:00')) h`), volumeArgs(s, since, project)...).Scan(&total, &maxPerHour)
 	return total, maxPerHour, err
 }

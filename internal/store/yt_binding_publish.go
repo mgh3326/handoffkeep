@@ -298,6 +298,14 @@ func (s *Store) publishYTBindingOnce(ctx context.Context, b YTTaskBinding, verif
 			if c.TaskID != b.TaskID || c.Author == YouTrackOwnedActor {
 				return YTTaskBinding{}, 0, 0, fmt.Errorf("evidence comment %d is not task %d's to copy", id, b.TaskID)
 			}
+			var discussionTurn bool
+			if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT EXISTS(SELECT 1 FROM mcp_write_audit a WHERE a.tool='discussion_turn' AND a.task_id=$1 AND a.result->>'id'=$2::text)`,
+				`SELECT EXISTS(SELECT 1 FROM mcp_write_audit a WHERE a.tool='discussion_turn' AND a.task_id=? AND JSON_UNQUOTE(JSON_EXTRACT(a.result,'$.id'))=?)`), b.TaskID, id).Scan(&discussionTurn); err != nil {
+				return YTTaskBinding{}, 0, 0, err
+			}
+			if discussionTurn {
+				continue
+			}
 			var linkedOp int64
 			err = tx.QueryRow(ctx, sqlFor(tx, `SELECT op_id FROM yt_comment_write_links WHERE comment_id=$1`,
 				`SELECT op_id FROM yt_comment_write_links WHERE comment_id=?`), id).Scan(&linkedOp)

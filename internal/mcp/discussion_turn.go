@@ -59,6 +59,9 @@ func (o operatorTools) discussionTurn(ctx context.Context, _ *gmcp.CallToolReque
 	}
 	comment, err := o.service.Store.CreateMCPDiscussionTurnComment(ctx, in.TaskID, body, write)
 	if err != nil {
+		if errors.Is(err, store.ErrTaskCommentInvalid) || errors.Is(err, store.ErrTaskCommentTooLong) {
+			return nil, nil, errors.New("invalid_context")
+		}
 		return nil, nil, err
 	}
 	return jsonResult(map[string]any{"task_id": in.TaskID, "round": in.Round, "participants": in.Participants, "comment_id": comment.ID, "created_at": comment.CreatedAt})
@@ -98,36 +101,44 @@ func parseDiscussionTurnHeader(body string) (int, []string, bool) {
 }
 
 func (o operatorTools) discussionTurnsForInbox(ctx context.Context) ([]discussionTurnView, error) {
-	comments, err := o.service.Store.ListOpenDiscussionTurnComments(ctx)
+	comments, err := o.service.Store.DiscussionTurnInboxComments(ctx, o.principal.Service)
 	if err != nil {
 		return nil, err
 	}
-	latest := make(map[int64]store.TaskComment)
+	type pendingTurn struct {
+		comment store.TaskComment
+		round   int
+		named   bool
+		cleared bool
+	}
+	latest := make(map[int64]pendingTurn)
 	for _, comment := range comments {
-		if _, _, ok := parseDiscussionTurnHeader(comment.Body); ok {
-			latest[comment.TaskID] = comment
+		taskID := comment.Comment.TaskID
+		if comment.DiscussionTurn {
+			round, participants, ok := parseDiscussionTurnHeader(comment.Comment.Body)
+			if !ok {
+				continue
+			}
+			named := false
+			for _, participant := range participants {
+				if participant == o.principal.Service {
+					named = true
+					break
+				}
+			}
+			latest[taskID] = pendingTurn{comment: comment.Comment, round: round, named: named}
+		} else if turn, ok := latest[taskID]; ok && comment.Comment.Author == o.principal.Service && comment.Comment.ID > turn.comment.ID {
+			turn.cleared = true
+			latest[taskID] = turn
 		}
 	}
 	out := make([]discussionTurnView, 0, len(latest))
-	for _, comment := range latest {
-		round, participants, _ := parseDiscussionTurnHeader(comment.Body)
-		isParticipant := false
-		for _, participant := range participants {
-			if participant == o.principal.Service {
-				isParticipant = true
-				break
-			}
-		}
-		if !isParticipant {
+	for _, turn := range latest {
+		if !turn.named || turn.cleared {
 			continue
 		}
-		cleared, err := o.service.Store.HasTaskCommentAfterByAuthor(ctx, comment.TaskID, comment.ID, o.principal.Service)
-		if err != nil {
-			return nil, err
-		}
-		if !cleared {
-			out = append(out, discussionTurnView{Kind: "discussion_turn", TaskID: comment.TaskID, Round: round, Moderator: comment.Author, CommentID: comment.ID, CreatedAt: comment.CreatedAt})
-		}
+		comment := turn.comment
+		out = append(out, discussionTurnView{Kind: "discussion_turn", TaskID: comment.TaskID, Round: turn.round, Moderator: comment.Author, CommentID: comment.ID, CreatedAt: comment.CreatedAt})
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].CreatedAt.Equal(out[j].CreatedAt) {

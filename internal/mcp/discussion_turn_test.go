@@ -14,9 +14,13 @@ import (
 
 func discussionTurnTask(t *testing.T, st *store.Store, project, ref string, discussion bool) store.Task {
 	t.Helper()
+	lane := "ordinary"
+	if discussion {
+		lane = store.LaneDiscussion
+	}
 	task, _, err := st.IntakeServiceTask(context.Background(), store.MCPServiceDots, store.IntakeInput{
 		Source: "chatgpt", SourceRef: ref, Title: "Discussion turn " + ref, Body: "Discussion turn fixture.",
-		Project: &project, Discussion: discussion,
+		Project: &project, CreatedBy: "tester", Lane: lane, Discussion: discussion,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -33,7 +37,7 @@ func TestDiscussionTurnCreatesOneCommentAndInboxClearsPerService(t *testing.T) {
 	}
 	task := discussionTurnTask(t, st, project, "discussion-turn-e2e", true)
 	access := newAccessFixtureForServices(t, "operator@example.com", map[string]string{
-		testDuetAUD: store.MCPServiceDuet, "muse-fixture": store.MCPServiceMuse,
+		testDuetAUD: store.MCPServiceDuet, "muse-fixture": store.MCPServiceMuse, "pickle-fixture": store.MCPServicePickle,
 	})
 	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, nil, access.verifier, access.services))
 	t.Cleanup(srv.Close)
@@ -48,11 +52,11 @@ func TestDiscussionTurnCreatesOneCommentAndInboxClearsPerService(t *testing.T) {
 	dots := connect("")
 	duet := connect(testDuetAUD)
 	muse := connect("muse-fixture")
-	others := connectMCP(t, srv.URL, map[string]string{"Authorization": "Bearer bearer-secret"})
+	pickle := connect("pickle-fixture")
 	defer dots.Close()
 	defer duet.Close()
 	defer muse.Close()
-	defer others.Close()
+	defer pickle.Close()
 	countBefore := func(query string, args ...any) int {
 		t.Helper()
 		var count int
@@ -64,6 +68,7 @@ func TestDiscussionTurnCreatesOneCommentAndInboxClearsPerService(t *testing.T) {
 	tasksBefore := countBefore(`SELECT count(*) FROM tasks WHERE project=$1`, project)
 	requestsBefore := countBefore(`SELECT count(*) FROM tasks WHERE project=$1 AND source='dots' AND source_ref LIKE 'hk-%'`, project)
 	issuesBefore := countBefore(`SELECT count(*) FROM yt_issue_intents`)
+	ytWritesBefore := countBefore(`SELECT count(*) FROM yt_write_ops`)
 	notesBefore := countBefore(`SELECT count(*) FROM notification_outbox WHERE event_id LIKE 'dots-comment-%'`)
 
 	args := map[string]any{"task_id": task.ID, "round": 1, "participants": []string{"duet", "muse", "dots"}, "note": "Please review this turn."}
@@ -87,6 +92,9 @@ func TestDiscussionTurnCreatesOneCommentAndInboxClearsPerService(t *testing.T) {
 	if issues := countBefore(`SELECT count(*) FROM yt_issue_intents`); issues != issuesBefore {
 		t.Fatalf("YouTrack issue intent count changed from %d to %d", issuesBefore, issues)
 	}
+	if writes := countBefore(`SELECT count(*) FROM yt_write_ops`); writes != ytWritesBefore {
+		t.Fatalf("YouTrack write count changed from %d to %d", ytWritesBefore, writes)
+	}
 	if notes := countBefore(`SELECT count(*) FROM notification_outbox WHERE event_id LIKE 'dots-comment-%'`); notes != notesBefore {
 		t.Fatalf("dots_note count changed from %d to %d", notesBefore, notes)
 	}
@@ -96,10 +104,10 @@ func TestDiscussionTurnCreatesOneCommentAndInboxClearsPerService(t *testing.T) {
 			t.Fatalf("%s inbox discussion_turns=%+v", name, inbox.DiscussionTurns)
 		}
 	}
-	if inbox := callTool[dotsInboxOut](t, others, "agent_inbox", map[string]any{}); len(inbox.DiscussionTurns) != 0 {
+	if inbox := callTool[dotsInboxOut](t, pickle, "agent_inbox", map[string]any{}); len(inbox.DiscussionTurns) != 0 {
 		t.Fatalf("unnamed service inbox=%+v", inbox.DiscussionTurns)
 	}
-	callTool[clientCommentOut](t, duet, "task_comment", map[string]any{"id": task.ID, "body": "Duet reviewed the turn.", "idempotency_key": "discussion-turn-duet-comment"})
+	callTool[clientCommentOut](t, duet, "task_comment", map[string]any{"id": task.ID, "body": "Discussion-Turn: round=3 participants=muse", "idempotency_key": "discussion-turn-duet-comment"})
 	if inbox := callTool[dotsInboxOut](t, duet, "agent_inbox", map[string]any{}); len(inbox.DiscussionTurns) != 0 {
 		t.Fatalf("duet turn remained after comment: %+v", inbox.DiscussionTurns)
 	}
@@ -107,6 +115,9 @@ func TestDiscussionTurnCreatesOneCommentAndInboxClearsPerService(t *testing.T) {
 		if inbox := callTool[dotsInboxOut](t, session, "agent_inbox", map[string]any{}); len(inbox.DiscussionTurns) != 1 {
 			t.Fatalf("%s item cleared by another service's comment: %+v", name, inbox.DiscussionTurns)
 		}
+	}
+	if _, _, err := st.SetYTAuthority(ctx, []store.YTAuthorityKind{store.YTAuthorityComments}, store.YTAuthorityYouTrack, "operator", "discussion turn write test"); err != nil {
+		t.Fatal(err)
 	}
 	args["round"] = 2
 	second := callTool[discussionTurnOut](t, dots, "discussion_turn", args)
@@ -173,6 +184,7 @@ func TestDiscussionTurnRefusesInvalidContext(t *testing.T) {
 		}},
 		{"duplicate", func(in map[string]any) { in["participants"] = []string{"duet", "duet"} }},
 		{"unknown-service", func(in map[string]any) { in["participants"] = []string{"unknown"} }},
+		{"invalid-note", func(in map[string]any) { in["note"] = "bad\x00note" }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

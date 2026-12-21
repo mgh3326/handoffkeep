@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/mgh3326/handoffkeep/internal/ytwrite"
 )
 
 // mysqlCreateComment holds the same comment lock across the insert, the
@@ -99,14 +101,22 @@ func (s *Store) mysqlCreateCommentOnce(ctx context.Context, taskID int64, author
 			}
 		}
 	}
-	op, enqueued, err := s.enqueueYTCommentTx(ctx, tx, c)
-	if err != nil {
-		return CreatedTaskComment{}, false, err
+	var projection *YTProjection
+	var logOp ytwrite.Op
+	var logEnqueued bool
+	if !discussionTurn {
+		logOp, logEnqueued, err = s.enqueueYTCommentTx(ctx, tx, c)
+		if err != nil {
+			return CreatedTaskComment{}, false, err
+		}
+		p := ytProjectionOf(logOp, logEnqueued)
+		projection = &p
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return CreatedTaskComment{}, false, err
 	}
-	logYTCommentEnqueued(c, op, enqueued)
-	projection := ytProjectionOf(op, enqueued)
-	return CreatedTaskComment{TaskComment: c, YouTrackProjection: &projection}, false, nil
+	if !discussionTurn {
+		logYTCommentEnqueued(c, logOp, logEnqueued)
+	}
+	return CreatedTaskComment{TaskComment: c, YouTrackProjection: projection}, false, nil
 }

@@ -112,8 +112,10 @@ func (s *Store) scanYTBindingCandidatesOnce(ctx context.Context, tenant string, 
 	if err := tx.QueryRow(ctx, `SELECT last_comment_id FROM yt_binding_cursor WHERE id=1 FOR UPDATE`).Scan(&cursor); err != nil {
 		return out, err
 	}
-	rows, err := tx.Query(ctx, sqlFor(tx, `SELECT id, task_id FROM task_comments WHERE id > $1 ORDER BY id LIMIT $2`,
-		`SELECT id, task_id FROM task_comments WHERE id > ? ORDER BY id LIMIT ?`), cursor, limit)
+	rows, err := tx.Query(ctx, sqlFor(tx, `SELECT c.id,c.task_id,EXISTS(SELECT 1 FROM mcp_write_audit a WHERE a.tool='discussion_turn' AND a.task_id=c.task_id AND a.result->>'id'=c.id::text)
+		FROM task_comments c WHERE c.id>$1 ORDER BY c.id LIMIT $2`,
+		`SELECT c.id,c.task_id,EXISTS(SELECT 1 FROM mcp_write_audit a WHERE a.tool='discussion_turn' AND a.task_id=c.task_id AND JSON_UNQUOTE(JSON_EXTRACT(a.result,'$.id'))=CAST(c.id AS CHAR))
+		FROM task_comments c WHERE c.id>? ORDER BY c.id LIMIT ?`), cursor, limit)
 	if err != nil {
 		return out, err
 	}
@@ -122,7 +124,8 @@ func (s *Store) scanYTBindingCandidatesOnce(ctx context.Context, tenant string, 
 	var taskIDs []int64
 	for rows.Next() {
 		var id, taskID int64
-		if err := rows.Scan(&id, &taskID); err != nil {
+		var discussionTurn bool
+		if err := rows.Scan(&id, &taskID, &discussionTurn); err != nil {
 			rows.Close()
 			return out, err
 		}
@@ -130,7 +133,7 @@ func (s *Store) scanYTBindingCandidatesOnce(ctx context.Context, tenant string, 
 		if id > last {
 			last = id
 		}
-		if !seen[taskID] {
+		if !discussionTurn && !seen[taskID] {
 			seen[taskID] = true
 			taskIDs = append(taskIDs, taskID)
 		}
