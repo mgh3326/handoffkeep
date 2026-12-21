@@ -291,7 +291,7 @@ func (s *Store) updateTaskTx(ctx context.Context, tx transaction, id int64, in T
 	if err = s.lockTx(ctx, tx, 8241873001); err != nil {
 		return out, err
 	}
-	if in.State == StateMerged {
+	if in.State == StateMerged || in.Lane != "" {
 		if err = s.lockTx(ctx, tx, taskCommentInsertLock); err != nil {
 			return out, err
 		}

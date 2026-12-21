@@ -136,6 +136,108 @@ func TestYTCommentCatchUpPreparesMissedComments(t *testing.T) {
 	}
 }
 
+func TestYTCommentCatchUpSkipsDiscussionLane(t *testing.T) {
+	s := schemaStore(t, "ytcu_discussion")
+	ctx := t.Context()
+	ytbMapped(t, s)
+	discussion := ytcTask(t, s, ytbProject)
+	ordinary := ytcTask(t, s, ytbProject)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, discussion, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	ytbBind(t, s, ytbBinding(discussion))
+	ytbBind(t, s, ytbBinding(ordinary))
+	discussionComment := ytcuRawComment(t, s, discussion, "worker")
+	ytcuRawComment(t, s, ordinary, "worker")
+	s.SetYTCommentsMode(YTCommentsOn)
+	tx, release, err := s.begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, enqueued, source, err := ytCommentOnOpTx(ctx, tx, discussionComment, time.Now().UTC())
+	_ = tx.Rollback(ctx)
+	release()
+	if err != nil || enqueued || source != "" || op.ID != 0 {
+		t.Fatalf("discussion comment enqueue op=%+v enqueued=%v source=%q err=%v, want no op", op, enqueued, source, err)
+	}
+
+	got, err := s.CatchUpYTComments(ctx, 20, nil)
+	if err != nil || len(got.Prepared) != 1 {
+		t.Fatalf("catch-up prepared=%+v err=%v, want one ordinary comment op", got.Prepared, err)
+	}
+	if got.Prepared[0].EntityID != strconv.FormatInt(ordinary, 10) {
+		t.Fatalf("catch-up op %+v, want task %d", got.Prepared[0], ordinary)
+	}
+}
+
+func TestRelaneOutOfDiscussionCatchesUpEarlierComments(t *testing.T) {
+	s := schemaStore(t, "ytcu_relaned_discussion")
+	ctx := t.Context()
+	ytbMapped(t, s)
+	task := ytcTask(t, s, ytbProject)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, task, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	ytbBind(t, s, ytbBinding(task))
+	old := ytcuRawComment(t, s, task, "worker")
+	if _, changed, err := s.RelaneTask(ctx, task, "ytc-lane", "tester", "move out of discussion", true); err != nil || !changed {
+		t.Fatalf("relane changed=%v err=%v", changed, err)
+	}
+	newComment := ytcuRawComment(t, s, task, "worker")
+	s.SetYTCommentsMode(YTCommentsOn)
+
+	got, err := s.CatchUpYTComments(ctx, 20, nil)
+	if err != nil || len(got.Prepared) != 2 || got.Prepared[0].Key != YTCommentKey(old.ID) || got.Prepared[1].Key != YTCommentKey(newComment.ID) {
+		t.Fatalf("catch-up prepared=%+v err=%v, want discussion comment %d and post-relane comment %d", got.Prepared, err, old.ID, newComment.ID)
+	}
+}
+
+func TestUnboundDiscussionRelaneCatchesUpEarlierComments(t *testing.T) {
+	s := schemaStore(t, "ytcu_unbound_discussion_relay")
+	ctx := t.Context()
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	s.SetYTCommentsMode(YTCommentsOn)
+	task := ytcTask(t, s, ytbProject)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, task, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	old := ytcuRawComment(t, s, task, "worker")
+	if _, changed, err := s.RelaneTask(ctx, task, "ytc-lane", "tester", "leave discussion", true); err != nil || !changed {
+		t.Fatalf("relane changed=%v err=%v", changed, err)
+	}
+	newComment := ytcuRawComment(t, s, task, "worker")
+	if err := s.PutYouTrackProject(ctx, YouTrackProject{HKProject: ytbProject, ProjectID: ytbProjectID, ShortName: "HK"}); err != nil {
+		t.Fatal(err)
+	}
+	if prepared, err := s.PrepareMappedYTIssues(ctx, 20); err != nil || prepared != 1 {
+		t.Fatalf("PrepareMappedYTIssues=%d err=%v, want one issue op", prepared, err)
+	}
+	ops := ytiOps(t, s, task)
+	if len(ops) != 1 {
+		t.Fatalf("issue ops %+v, want one", ops)
+	}
+	tx, release, err := s.begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	defer tx.Rollback(ctx)
+	if err := bindYTIssueTx(ctx, tx, ops[0], "2-"+strconv.FormatInt(task, 10), time.Now().UTC(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := dropYTIssueIntentTx(ctx, tx, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.CatchUpYTComments(ctx, 20, nil)
+	if err != nil || len(got.Prepared) != 2 || got.Prepared[0].Key != YTCommentKey(old.ID) || got.Prepared[1].Key != YTCommentKey(newComment.ID) {
+		t.Fatalf("catch-up prepared=%+v err=%v, want discussion comment %d and post-relane comment %d", got.Prepared, err, old.ID, newComment.ID)
+	}
+}
+
 // While comments are canonical in YouTrack the catch-up prepares nothing
 // (hk 4122, hk 4489): the same missed comment gets no op and no link, and a
 // pass writes nothing at all; back on hk the next pass copies it.

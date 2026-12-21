@@ -195,6 +195,80 @@ func TestYTCommentsOnUnboundTaskWritesNothing(t *testing.T) {
 	}
 }
 
+func TestYTCommentsOnDiscussionTaskSkipsMirror(t *testing.T) {
+	s := schemaStore(t, "ytb_discussion")
+	ctx := t.Context()
+	ytbMapped(t, s)
+	s.SetYTCommentsMode(YTCommentsOn)
+	if _, _, err := s.SetYTAuthority(ctx, []YTAuthorityKind{YTAuthorityComments}, YTAuthorityYouTrack, "operator", "discussion mirror test"); err != nil {
+		t.Fatal(err)
+	}
+	discussion := ytcTask(t, s, ytbProject)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, discussion, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	c := ytbComment(t, s, discussion, "discussion comment")
+	if c.YouTrackProjection == nil || c.YouTrackProjection.Status != YTProjectionNone {
+		t.Fatalf("discussion projection %+v", c.YouTrackProjection)
+	}
+	ytbUnowned(t, s, c.TaskComment)
+	if n := ytcCount(t, s, `SELECT count(*) FROM yt_write_ops`); n != 0 {
+		t.Fatalf("discussion task created %d YouTrack ops", n)
+	}
+
+	ordinary := ytcTask(t, s, ytbProject)
+	if _, err := s.CreateTaskComment(ctx, ordinary, "worker", "ordinary unbound comment"); !errors.Is(err, ErrYTCommentUnsendable) {
+		t.Fatalf("ordinary unbound comment error = %v, want ErrYTCommentUnsendable", err)
+	}
+}
+
+func TestDiscussionRelaneQueuesIssueAndAllowsLaterComment(t *testing.T) {
+	s := schemaStore(t, "ytb_discussion_relane")
+	ctx := t.Context()
+	ytbMapped(t, s)
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	s.SetYTCommentsMode(YTCommentsOn)
+	if _, _, err := s.SetYTAuthority(ctx, []YTAuthorityKind{YTAuthorityComments}, YTAuthorityYouTrack, "operator", "discussion relane test"); err != nil {
+		t.Fatal(err)
+	}
+	task := ytcTask(t, s, ytbProject)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, task, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	discussionComment, err := s.CreateTaskComment(ctx, task, "worker", "discussion era")
+	if err != nil {
+		t.Fatalf("discussion comment: %v", err)
+	}
+	if _, changed, err := s.RelaneTask(ctx, task, "ytc-lane", "tester", "leave discussion", true); err != nil || !changed {
+		t.Fatalf("relane changed=%v err=%v", changed, err)
+	}
+	if ops := ytiOps(t, s, task); len(ops) != 1 || ops[0].State != ytwrite.StatePrepared {
+		t.Fatalf("relane issue ops %+v, want one prepared op", ops)
+	}
+	comment, err := s.CreateTaskCommentProjected(ctx, task, "worker", "after relane")
+	if err != nil || comment.YouTrackProjection == nil || comment.YouTrackProjection.Status != string(ytwrite.StatusPending) {
+		t.Fatalf("post-relane comment %+v err=%v, want queued projection", comment, err)
+	}
+	yt := ytwritetest.NewFake()
+	var offset atomic.Int64
+	protocol := ytcProtocol(t, s, yt, &offset)
+	for i := 0; i < 2; i++ {
+		if _, err := protocol.Drive(ctx, 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if op, ok := ytcOpFor(t, s, comment.ID); !ok || op.State != ytwrite.StateApplied {
+		t.Fatalf("post-relane comment op %+v found=%v, want applied", op, ok)
+	}
+	if _, _, err := s.SetYTAuthority(ctx, []YTAuthorityKind{YTAuthorityComments}, YTAuthorityHK, "operator", "catch up discussion comments after relane"); err != nil {
+		t.Fatal(err)
+	}
+	caught, err := s.CatchUpYTComments(ctx, 20, nil)
+	if err != nil || len(caught.Prepared) != 1 || caught.Prepared[0].Key != YTCommentKey(discussionComment.ID) {
+		t.Fatalf("catch-up prepared=%+v err=%v, want the pre-relane comment %d", caught.Prepared, err, discussionComment.ID)
+	}
+}
+
 // T3: any local source that disagrees with the binding skips the op (no op,
 // no link, one log event naming the source); the legacy push keeps the
 // comment.

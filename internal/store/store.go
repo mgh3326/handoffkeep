@@ -3039,6 +3039,11 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 	if err = s.lockTx(ctx, tx, coreTaskMutationLock); err != nil {
 		return Task{}, false, err
 	}
+	// Serialize the lane update and its issue step with comment writes. Take
+	// this after the task-mutation lock, but before locking the task row.
+	if err = s.lockTx(ctx, tx, taskCommentInsertLock); err != nil {
+		return Task{}, false, err
+	}
 
 	if err = scanTask(tx.QueryRow(ctx, s.q(`SELECT `+taskColumns+` FROM tasks WHERE id=$1 FOR UPDATE`, `SELECT `+taskColumns+` FROM tasks WHERE id=? FOR UPDATE`), id), &x); err != nil {
 		if errors.Is(err, ErrNoRows) {
@@ -3083,6 +3088,11 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 		`UPDATE tasks SET lane=$2,updated_at=$3 WHERE id=$1 RETURNING `, []any{id, to, x.UpdatedAt},
 		`UPDATE tasks SET lane=?,updated_at=? WHERE id=?`, []any{to, x.UpdatedAt, id}); err != nil {
 		return Task{}, false, err
+	}
+	if from == LaneDiscussion {
+		if _, err := s.ensureYTIssueTx(ctx, tx, x, x.UpdatedAt, true); err != nil {
+			return Task{}, false, err
+		}
 	}
 	if _, _, err = insertEvent(ctx, tx, taskEventInput{TaskID: id, Kind: "relane", From: from, To: to, By: by, Note: note, Refs: x.Refs, Into: &x, At: x.UpdatedAt, Field: "lane", FromValue: from, ToValue: to, Source: source, SourceRef: ref}); err != nil {
 		return Task{}, false, err

@@ -36,16 +36,16 @@ func (s *Store) YTRebuildTasks(ctx context.Context, tenant, project string, afte
 	if tenant == "" || afterID < 0 || limit < 1 || limit > YTRebuildTaskPageMax {
 		return nil, errors.New("invalid rebuild task filter")
 	}
-	args := []any{tenant, project, afterID, limit}
+	args := []any{tenant, project, afterID, limit, LaneDiscussion}
 	if s.dialect == mysqlDialect {
 		// The MySQL twin repeats the project for its second placeholder.
-		args = []any{tenant, project, project, afterID, limit}
+		args = []any{tenant, project, project, LaneDiscussion, afterID, limit}
 	}
 	rows, err := s.db().Query(ctx, sqlFor(s, `SELECT t.id, t.title, coalesce(t.project,''), b.issue_id, b.issue_readable
 		FROM yt_task_bindings b JOIN tasks t ON t.id = b.task_id
-		WHERE b.tenant = $1 AND ($2 = '' OR t.project = $2) AND t.id > $3 ORDER BY t.id LIMIT $4`, `SELECT t.id, t.title, coalesce(t.project,''), b.issue_id, b.issue_readable
+		WHERE b.tenant = $1 AND ($2 = '' OR t.project = $2) AND t.id > $3 AND t.lane <> $5 ORDER BY t.id LIMIT $4`, `SELECT t.id, t.title, coalesce(t.project,''), b.issue_id, b.issue_readable
 		FROM yt_task_bindings b JOIN tasks t ON t.id = b.task_id
-		WHERE b.tenant = ? AND (? = '' OR t.project = ?) AND t.id > ? ORDER BY t.id LIMIT ?`), args...)
+		WHERE b.tenant = ? AND (? = '' OR t.project = ?) AND t.lane <> ? AND t.id > ? ORDER BY t.id LIMIT ?`), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -84,15 +84,15 @@ func (s *Store) YTRebuildSampleTasks(ctx context.Context, tenant, project string
 		return nil, errors.New("invalid rebuild sample")
 	}
 	seedText := strconv.FormatInt(seed, 10)
-	args := []any{tenant, project, seedText, YouTrackOwnedActor, top, n}
+	args := []any{tenant, project, seedText, YouTrackOwnedActor, top, n, LaneDiscussion}
 	if s.dialect == mysqlDialect {
-		args = []any{YouTrackOwnedActor, tenant, project, project, top, seedText, n}
+		args = []any{YouTrackOwnedActor, tenant, project, project, LaneDiscussion, top, seedText, n}
 	}
 	rows, err := s.db().Query(ctx, sqlFor(s, `WITH bound AS (
 			SELECT t.id, t.title, coalesce(t.project,'') AS project, b.issue_id, b.issue_readable,
 				(SELECT count(*) FROM task_comments c WHERE c.task_id = t.id AND c.author <> $4) AS n
 			FROM yt_task_bindings b JOIN tasks t ON t.id = b.task_id
-			WHERE b.tenant = $1 AND ($2 = '' OR t.project = $2)),
+			WHERE b.tenant = $1 AND ($2 = '' OR t.project = $2) AND t.lane <> $7),
 		top AS (SELECT id FROM bound WHERE n > 0 ORDER BY n DESC, id LIMIT $5),
 		rnd AS (SELECT id FROM bound WHERE id NOT IN (SELECT id FROM top)
 			ORDER BY md5($3::text || ':' || id::text), id LIMIT $6)
@@ -102,7 +102,7 @@ func (s *Store) YTRebuildSampleTasks(ctx context.Context, tenant, project string
 			SELECT t.id, t.title, coalesce(t.project,'') AS project, b.issue_id, b.issue_readable,
 				(SELECT count(*) FROM task_comments c WHERE c.task_id = t.id AND c.author <> ?) AS n
 			FROM yt_task_bindings b JOIN tasks t ON t.id = b.task_id
-			WHERE b.tenant = ? AND (? = '' OR t.project = ?)),
+			WHERE b.tenant = ? AND (? = '' OR t.project = ?) AND t.lane <> ?),
 		top AS (SELECT id FROM bound WHERE n > 0 ORDER BY n DESC, id LIMIT ?),
 		rnd AS (SELECT id FROM bound WHERE id NOT IN (SELECT id FROM top)
 			ORDER BY MD5(CONCAT(?, ':', id)), id LIMIT ?)

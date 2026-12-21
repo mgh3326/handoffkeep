@@ -97,17 +97,18 @@ func bindYTIssueApplyTx(s *Store, ctx context.Context, tx transaction, op ytwrit
 }
 
 // ytIssueGateSQL is the issue_create gate (ytAdmitSQL): mode on, and o's task
-// has no binding or a binding this op published. A binding from the import
-// (or another op) holds the op: the task already has its issue. Mode off
-// admits nothing. The legacy `youtrack sync` and the import are gone (hk
-// 4426), so the binding row is the whole coordination
+// is not in discussion and has no binding or a binding this op published. A
+// binding from the import (or another op) holds the op: the task already has
+// its issue. Mode off admits nothing. The legacy `youtrack sync` and the
+// import are gone (hk 4426), so the binding row is the whole coordination
 // (docs/youtrack-write-protocol.md).
 func ytIssueGateSQL(s *Store) string {
 	if mode, _ := s.ytIssuesNow(); mode != YTIssuesOn {
 		return `FALSE`
 	}
 	return `o.entity_kind = 'task' AND NOT EXISTS (SELECT 1 FROM yt_task_bindings b
-		WHERE ` + s.q(`b.task_id::text = o.entity_id`, `CAST(b.task_id AS CHAR) = o.entity_id`) + ` AND ` + s.q(`b.op_id IS DISTINCT FROM o.id`, `NOT (b.op_id <=> o.id)`) + `)`
+		WHERE ` + s.q(`b.task_id::text = o.entity_id`, `CAST(b.task_id AS CHAR) = o.entity_id`) + ` AND ` + s.q(`b.op_id IS DISTINCT FROM o.id`, `NOT (b.op_id <=> o.id)`) + `)` +
+		` AND NOT EXISTS (SELECT 1 FROM tasks t WHERE ` + s.q(`t.id::text = o.entity_id`, `CAST(t.id AS CHAR) = o.entity_id`) + ` AND t.lane = '` + LaneDiscussion + `')`
 }
 
 // ytIssueProject is a task's hk project and the YouTrack project it maps to.
@@ -211,6 +212,13 @@ func (s *Store) ensureYTIssueTx(ctx context.Context, tx transaction, t Task, now
 	}
 	if err := lockYTEntity(ctx, tx, "task", strconv.FormatInt(t.ID, 10)); err != nil {
 		return false, err
+	}
+	var lane string
+	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT lane FROM tasks WHERE id=$1`, `SELECT lane FROM tasks WHERE id=?`), t.ID).Scan(&lane); err != nil {
+		return false, err
+	}
+	if lane == LaneDiscussion {
+		return false, nil
 	}
 	var exists bool
 	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT EXISTS(SELECT 1 FROM yt_write_ops WHERE principal=$1 AND kind=$2 AND idem_key=$3)`,
@@ -331,18 +339,22 @@ func (s *Store) PrepareMappedYTIssues(ctx context.Context, limit int) (int, erro
 	if g := s.ytIssues.Load(); g != nil {
 		bucket = g.bucketID
 	}
+	args := []any{tenant, bucket, LaneDiscussion, ytLimit(limit)}
+	if s.dialect == mysqlDialect {
+		args = []any{tenant, LaneDiscussion, bucket, ytLimit(limit)}
+	}
 	rows, err := s.db().Query(ctx, sqlFor(s, `SELECT i.task_id FROM yt_issue_intents i JOIN tasks t ON t.id = i.task_id
-		WHERE i.tenant = $1 AND (
+		WHERE i.tenant = $1 AND t.lane <> $3 AND (
 			(coalesce(t.project,'') = '' AND $2 <> '')
 			OR EXISTS (SELECT 1 FROM youtrack_projects yp WHERE yp.hk_project = t.project
 				AND coalesce(yp.yt_project_id,'') <> '' AND coalesce(yp.short_name,'') <> ''))
-		ORDER BY i.task_id LIMIT $3`,
+		ORDER BY i.task_id LIMIT $4`,
 		`SELECT i.task_id FROM yt_issue_intents i JOIN tasks t ON t.id = i.task_id
-		WHERE i.tenant = ? AND (
+		WHERE i.tenant = ? AND t.lane <> ? AND (
 			(coalesce(t.project,'') = '' AND ? <> '')
 			OR EXISTS (SELECT 1 FROM youtrack_projects yp WHERE yp.hk_project = t.project
 				AND coalesce(yp.yt_project_id,'') <> '' AND coalesce(yp.short_name,'') <> ''))
-		ORDER BY i.task_id LIMIT ?`), tenant, bucket, ytLimit(limit))
+		ORDER BY i.task_id LIMIT ?`), args...)
 	if err != nil {
 		return 0, err
 	}
@@ -399,8 +411,11 @@ func (s *Store) prepareYTIssueIntentOnce(ctx context.Context, tenant string, tas
 		return false, nil
 	}
 	var t Task
-	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT id, title, created_by, project FROM tasks WHERE id=$1`, `SELECT id, title, created_by, project FROM tasks WHERE id=?`), taskID).Scan(&t.ID, &t.Title, &t.CreatedBy, &t.Project); err != nil {
+	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT id, title, created_by, project, lane FROM tasks WHERE id=$1`, `SELECT id, title, created_by, project, lane FROM tasks WHERE id=?`), taskID).Scan(&t.ID, &t.Title, &t.CreatedBy, &t.Project, &t.Lane); err != nil {
 		return false, err
+	}
+	if t.Lane == LaneDiscussion {
+		return false, tx.Commit(ctx)
 	}
 	created, err := s.ensureYTIssueTx(ctx, tx, t, time.Now().UTC(), false)
 	if err != nil {
@@ -621,11 +636,11 @@ func (s *Store) BackfillYTIssueOps(ctx context.Context, tenant, project string, 
 		return r, errors.New("backfill needs the YouTrack tenant")
 	}
 	rows, err := s.db().Query(ctx, sqlFor(s, `SELECT t.id FROM tasks t
-		WHERE ($1 = '' OR t.project = $1)
+		WHERE ($1 = '' OR t.project = $1) AND t.lane <> $2
 		AND NOT EXISTS (SELECT 1 FROM yt_task_bindings b WHERE b.task_id = t.id)
 		ORDER BY t.id`,
 		`SELECT t.id FROM tasks t
-		WHERE (? = '' OR t.project = ?)
+		WHERE (? = '' OR t.project = ?) AND t.lane <> ?
 		AND NOT EXISTS (SELECT 1 FROM yt_task_bindings b WHERE b.task_id = t.id)
 		ORDER BY t.id`), backfillProjectArgs(s, project)...)
 	if err != nil {
@@ -696,10 +711,13 @@ func (s *Store) backfillYTIssueOnce(ctx context.Context, tenant string, taskID i
 	// held it has committed, so the op and the intent it drops follow the
 	// task's current project (PR #357 review).
 	var t Task
-	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT id, title, created_by, project FROM tasks WHERE id=$1`, `SELECT id, title, created_by, project FROM tasks WHERE id=?`), taskID).Scan(&t.ID, &t.Title, &t.CreatedBy, &t.Project); err != nil {
+	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT id, title, created_by, project, lane FROM tasks WHERE id=$1`, `SELECT id, title, created_by, project, lane FROM tasks WHERE id=?`), taskID).Scan(&t.ID, &t.Title, &t.CreatedBy, &t.Project, &t.Lane); err != nil {
 		return "", "", err
 	}
 	name := deref(t.Project)
+	if t.Lane == LaneDiscussion {
+		return "", name, tx.Commit(ctx)
+	}
 	var exists bool
 	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT EXISTS(SELECT 1 FROM yt_write_ops WHERE principal=$1 AND kind=$2 AND idem_key=$3)`,
 		`SELECT EXISTS(SELECT 1 FROM yt_write_ops WHERE principal=? AND kind=? AND idem_key=?)`),
@@ -758,9 +776,9 @@ func (s *Store) backfillYTIssueOnce(ctx context.Context, tenant string, taskID i
 // MySQL.
 func backfillProjectArgs(s *Store, project string) []any {
 	if s.dialect == mysqlDialect {
-		return []any{project, project}
+		return []any{project, project, LaneDiscussion}
 	}
-	return []any{project}
+	return []any{project, LaneDiscussion}
 }
 
 // ytCommentBoundArgs binds the boundary insert's arguments: the comment

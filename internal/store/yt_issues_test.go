@@ -111,6 +111,129 @@ func TestYTIssueCreateTaskPreparesOneOp(t *testing.T) {
 	}
 }
 
+func TestYTIssueCreateSkipsDiscussionLane(t *testing.T) {
+	s := schemaStore(t, "yti_discussion")
+	ctx := t.Context()
+	project := "yti-discussion-project"
+	if _, err := s.AddTaskProject(ctx, project, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutYouTrackProject(ctx, YouTrackProject{HKProject: project, ProjectID: ytbProjectID, ShortName: "HK"}); err != nil {
+		t.Fatal(err)
+	}
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	task, created, err := s.IntakeTask(ctx, IntakeInput{Source: "test", SourceRef: "discussion", Title: "discussion issue skip",
+		Lane: LaneDiscussion, Discussion: true, Project: &project, CreatedBy: "test"})
+	if err != nil || !created || task.Lane != LaneDiscussion {
+		t.Fatalf("intake task %+v created=%v err=%v", task, created, err)
+	}
+	if ops := ytiOps(t, s, task.ID); len(ops) != 0 {
+		t.Fatalf("discussion task issue ops = %+v", ops)
+	}
+}
+
+func TestYTIssueGateHoldsPendingIssueForDiscussionTask(t *testing.T) {
+	s := schemaStore(t, "yti_discussion_gate")
+	ytbMapped(t, s)
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	task := ytiCreate(t, s, ytbProject)
+	ops := ytiOps(t, s, task.ID)
+	if len(ops) != 1 || ops[0].State != ytwrite.StatePrepared {
+		t.Fatalf("issue ops %+v, want one prepared op", ops)
+	}
+	if _, err := s.pool.Exec(t.Context(), s.q(`UPDATE tasks SET lane=$2 WHERE id=$1`, `UPDATE tasks SET lane=? WHERE id=?`), task.ID, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	_, outcome, err := s.YTTenantLedger(ytcTenant).Claim(t.Context(), time.Now().UTC(), ops[0].ID)
+	if err != nil || outcome != ytwrite.ClaimHeld {
+		t.Fatalf("discussion issue claim outcome=%s err=%v, want held", outcome, err)
+	}
+}
+
+func TestDiscussionRelaneWithIssueModeOffLeavesNoIntent(t *testing.T) {
+	s := schemaStore(t, "yti_discussion_mode_off")
+	ctx := t.Context()
+	project := "yti-discussion-mode-off-project"
+	if _, err := s.AddTaskProject(ctx, project, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutYouTrackProject(ctx, YouTrackProject{HKProject: project, ProjectID: ytbProjectID, ShortName: "HK"}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.CreateTask(ctx, Task{Lane: "yti-mode-off-lane", Title: "discussion mode-off task", Kind: "implement", CreatedBy: "test", Project: &project})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, s.q(`UPDATE tasks SET lane=$2 WHERE id=$1`, `UPDATE tasks SET lane=? WHERE id=?`), task.ID, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := s.RelaneTask(ctx, task.ID, "yti-mode-off-lane", "tester", "leave discussion with issue mode off", true); err != nil || !changed {
+		t.Fatalf("relane changed=%v err=%v", changed, err)
+	}
+	if n := ytcCount(t, s, `SELECT count(*) FROM yt_issue_intents WHERE task_id=`+strconv.FormatInt(task.ID, 10)); n != 0 {
+		t.Fatalf("mode-off relane left %d issue intents", n)
+	}
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	if prepared, err := s.PrepareMappedYTIssues(ctx, 20); err != nil || prepared != 0 {
+		t.Fatalf("PrepareMappedYTIssues=%d err=%v, want no later issue creation", prepared, err)
+	}
+	if ops := ytiOps(t, s, task.ID); len(ops) != 0 {
+		t.Fatalf("mode-off relane later created issue ops %+v", ops)
+	}
+}
+
+func TestDiscussionTaskIssueProjectAndBackfillPathsHoldIntentUntilRelane(t *testing.T) {
+	s := schemaStore(t, "yti_discussion_paths")
+	ctx := t.Context()
+	project := "yti-discussion-project-paths"
+	if _, err := s.AddTaskProject(ctx, project, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutYouTrackProject(ctx, YouTrackProject{HKProject: project, ProjectID: ytbProjectID, ShortName: "HK"}); err != nil {
+		t.Fatal(err)
+	}
+	task := ytcTask(t, s, project)
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE id=$1`, task, LaneDiscussion); err != nil {
+		t.Fatal(err)
+	}
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	if _, changed, err := s.SetTaskProject(ctx, task, project, "tester", "same project"); err != nil || changed {
+		t.Fatalf("same project changed=%v err=%v", changed, err)
+	}
+	other := project + "-other"
+	if _, err := s.AddTaskProject(ctx, other, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutYouTrackProject(ctx, YouTrackProject{HKProject: other, ProjectID: "0-83", ShortName: "OT"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, changed, err := s.SetTaskProject(ctx, task, other, "tester", "change project"); err != nil || !changed {
+		t.Fatalf("project change changed=%v err=%v", changed, err)
+	}
+	if report, err := s.BackfillYTIssueOps(ctx, ytcTenant, "", false); err != nil || len(report.Projects) != 0 {
+		t.Fatalf("backfill report %+v err=%v, want no discussion issue", report, err)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO yt_issue_intents(task_id,tenant,recorded_at) VALUES($1,$2,now())`, task, ytrOtherTenant); err != nil {
+		t.Fatal(err)
+	}
+	if prepared, err := s.PrepareMappedYTIssues(ctx, 20); err != nil || prepared != 0 {
+		t.Fatalf("PrepareMappedYTIssues=%d err=%v, want discussion intent held", prepared, err)
+	}
+	if ops := ytiOps(t, s, task); len(ops) != 0 {
+		t.Fatalf("discussion task issue ops %+v", ops)
+	}
+	if n := ytcCount(t, s, `SELECT count(*) FROM yt_issue_intents WHERE task_id=$1`, task); n != 1 {
+		t.Fatalf("discussion task retained %d issue intents, want one", n)
+	}
+	if _, changed, err := s.RelaneTask(ctx, task, "yti-relaned", "tester", "leave discussion", true); err != nil || !changed {
+		t.Fatalf("relane changed=%v err=%v", changed, err)
+	}
+	ops := ytiOps(t, s, task)
+	if len(ops) != 1 || ops[0].Tenant != ytrOtherTenant {
+		t.Fatalf("relane issue ops %+v, want one op on preserved tenant %q", ops, ytrOtherTenant)
+	}
+}
+
 func TestYTIssueNoProjectDotsRequestUsesImportBucket(t *testing.T) {
 	s := schemaStore(t, "yti_no_project")
 	s.SetYTIssuesBucketProject("0-hk")

@@ -37,27 +37,29 @@ type YTCatchUp struct {
 // through an hk entry point (not the YouTrack activity pull, whose comments
 // are never copied, and not one already mirrored — youtrack_comment_links is
 // frozen since the legacy push's removal but its rows still count), with no
-// ownership link and no op under its key. $1 the pull's author, $2 the
-// principal, $3 the kind, $4 the key prefix (YTCommentKey), $5 comment ids to
-// leave out, $6 the limit, $7 true for only the bindings that publish
+// ownership link and no op under its key. $1 is the excluded lane, $2 the
+// pull's author, $3 the principal, $4 the kind, $5 the key prefix
+// (YTCommentKey), $6 comment ids to leave out, $7 the limit, $8 true for only the bindings that publish
 // without a comment at write time: an issue_create op's (origin op_applied)
 // and the automatic binder's (origin auto_verified, hk 4492). A comment
 // committed between the binder's listing and its publication got no op, and
 // is above the binding's comments_from, so this pass copies it even when the
 // general catch-up is off.
 const ytCatchUpSelectSQL = `SELECT c.id, c.task_id, c.body, c.author, c.created_at
-	FROM yt_task_bindings b JOIN task_comments c ON c.task_id = b.task_id AND c.id > b.comments_from
-	WHERE c.author <> $1 AND (NOT $7 OR b.origin IN ('op_applied','auto_verified'))
+	FROM yt_task_bindings b JOIN tasks t ON t.id=b.task_id AND t.lane <> $1
+	JOIN task_comments c ON c.task_id = b.task_id AND c.id > b.comments_from
+	WHERE c.author <> $2 AND (NOT $8 OR b.origin IN ('op_applied','auto_verified'))
 	  AND NOT EXISTS (SELECT 1 FROM youtrack_comment_links l WHERE l.hk_comment_id = c.id)
 	  AND NOT EXISTS (SELECT 1 FROM yt_comment_write_links w WHERE w.comment_id = c.id)
-	  AND NOT EXISTS (SELECT 1 FROM yt_write_ops o WHERE o.principal = $2 AND o.kind = $3 AND o.idem_key = $4 || c.id::text)
-	  AND NOT (c.id = ANY($5::bigint[]))
-	ORDER BY c.id LIMIT $6`
+	  AND NOT EXISTS (SELECT 1 FROM yt_write_ops o WHERE o.principal = $3 AND o.kind = $4 AND o.idem_key = $5 || c.id::text)
+	  AND NOT (c.id = ANY($6::bigint[]))
+	ORDER BY c.id LIMIT $7`
 
 // ytCatchUpSelectMySQL is ytCatchUpSelectSQL on MySQL: the same predicates,
 // including the frozen legacy link table's exclusion (its rows still count).
 const ytCatchUpSelectMySQLHead = `SELECT c.id, c.task_id, c.body, c.author, c.created_at
-	FROM yt_task_bindings b JOIN task_comments c ON c.task_id = b.task_id AND c.id > b.comments_from
+	FROM yt_task_bindings b JOIN tasks t ON t.id=b.task_id AND t.lane <> ?
+	JOIN task_comments c ON c.task_id = b.task_id AND c.id > b.comments_from
 	WHERE c.author <> ? AND (NOT ? OR b.origin IN ('op_applied','auto_verified'))
 	  AND NOT EXISTS (SELECT 1 FROM youtrack_comment_links l WHERE l.hk_comment_id = c.id)
 	  AND NOT EXISTS (SELECT 1 FROM yt_comment_write_links w WHERE w.comment_id = c.id)
@@ -69,13 +71,13 @@ const ytCatchUpSelectMySQLTail = `))
 // ytCatchUpArgs orders the candidate scan's arguments for each dialect.
 func ytCatchUpArgs(s *Store, skip []int64, limit int, issueOnly bool) []any {
 	if s.dialect == mysqlDialect {
-		args := []any{YouTrackOwnedActor, issueOnly, YTCommentPrincipal, ytwrite.KindCommentAppend, ytCommentKeyPrefix}
+		args := []any{LaneDiscussion, YouTrackOwnedActor, issueOnly, YTCommentPrincipal, ytwrite.KindCommentAppend, ytCommentKeyPrefix}
 		for _, id := range skip {
 			args = append(args, id)
 		}
 		return append(args, limit)
 	}
-	return []any{YouTrackOwnedActor, YTCommentPrincipal, ytwrite.KindCommentAppend, ytCommentKeyPrefix, skip, limit, issueOnly}
+	return []any{LaneDiscussion, YouTrackOwnedActor, YTCommentPrincipal, ytwrite.KindCommentAppend, ytCommentKeyPrefix, skip, limit, issueOnly}
 }
 
 // CatchUpYTComments prepares, in mode on, the op of each comment that the

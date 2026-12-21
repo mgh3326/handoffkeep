@@ -172,7 +172,8 @@ func ytCommentModeGateSQL(s *Store) string {
 // SHARE on its task: the op's entity lane lock (lockYTEntity), then new rows
 // of yt_write_ops, yt_comment_write_links and yt_entity_map (lockorder.go).
 //
-// While comments are canonical in YouTrack (hk 4122), a comment that would
+// A comment on a lane-discussion task is outside the YouTrack mirror. While
+// comments are canonical in YouTrack (hk 4122), a comment that would
 // end up only in PG is refused with ErrYTCommentUnsendable and the caller's
 // transaction rolls back: a comment the protocol can never send, and a
 // comment that gets no op or a born-rejected one (the mode is not on or
@@ -182,6 +183,13 @@ func ytCommentModeGateSQL(s *Store) string {
 // (queueYTCommentTx). FOR SHARE on the comments row orders the comment
 // against a switch (SetYTAuthority).
 func (s *Store) enqueueYTCommentTx(ctx context.Context, tx transaction, c TaskComment) (ytwrite.Op, bool, error) {
+	var lane string
+	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT lane FROM tasks WHERE id=$1`, `SELECT lane FROM tasks WHERE id=?`), c.TaskID).Scan(&lane); err != nil {
+		return ytwrite.Op{}, false, err
+	}
+	if lane == LaneDiscussion {
+		return ytwrite.Op{}, false, nil
+	}
 	side, err := ytAuthorityShareTx(ctx, tx, YTAuthorityComments)
 	if err != nil {
 		return ytwrite.Op{}, false, err
@@ -215,28 +223,6 @@ func (s *Store) enqueueYTCommentTx(ctx context.Context, tx transaction, c TaskCo
 		return ytwrite.Op{}, false, fmt.Errorf("%w: its YouTrack copy would be rejected (%s)", ErrYTCommentUnsendable, op.Reason)
 	}
 	return op, enqueued, nil
-}
-
-// discussionTurnNeedsUnavailableYTCommentCopyTx identifies the authority
-// state where a turn's comment cannot be committed without a YouTrack copy.
-// It takes the same task lane lock as issue creation so a pending create
-// cannot be missed between the check and the comment write.
-func (s *Store) discussionTurnNeedsUnavailableYTCommentCopyTx(ctx context.Context, tx transaction, taskID int64) (bool, error) {
-	side, err := ytAuthorityShareTx(ctx, tx, YTAuthorityComments)
-	if err != nil || side != YTAuthorityYouTrack {
-		return false, err
-	}
-	if err := lockYTEntity(ctx, tx, "task", strconv.FormatInt(taskID, 10)); err != nil {
-		return false, err
-	}
-	if _, found, err := readYTBinding(ctx, tx, taskID); err != nil || found {
-		return false, err
-	}
-	_, _, pending, err := pendingYTIssueCreateTx(ctx, tx, taskID)
-	if err != nil {
-		return false, err
-	}
-	return !pending, nil
 }
 
 // queueYTCommentTx is the comment copy of a task that has no binding yet
