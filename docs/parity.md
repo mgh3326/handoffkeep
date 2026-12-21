@@ -18,7 +18,7 @@ Baseline: `handoffkeep@64942ff`, the commit this matrix was taken from.
 | Thing counted | Count at 64942ff | Now |
 | --- | --- | --- |
 | Console write routes | 14: 7 JSON routes in `internal/ui/api.go`, 7 HTML form routes in `internal/ui/ui.go` | 14 (unchanged) |
-| MCP tool definitions | 22: 21 exposed on HTTP `/mcp`, 12 on stdio (the operator/meta tools are HTTP-only; `attachment_put_from_path` is stdio-only) | 33 exposed on HTTP `/mcp` and 12 on stdio (after hk 4437 removed `memory_get`, `memory_put` and `memory_list`), counted by listing the registered tools at hk 3683, adding `fleet_capacity`, `decision_record` and `operator_attention` (the earlier "25" was stale; `attachment_put` and the two direct-upload tools are in both counts) |
+| MCP tool definitions | 22: 21 exposed on HTTP `/mcp`, 12 on stdio (the operator/meta tools are HTTP-only; `attachment_put_from_path` is stdio-only) | 36 exposed on HTTP `/mcp` and 15 on stdio (after hk 4437 removed `memory_get`, `memory_put` and `memory_list`), counted by listing the registered tools at hk 3683, adding `fleet_capacity`, `decision_record`, `operator_attention`, and the three Discord read tools (the earlier "25" was stale; `attachment_put` and the two direct-upload tools are in both counts) |
 | `/v1` write registrations | 81 method-scoped write registrations, plus two method-agnostic handlers that also accept writes: `/v1/checkpoints`, `/v1/documents/{key}` (the rows below cover the user-facing capabilities) | 81 (unchanged) |
 
 Legend: **—** means the surface has no path for that capability. **ui.write** is
@@ -91,6 +91,7 @@ battery-spawn writes refuse them.
 | Relay | Compose one lane event | — | retired with the legacy console (hk 4429) | POST /v1/relay/events | — | — | bearer (API) | relay event row | A new event is a new record; delivery is tracked separately | internal/ui/routes_test.go |
 | Meta | Describe the task state machine | — | State labels and transitions are rendered in the console | — | — | task_states | MCP bearer/Access; local stdio | None (read) | n/a | internal/mcp/meta_test.go |
 | Dots | Start a dots request and reply on its run (START, PROGRESS, BLOCKED, QUESTION, RESULT) | — | — | — | — | dots_inbox, dots_reply; agent_inbox, agent_reply (same tools under their service-neutral names, hk 9406) | MCP chatgpt channel only; writes off unless HANDOFFKEEP_DOTS_REPLY_WRITES=on | dots-hk-chatgpt and dots-run-token task_events; dots_run_tokens rows (token history) | A takeover supersedes the run token and is recorded; replies are append-only | internal/store/dots_run_token_test.go, internal/store/dots_reply_test.go, internal/mcp/dots_run_token_test.go |
+| Discord | Read channels, messages and threads from the configured channel allowlist | — | — | Discord REST API (GET only) | — | discord_list_channels, discord_read_channel, discord_read_thread | MCP bearer/Access or stdio; requires HANDOFFKEEP_DISCORD_BOT_TOKEN and HANDOFFKEEP_DISCORD_READ_CHANNELS | None (read) | n/a | internal/mcp/discord_read_test.go |
 
 ## MCP follow-up list
 
