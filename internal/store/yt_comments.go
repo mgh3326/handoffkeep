@@ -217,6 +217,28 @@ func (s *Store) enqueueYTCommentTx(ctx context.Context, tx transaction, c TaskCo
 	return op, enqueued, nil
 }
 
+// discussionTurnNeedsUnavailableYTCommentCopyTx identifies the authority
+// state where a turn's comment cannot be committed without a YouTrack copy.
+// It takes the same task lane lock as issue creation so a pending create
+// cannot be missed between the check and the comment write.
+func (s *Store) discussionTurnNeedsUnavailableYTCommentCopyTx(ctx context.Context, tx transaction, taskID int64) (bool, error) {
+	side, err := ytAuthorityShareTx(ctx, tx, YTAuthorityComments)
+	if err != nil || side != YTAuthorityYouTrack {
+		return false, err
+	}
+	if err := lockYTEntity(ctx, tx, "task", strconv.FormatInt(taskID, 10)); err != nil {
+		return false, err
+	}
+	if _, found, err := readYTBinding(ctx, tx, taskID); err != nil || found {
+		return false, err
+	}
+	_, _, pending, err := pendingYTIssueCreateTx(ctx, tx, taskID)
+	if err != nil {
+		return false, err
+	}
+	return !pending, nil
+}
+
 // queueYTCommentTx is the comment copy of a task that has no binding yet
 // because its issue is still being created (hk 4263): a task created a moment
 // ago gets its binding only when its issue_create op applies. When the task
@@ -251,18 +273,12 @@ func queueYTCommentTx(ctx context.Context, tx transaction, c TaskComment) (ytwri
 	if _, found, err := readYTBinding(ctx, tx, c.TaskID); err != nil || found {
 		return ytwrite.Op{}, false, err
 	}
-	var createID int64
-	var tenant string
-	err := tx.QueryRow(ctx, sqlFor(tx, `SELECT id, tenant FROM yt_write_ops WHERE principal=$1 AND kind=$2 AND idem_key=$3
-		AND entity_kind='task' AND entity_id=$4 AND state IN ('prepared','dispatched','remote_unknown')`,
-		`SELECT id, tenant FROM yt_write_ops WHERE principal=? AND kind=? AND idem_key=?
-		AND entity_kind='task' AND entity_id=? AND state IN ('prepared','dispatched','remote_unknown')`),
-		YTIssuePrincipal, ytwrite.KindIssueCreate, ytwrite.IssueKey(c.TaskID), taskKey).Scan(&createID, &tenant)
-	if errors.Is(err, ErrNoRows) || (err == nil && tenant == "") {
-		return ytwrite.Op{}, false, nil
-	}
+	createID, tenant, pending, err := pendingYTIssueCreateTx(ctx, tx, c.TaskID)
 	if err != nil {
 		return ytwrite.Op{}, false, err
+	}
+	if !pending {
+		return ytwrite.Op{}, false, nil
 	}
 	n, err := ytwrite.CommentOp(ytwrite.CommentRequest{Principal: YTCommentPrincipal, Key: YTCommentKey(c.ID), Actor: c.Author, TaskID: c.TaskID, Tenant: tenant, Body: c.Body})
 	if err != nil {
@@ -279,6 +295,25 @@ func queueYTCommentTx(ctx context.Context, tx transaction, c TaskComment) (ytwri
 	}
 	log.Printf("ytwrite.comment_queued op_id=%d task_id=%d comment_id=%d issue_op_id=%d", op.ID, c.TaskID, c.ID, createID)
 	return op, true, nil
+}
+
+func pendingYTIssueCreateTx(ctx context.Context, tx transaction, taskID int64) (createID int64, tenant string, pending bool, err error) {
+	taskKey := strconv.FormatInt(taskID, 10)
+	err = tx.QueryRow(ctx, sqlFor(tx, `SELECT id, tenant FROM yt_write_ops WHERE principal=$1 AND kind=$2 AND idem_key=$3
+		AND entity_kind='task' AND entity_id=$4 AND state IN ('prepared','dispatched','remote_unknown')`,
+		`SELECT id, tenant FROM yt_write_ops WHERE principal=? AND kind=? AND idem_key=?
+		AND entity_kind='task' AND entity_id=? AND state IN ('prepared','dispatched','remote_unknown')`),
+		YTIssuePrincipal, ytwrite.KindIssueCreate, ytwrite.IssueKey(taskID), taskKey).Scan(&createID, &tenant)
+	if errors.Is(err, ErrNoRows) {
+		return 0, "", false, nil
+	}
+	if err != nil {
+		return 0, "", false, err
+	}
+	if tenant == "" {
+		return createID, "", false, nil
+	}
+	return createID, tenant, true, nil
 }
 
 // claimYTCommentTargetTx is the target of a queued comment op (no target,

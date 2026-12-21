@@ -4,24 +4,26 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
 // mysqlCreateComment holds the same comment lock across the insert, the
 // YouTrack enqueue and the commit, so a comment never escapes without its
 // mirror (B4a, hk 5076).
-func (s *Store) mysqlCreateComment(ctx context.Context, taskID int64, author, body string, w *MCPWrite) (CreatedTaskComment, bool, error) {
+func (s *Store) mysqlCreateComment(ctx context.Context, taskID int64, author, body string, w *MCPWrite, discussionTurn ...bool) (CreatedTaskComment, bool, error) {
+	requireDiscussionTurn := len(discussionTurn) > 0 && discussionTurn[0]
 	var out CreatedTaskComment
 	var replayed bool
 	err := s.retryTx(ctx, func() error {
 		var err error
-		out, replayed, err = s.mysqlCreateCommentOnce(ctx, taskID, author, body, w)
+		out, replayed, err = s.mysqlCreateCommentOnce(ctx, taskID, author, body, w, requireDiscussionTurn)
 		return err
 	})
 	return out, replayed, err
 }
 
-func (s *Store) mysqlCreateCommentOnce(ctx context.Context, taskID int64, author, body string, w *MCPWrite) (CreatedTaskComment, bool, error) {
+func (s *Store) mysqlCreateCommentOnce(ctx context.Context, taskID int64, author, body string, w *MCPWrite, discussionTurn bool) (CreatedTaskComment, bool, error) {
 	tx, release, err := s.begin(ctx)
 	if err != nil {
 		return CreatedTaskComment{}, false, err
@@ -52,12 +54,30 @@ func (s *Store) mysqlCreateCommentOnce(ctx context.Context, taskID int64, author
 			return CreatedTaskComment{}, false, err
 		}
 	}
-	var exists bool
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)`, taskID).Scan(&exists); err != nil {
-		return CreatedTaskComment{}, false, err
-	}
-	if !exists {
-		return CreatedTaskComment{}, false, ErrTaskNotFound
+	if discussionTurn {
+		var lane, state string
+		err = tx.QueryRow(ctx, `SELECT lane,state FROM tasks WHERE id=? FOR UPDATE`, taskID).Scan(&lane, &state)
+		if errors.Is(err, ErrNoRows) || (err == nil && (lane != LaneDiscussion || IsSettledState(state))) {
+			return CreatedTaskComment{}, false, ErrDiscussionTurnContext
+		}
+		if err != nil {
+			return CreatedTaskComment{}, false, err
+		}
+		needsCopy, err := s.discussionTurnNeedsUnavailableYTCommentCopyTx(ctx, tx, taskID)
+		if err != nil {
+			return CreatedTaskComment{}, false, err
+		}
+		if needsCopy {
+			return CreatedTaskComment{}, false, fmt.Errorf("%w: discussion_turn is unavailable while YouTrack comment authority applies to this task (hk 9581)", ErrDiscussionTurnContext)
+		}
+	} else {
+		var exists bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)`, taskID).Scan(&exists); err != nil {
+			return CreatedTaskComment{}, false, err
+		}
+		if !exists {
+			return CreatedTaskComment{}, false, ErrTaskNotFound
+		}
 	}
 	c = TaskComment{TaskID: taskID, Body: body, Author: author, CreatedAt: time.Now().UTC()}
 	ref := ""
@@ -87,14 +107,14 @@ func (s *Store) mysqlCreateCommentOnce(ctx context.Context, taskID int64, author
 			}
 		}
 	}
-	op, enqueued, err := s.enqueueYTCommentTx(ctx, tx, c)
+	logOp, logEnqueued, err := s.enqueueYTCommentTx(ctx, tx, c)
 	if err != nil {
 		return CreatedTaskComment{}, false, err
 	}
+	projection := ytProjectionOf(logOp, logEnqueued)
 	if err = tx.Commit(ctx); err != nil {
 		return CreatedTaskComment{}, false, err
 	}
-	logYTCommentEnqueued(c, op, enqueued)
-	projection := ytProjectionOf(op, enqueued)
+	logYTCommentEnqueued(c, logOp, logEnqueued)
 	return CreatedTaskComment{TaskComment: c, YouTrackProjection: &projection}, false, nil
 }
