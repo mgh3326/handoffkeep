@@ -293,7 +293,7 @@ func ordersCaseTargetLane(t *testing.T, s *Store) {
 	// must reach its effective owner so the request can be acknowledged.
 	legacy := ordersTask(t, s, "legacy discussion owner")
 	if _, err := s.db().Exec(ctx, s.q(
-		`UPDATE task_projects SET design_lane=CASE name WHEN $1 THEN $2 END WHERE name=$1`,
+		`UPDATE task_projects SET design_lane=CASE name WHEN $1 THEN $2 END WHERE name=$3`,
 		`UPDATE task_projects SET design_lane=CASE name WHEN ? THEN ? END WHERE name=?`), legacy.project, LaneDiscussion, legacy.project); err != nil {
 		t.Fatal(err)
 	}
