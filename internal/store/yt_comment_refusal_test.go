@@ -71,10 +71,10 @@ func ytCommentRefusalCases() []ytCommentRefusalCase {
 				now := time.Now().UTC()
 				ytcrExec(t, s,
 					`INSERT INTO task_origins(task_id,provider,namespace,external_id,snapshot_at,created_by,created_at,tenant,role)
-					 VALUES($1,'youtrack','ytcr',$2,$3,'test',$3,$4,'origin')`,
+					 VALUES($1,'youtrack','ytcr',$2,$3,'test',$4,$5,'origin')`,
 					`INSERT INTO task_origins(task_id,provider,namespace,external_id,snapshot_at,created_by,created_at,tenant,role)
 					 VALUES(?,'youtrack','ytcr',?,?,'test',?,?,'origin')`,
-					task, "2-x-"+strconv.FormatInt(task, 10), now, ytcTenant)
+					task, "2-x-"+strconv.FormatInt(task, 10), now, now, ytcTenant)
 				return task
 			},
 			want: func(string) string {
