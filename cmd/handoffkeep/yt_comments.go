@@ -1073,6 +1073,8 @@ func (s *ytRedactSchedule) settle(now time.Time, redacted int64, err error) {
 // pending YouTrack write ops, the hk 5056 payload redaction of resolved ops
 // older than 30 days, and deploy lag (hk 3291). The first and last passes run
 // on every tick; the redaction runs only when redact says it is due (hk 6875).
+// A payload is redacted within about an hour after it turns 30 days old: the
+// redaction is due hourly while a pass finds less than a full batch.
 func runOpsAlertPasses(ctx context.Context, p opsAlertPasses, now time.Time, redact *ytRedactSchedule) {
 	if _, err := p.EnqueueYTWriteOpAlerts(ctx, now); err != nil && ctx.Err() == nil {
 		log.Printf("ytwrite.alerts_failed err=%q", err.Error())
