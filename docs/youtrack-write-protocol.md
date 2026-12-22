@@ -45,7 +45,10 @@ A trigger makes the table append-only: identity and payload columns never change
 a resolved row never changes, only the lifecycle's moves are allowed, nothing is
 deleted. The one exception is the hk 5056 redaction: an applied or rejected row
 resolved more than 30 days ago may set `payload` to NULL, with every other
-column unchanged. The alert tick redacts in bounded batches.
+column unchanged. The alert worker redacts in bounded batches, on its own schedule
+(hk 6875): an hour after a pass that finds less than a full batch, on the next tick
+after a full batch, and a minute after an error. A payload is therefore redacted
+within about an hour after it turns 30 days old.
 
 **Migration** `20261109-yt-write-ops` (expand-only): two new tables, three partial
 indexes, one trigger function. It touches no existing table and takes no lock on

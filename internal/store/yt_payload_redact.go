@@ -7,9 +7,11 @@ import (
 )
 
 // YTPayloadRedactBatch bounds one payload-redaction batch, so a large backlog
-// never holds one long write. The alert tick redacts one batch per pass; a
+// never holds one long write. The alert worker redacts one batch per pass; a
 // pass that fills its batch leaves the rest for the next tick, which is what
-// makes the redaction resumable.
+// makes the redaction resumable. The worker runs the pass on its own schedule
+// (hk 6875), so a payload is redacted within about an hour after it turns 30
+// days old.
 const YTPayloadRedactBatch = 500
 
 // ytPayloadRedactAge is how old a resolved op must be before its payload is
@@ -27,7 +29,9 @@ const YTPayloadRedactCutoffMargin = time.Minute
 // allows is exactly this one. A second run finds nothing (payload IS NOT
 // NULL), so the redaction is idempotent, and a full batch leaves the rest
 // for the next tick, so it is resumable. It logs one line per batch that
-// redacts rows.
+// redacts rows. The alert worker calls it hourly while a pass finds less than
+// a full batch, so a payload is redacted within about an hour after it turns
+// 30 days old.
 func (s *Store) RedactYTPayloads(ctx context.Context, now time.Time, limit int) (int64, error) {
 	n := ytLimit(limit)
 	cutoff := now.UTC().Add(-ytPayloadRedactAge - YTPayloadRedactCutoffMargin)
