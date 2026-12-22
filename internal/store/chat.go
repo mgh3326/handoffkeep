@@ -323,7 +323,9 @@ func (s *Store) TransitionChatQuestion(ctx context.Context, id, to, by string) (
 		if !errors.Is(err, ErrNoRows) {
 			return err
 		}
-		if err = scanChatQuestion(s.db().QueryRow(ctx, s.q(`SELECT `+chatQuestionColumns+` FROM chat_questions WHERE id=$1`, `SELECT `+chatQuestionColumns+` FROM chat_questions WHERE id=?`), id), &x); err != nil {
+		// Read on this transaction: asking the pool for a second connection while
+		// holding one deadlocks a full pool (hk 9696).
+		if err = scanChatQuestion(tx.QueryRow(ctx, s.q(`SELECT `+chatQuestionColumns+` FROM chat_questions WHERE id=$1`, `SELECT `+chatQuestionColumns+` FROM chat_questions WHERE id=?`), id), &x); err != nil {
 			if errors.Is(err, ErrNoRows) {
 				return ErrChatQuestionNotFound
 			}

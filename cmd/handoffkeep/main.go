@@ -1652,6 +1652,7 @@ func serve(args []string, errout io.Writer) error {
 	svc := api.Service{Store: st, Attachments: am, YouTrack: yt.search, SearchBackend: yt.searchBackend}
 	workers := []backgroundWorker{chatRetentionWorker{store: st}, placementRetentionWorker{store: st}, syncRetentionWorker{store: st, retention: retention}, docRetentionWorker{store: st}}
 	workers = append(workers, ytOpsAlertWorker{store: st})
+	workers = append(workers, mysqlPoolWorker{store: st})
 	if *iceboxDays > 0 {
 		workers = append(workers, backlogSweepWorker{store: st, days: *iceboxDays})
 	}

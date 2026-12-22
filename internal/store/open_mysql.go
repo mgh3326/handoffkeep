@@ -4,8 +4,24 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/mysqlurl"
+)
+
+// The limits of every MySQL pool (hk 9696). The production server accepts 200
+// connections, shared by both hk services, the panewire hub, mergewake and
+// brewdial. The worst moment is a blue-green swap: two services of two colours
+// each is 4 pools, and 4 x 40 = 160 leaves 40 for the other clients. A caller
+// over the cap waits for a free connection under its own context.
+//
+// mysqlMaxOpenConns stays at or above workerPoolFloor. A request path must not
+// hold one pooled connection while it asks for a second: a full pool of such
+// holders waits on itself until their contexts end.
+const (
+	mysqlMaxOpenConns    = 40
+	mysqlMaxIdleConns    = 10
+	mysqlConnMaxIdleTime = 5 * time.Minute
 )
 
 func openMySQL(ctx context.Context, rawURL string) (*Store, error) {
@@ -54,6 +70,9 @@ func openMySQLPoolDSN(ctx context.Context, rawURL string, session map[string]str
 	if err != nil {
 		return nil, "", fmt.Errorf("open mysql pool: %w", err)
 	}
+	db.SetMaxOpenConns(mysqlMaxOpenConns)
+	db.SetMaxIdleConns(mysqlMaxIdleConns)
+	db.SetConnMaxIdleTime(mysqlConnMaxIdleTime)
 	if err = db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, "", fmt.Errorf("ping mysql: %w", err)
