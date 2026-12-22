@@ -137,7 +137,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		}
 		return &gmcp.CallToolResult{Content: []gmcp.Content{&gmcp.TextContent{Text: string(b)}}}, nil, nil
 	}
-	gmcp.AddTool(s, &gmcp.Tool{Name: "search_context", Description: "Search documents or tasks.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
+	gmcp.AddTool(s, &gmcp.Tool{Name: "search_context", Description: "Full-text search across documents and tasks; each result has scope, key, title and a short snippet, not the full text. Read a document hit with get_document. To search tasks only, with state, lane or project filters, use task_search. A row with truncated: true means more matched than limit; partial or timed_out in the response means part of the search did not finish.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
 		Q       string `json:"q" jsonschema:"Required. Search text matched against documents or tasks; at most 512 bytes. Example: MCP tool surface."`
 		Scope   string `json:"scope,omitempty" jsonschema:"Optional. Search scope; allowed values: all, docs, tasks, ctx. Defaults to all. Example: tasks."`
 		Session string `json:"session,omitempty" jsonschema:"Optional. Restrict matches to this session name; at most 128 bytes; empty searches every session. Example: hk9406-mcp-tool-surface."`
@@ -152,7 +152,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		}
 		return result(api.SearchBody(page))
 	})
-	gmcp.AddTool(s, &gmcp.Tool{Name: "get_document", Description: "Get a document by key.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
+	gmcp.AddTool(s, &gmcp.Tool{Name: "get_document", Description: "Get one document, with its full body, by exact key. An unknown key is not an error: it returns found: false. Use list_documents to find keys by prefix, or search_context to find them by content.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
 		Key string `json:"key" jsonschema:"Required. Document key to read. Example: design/2026-11-07/youtrack-first-operator-ui."`
 	}) (*gmcp.CallToolResult, any, error) {
 		v, ok, e := service.GetDocument(ctx, x.Key)
@@ -161,7 +161,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		}
 		return result(map[string]any{"found": ok, "document": v})
 	})
-	gmcp.AddTool(s, &gmcp.Tool{Name: "put_document", Description: "Create or update a document.", Annotations: writeAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
+	gmcp.AddTool(s, &gmcp.Tool{Name: "put_document", Description: "Create a document, or replace the one already stored at key. A replace overwrites the whole body and sets kind, session and job to this call's values, so an omitted session or job is cleared; to add to a document, read it with get_document first and send the full new body. Text that looks like a secret is refused. Returns document with its sha256, and changed: false when the stored body is already identical, in which case nothing is updated.", Annotations: writeAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
 		Key     string `json:"key" jsonschema:"Required. Document key to create or update; must not start with /, contain .. or a NUL byte. Example: reports/hk9406-mcp-tool-surface/report."`
 		Kind    string `json:"kind" jsonschema:"Required. Document kind; allowed values: brief, report, answer, handoff, note, other, decision, research, design, policy, evidence. Example: report."`
 		Body    string `json:"body" jsonschema:"Required. Document body text; valid UTF-8 without a NUL byte and within the server document size limit."`
@@ -174,11 +174,11 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		}
 		return result(map[string]any{"document": v, "changed": changed})
 	})
-	gmcp.AddTool(s, &gmcp.Tool{Name: "list_documents", Description: "List document metadata.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
+	gmcp.AddTool(s, &gmcp.Tool{Name: "list_documents", Description: "List document metadata (key, kind, session, job, sha256, times) in key order, without bodies; read a body with get_document. There is no cursor: when the result reaches limit, narrow prefix.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
 		Prefix  string `json:"prefix,omitempty" jsonschema:"Optional. Return only documents whose key starts with this prefix. Example: reports/hk9406-mcp-tool-surface/."`
 		Kind    string `json:"kind,omitempty" jsonschema:"Optional. Restrict to one document kind; allowed values when set: brief, report, answer, handoff, note, other, decision, research, design, policy, evidence. Example: report."`
 		Session string `json:"session,omitempty" jsonschema:"Optional. Restrict to documents recorded under this session name. Example: hk9406-mcp-tool-surface."`
-		Limit   int    `json:"limit,omitempty" jsonschema:"Optional. Maximum documents to return."`
+		Limit   int    `json:"limit,omitempty" jsonschema:"Optional. Maximum documents to return; values below 1 use the default of 100 and values above 1000 are clamped to 1000."`
 	}) (*gmcp.CallToolResult, any, error) {
 		v, _, e := service.ListDocuments(ctx, x.Prefix, x.Kind, x.Session, 0, nil, x.Limit)
 		if e != nil {
@@ -188,7 +188,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 	})
 	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_list", Description: "List immutable attachment metadata, optionally by reference.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
 		Ref   string `json:"ref,omitempty" jsonschema:"Optional. Reference filter in the form document:<key>, memory:<agent>/<name>, task:<id>, or none; empty lists every attachment. Example: task:12."`
-		Limit int    `json:"limit,omitempty" jsonschema:"Optional. Maximum attachments to return."`
+		Limit int    `json:"limit,omitempty" jsonschema:"Optional. Maximum attachments to return, newest first; values below 1 use the default of 100 and values above 1000 are clamped to 1000."`
 	}) (*gmcp.CallToolResult, any, error) {
 		v, e := service.ListAttachments(ctx, x.Ref, x.Limit)
 		if e != nil {
@@ -196,7 +196,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		}
 		return result(map[string]any{"attachments": v})
 	})
-	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_get_url", Description: "Create a ten-minute private presigned attachment URL.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
+	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_get_url", Description: "Create a private download URL for one attachment, valid for ten minutes. Use attachment_read to see an image or small text inline; use this for every other file. An archived attachment returns archived: true with its location and no url.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
 		SHA256 string `json:"sha256" jsonschema:"Required. Lowercase hex SHA-256 of the attachment bytes, 64 characters, as attachment_list and attachment_read report it. Example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855."`
 	}) (*gmcp.CallToolResult, any, error) {
 		v, e := service.AttachmentURL(ctx, x.SHA256)
