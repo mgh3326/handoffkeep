@@ -11,7 +11,9 @@ YouTrack에 보낸다. 프로토콜의 규칙, 상태 기계, 자동 복구는
 ## 프로젝트 매핑
 
 `youtrack_projects`가 `hk_project → YouTrack shortName / project id`를 가진다.
-매핑이 없는 hk 프로젝트는 `OTHER`로 보낸다. 매핑 작업은 프로젝트를 만들지 않는다.
+매핑이 없는 hk 프로젝트는 이슈를 만들지 않는다(`OTHER` 같은 대체 프로젝트로 보내지
+않는다). 이슈 생성 시점에 매핑이 없으면 `yt_issue_intents` 행만 남기고, 나중에 매핑을
+추가하면 그때 이슈를 만든다. 매핑 작업은 프로젝트를 만들지 않는다.
 
 ```sh
 handoffkeep youtrack projects list

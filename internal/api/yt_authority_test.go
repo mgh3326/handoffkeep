@@ -105,7 +105,7 @@ func TestYTAuthoritySwitchOverHTTP(t *testing.T) {
 	}
 	// The task has no binding, so even a sendable comment would stay only in
 	// PG: refused too.
-	if status, body := comment(task.ID, "no copy path"); status != http.StatusBadRequest || body["error"] != "yt_comment_unsendable" || body["reason"] != "this task has no YouTrack issue yet; retry in a minute" {
+	if status, body := comment(task.ID, "no copy path"); status != http.StatusBadRequest || body["error"] != "yt_comment_unsendable" || body["reason"] != `hk project "experiment" has no YouTrack project; a retry does not help until it gets one` {
 		t.Fatalf("youtrack: comment without a copy path = %d %v", status, body)
 	}
 
