@@ -7,7 +7,8 @@ and leave the old code as is unless the change already touches it.
 ## Layout
 
 - `cmd/handoffkeep` — the single binary: CLI subcommands and `serve`.
-- `internal/store` — Postgres access and every schema migration.
+- `internal/store` — database access and every schema migration, for two
+  dialects: MySQL (production) and PostgreSQL.
 - `internal/api` — the bearer-token `/v1` JSON API.
 - `internal/ui` — the Access-authenticated `/ui` console server; its React
   bundle is built from `web/console` into `internal/ui/static/console`
@@ -18,7 +19,7 @@ and leave the old code as is unless the change already touches it.
   (`client/README.md`).
 - `internal/hktransport` — the one `/v1` transport behind `client` and
   `internal/remote`. It holds every request to the configured origin.
-- `internal/testdb` — how tests reach Postgres.
+- `internal/testdb` — how tests reach PostgreSQL and MySQL.
 - `tests/` — cross-package integration tests against a real server and DB.
 
 ## Checks
@@ -34,17 +35,18 @@ and CI.
 `scripts/check web` for one half). Run it before pushing.
 
 CI has three tiers (`.github/workflows/ci.yml` plus `deploy.yml`). A pull
-request runs the light jobs only: no `-race`, hosted runners, PostgreSQL only
-for the DB-backed packages it changes (below). The main tier is every other
-non-PR event: the light jobs plus the parallel main jobs (`main-store-1`,
+request runs the light jobs only: no `-race`, hosted runners, and a database in
+two jobs only (below). The main tier is every other non-PR event: the
+light jobs plus the parallel main jobs (`main-store-1`,
 `main-store-2`, `main-packages`, `main-migration`, `main-reopen-mutants`,
 `main-quota-mutants`, `main-release-dryrun`), which run the Go suite against
 PostgreSQL **without** `-race`, the migration/startup smoke, the reopen/quota
 mutants and bundle freshness, targeting 10 minutes; its aggregate is `ci-ok`.
 The deploy tier (`deploy.yml`, `suite=deploy`) runs `-race` with PostgreSQL
-(`deploy-linux`), the same suite on macOS, the release-build dry run, and the
-previous-release schema check (the target migrates, the previous release must
-still serve). Since hk 6156 `deploy.yml` starts on each push to main, beside the
+(`deploy-linux`), the `-race` suite without a database on macOS, the
+release-build dry run, and the previous-release schema check (the target
+migrates, the previous release must still serve). Since hk 6156
+`deploy.yml` starts on each push to main, beside the
 main tier rather than after it, never cancels, and publishes the `deploy-ok`
 commit status; a head ships only when `ci-ok` and `deploy-ok` are both green
 (hk-follow's gate and release.yml's `ci-green`, whose `GATE` value is the
@@ -54,7 +56,7 @@ one-line switch). A red main head is bisected and reverted.
 `ci-ok-deploy`, never `deploy-ok`. `scripts/check go` runs the heavy half locally.
 
 The two long suites are sharded (hk 6156): `store: mysql shard i of 3`
-(`mysql-store-shard`) and `deploy: race + postgres (shard i of 3)`
+(`mysql-store-shard`) and `deploy: race + postgres (shard i of 4)`
 (`deploy-linux`), plus `main-store-1` and `main-store-2`. Each shard is a
 deterministic share: `scripts/store-test-shard.sh <i> <n> [mysql]` deals the
 sorted `Test`/`Example`/`Fuzz` names of `./internal/store` round-robin, and
@@ -64,8 +66,10 @@ drift` is the exact name of the required check: it is the aggregate that
 passes only when every MySQL shard succeeded. `internal/ciworkflow`'s
 `TestCIShardsPartitionTheSuites` proves each shard set covers the list exactly
 once. When you add a shard, keep the matrix size and `SHARDS` equal.
-The PR tier runs PostgreSQL only in `pr: store + postgres`, and there for every
-Go package the PR changes that has DB-backed tests: a `_test.go` file in it
+On a pull request two jobs have a database. `mysql-store-shard` runs all of
+`./internal/store` on MySQL and PostgreSQL, whatever the PR changes.
+`pr: store + postgres` runs PostgreSQL for every Go package the PR
+changes that has DB-backed tests: a `_test.go` file in it
 imports `internal/testdb` at the PR head, and a changed or removed file belongs
 to the nearest enclosing directory with Go files. A change under
 `internal/store/` or `internal/testdb/` also runs `./internal/store/...`. If
@@ -190,6 +194,12 @@ bytes):
    do not use `After` to pick a position. An unknown ID or a cycle fails
    startup, and `TestShippedMigrationRegistryIsValid` fails the build.
 4. Say in a comment why it is needed and what lock it takes.
+5. Register the MySQL twin under the same ID, in
+   `internal/store/migration_mysql_<slug>.go`:
+   `registerMySQLMigration(mysqlMigration{id: ..., after: ..., steps: ...})`.
+   MySQL DDL commits step by step, so each step must be safe to run again; wrap
+   one that is not in a `mysqlIf...` guard (`migration_mysql.go`).
+   `TestMySQLMigrationRegistryCoversNewPostgresMigrations` fails without it.
 
 Every schema change needs a new registered ID, even an additive `IF NOT EXISTS`
 statement: `Open` runs no DDL and takes no table lock on a schema that
@@ -213,7 +223,7 @@ migrates a fresh database with the target binary, then runs the previous
 release's server on that schema and exercises healthz, task list/show/create,
 comment create and list, and the decision list; a failure fails `deploy-ok`.
 
-Registered migrations run inside one transaction, so `CREATE INDEX
+Registered PostgreSQL migrations run inside one transaction, so `CREATE INDEX
 CONCURRENTLY` is not available: an index build takes SHARE on its table for
 the whole scan and blocks the previous release's writes to that table during
 blue-green. Keep an index on a table the previous release writes small enough
@@ -240,6 +250,8 @@ at run time; a failure event ends in `_failed`; ids use the column name
   prefix)`. Never read `HANDOFFKEEP_TEST_DB_URL` directly. Without it a test
   skips locally and fails in CI, except in a CI job that sets
   `HANDOFFKEEP_TEST_NO_DB=1` (the PR tier and macOS).
+- A MySQL test carries `//go:build mysql` and gets its own database from
+  `testdb.MySQLDatabase(t)`.
 - Tests that count whole tables, truncate, seed fixed keys or run migration
   DDL use a throwaway schema (`testdb.Schema`; in `internal/store`,
   `schemaStore(t, prefix)`). Tests in the shared schema scope their data with
@@ -262,7 +274,7 @@ at run time; a failure event ends in `_failed`; ids use the column name
   `src/shared/storage.ts`; console-wide keys are in `STORAGE_KEYS`.
 - Every entry calls `bootTheme()` before its first render.
 - Navigation entries are data: a new page is one row in `destinations`
-  (`aux`, `heading`, `alias` describe its place), never an index check.
+  (`tab` keeps it on the phone's tab bar), never an index check.
 - Keyboard shortcuts skip typing targets via `isTypingTarget`
   (`src/shared/search.ts`).
 - Task states come from `src/shared/states.ts` (`STATE_GROUP_ORDER`,
