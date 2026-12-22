@@ -3,7 +3,6 @@ package telemetry
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -73,10 +72,12 @@ var sampleObserver func(name string, rate float64)
 // changes the process-global hub. A nil client is the disabled Sentry state,
 // including when SENTRY_DSN is set alone. A nil otlp is disabled OTLP tracing.
 type Monitor struct {
-	client    *sentry.Client
-	otlp      *otlpExporter
-	bound     errorLimiter
-	closeOnce sync.Once
+	client      *sentry.Client
+	otlp        *otlpExporter
+	bound       errorLimiter
+	closeOnce   sync.Once
+	metrics     *RequestMetrics
+	metricsOnce sync.Once
 }
 
 func FromEnv(release string) (*Monitor, error) {
@@ -169,6 +170,7 @@ func (m *Monitor) Handler(next http.Handler) http.Handler {
 	if m.otlp != nil {
 		next = m.otlp.trace(routes, next)
 	}
+	next = m.observeMetrics(routes, next)
 	return withRequestID(queryBudgetLine(routes, next))
 }
 
@@ -385,16 +387,11 @@ func routeTemplate(pattern string) string {
 // from a 5xx response's first write. Only a closed-vocabulary code survives
 // (see validErrorCode); any other body yields "".
 func apiErrorCode(contentType string, body []byte) string {
-	if !strings.HasPrefix(contentType, "application/json") || len(body) > 4096 {
+	code, ok := errorBodyValue(contentType, body)
+	if !ok || !validErrorCode(code) {
 		return ""
 	}
-	var v struct {
-		Error string `json:"error"`
-	}
-	if json.Unmarshal(body, &v) != nil || !validErrorCode(v.Error) {
-		return ""
-	}
-	return v.Error
+	return code
 }
 
 func safeMethod(method string) string {
