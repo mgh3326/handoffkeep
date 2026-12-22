@@ -221,13 +221,12 @@ func TestYouTrackBoardIncludesStalledAfterJoiningIssueFields(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	got := map[int64]bool{}
-	for _, task := range response.Tasks {
-		got[task.ID] = task.Stalled
+	got := stalledFlags(t, rec.Body.Bytes())
+	if response.Source != taskSourceYouTrack || len(got) != 2 {
+		t.Fatalf("source=%q tasks=%d; want youtrack and 2 tasks", response.Source, len(got))
 	}
-	if response.Source != taskSourceYouTrack || len(got) != 2 || !got[stale.ID] || got[fresh.ID] {
-		t.Fatalf("source=%q stalled by task=%v; want stale=%d true and fresh=%d false", response.Source, got, stale.ID, fresh.ID)
-	}
+	wantStalled(t, got, stale.ID, true)
+	wantStalled(t, got, fresh.ID, false)
 }
 
 func TestYouTrackWorkStatusReadsIssues(t *testing.T) {
