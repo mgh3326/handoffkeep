@@ -8,7 +8,7 @@ import (
 )
 
 // writeYTWriteOutboxMetrics appends the YouTrack write outbox gauges, Prometheus
-// text format (deploy/observability/yt-write-outbox.rules.yml reads them):
+// text format (deploy/observability/grafana-alert-rules.json reads them):
 //
 //	handoffkeep_yt_write_ops_open{state="prepared"} <n>
 //	handoffkeep_yt_write_oldest_open_age_seconds{state="prepared"} <seconds>

@@ -1,0 +1,15 @@
+# Scrape job for handoffkeep's metrics listener (hk 9842). Append it to the
+# scrape_configs of the Prometheus on the serving host. See README.md.
+#
+# Each colour of a blue/green pair has its own port (listen port + 1000), and
+# only the serving colour runs, so one target of each pair is always down.
+  - job_name: handoffkeep
+    static_configs:
+      - targets: ["127.0.0.1:19800"]
+        labels: {service: handoffkeep, color: blue}
+      - targets: ["127.0.0.1:19802"]
+        labels: {service: handoffkeep, color: green}
+      - targets: ["127.0.0.1:19801"]
+        labels: {service: handoffkeep-work, color: blue}
+      - targets: ["127.0.0.1:19803"]
+        labels: {service: handoffkeep-work, color: green}

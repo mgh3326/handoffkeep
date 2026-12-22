@@ -885,8 +885,8 @@ and `remote_unknown`), the age of the oldest open op of each state
 from `dispatched_at` for a dispatched op), open ops sent more than once
 (`handoffkeep_yt_write_ops_retrying`) and open ops checked again
 (`handoffkeep_yt_write_ops_reconciling`). The alert rules that read them are in
-`deploy/observability/yt-write-outbox.rules.yml`; applying them is the
-operator's (hk:doc `policy/observability`).
+`deploy/observability/grafana-alert-rules.json`; `deploy/observability/README.md`
+says how they, the scrape job and the Grafana board are applied.
 
 `/metrics` also reports process-memory HTTP request series, written after the
 existing series:

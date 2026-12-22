@@ -1,0 +1,141 @@
+{
+  "title": "handoffkeep",
+  "folderUid": "fleet-observability",
+  "interval": 60,
+  "rules": [
+    {
+      "uid": "hk-yt-write-op-unknown",
+      "title": "HandoffkeepYTWriteOpUnknown",
+      "condition": "C",
+      "data": [
+        {
+          "refId": "A",
+          "queryType": "",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "datasourceUid": "${PROM_DATASOURCE_UID}",
+          "model": {
+            "refId": "A",
+            "expr": "max(handoffkeep_yt_write_ops_open{state=\"remote_unknown\"})",
+            "instant": true,
+            "range": false,
+            "editorMode": "code",
+            "intervalMs": 1000,
+            "maxDataPoints": 43200
+          }
+        },
+        {
+          "refId": "C",
+          "queryType": "",
+          "relativeTimeRange": {
+            "from": 0,
+            "to": 0
+          },
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "threshold",
+            "expression": "A",
+            "conditions": [
+              {
+                "evaluator": {
+                  "type": "gt",
+                  "params": [
+                    0
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "noDataState": "NoData",
+      "execErrState": "Error",
+      "for": "10m",
+      "labels": {
+        "service": "handoffkeep",
+        "severity": "warning"
+      },
+      "annotations": {
+        "summary": "A YouTrack write has had an unknown result for 10 minutes; see handoffkeep youtrack ops --state remote_unknown.",
+        "dashboard": "handoffkeep-operations"
+      },
+      "notification_settings": {
+        "receiver": "empty"
+      },
+      "isPaused": false,
+      "folderUID": "fleet-observability",
+      "ruleGroup": "handoffkeep",
+      "orgID": 1
+    },
+    {
+      "uid": "hk-yt-write-op-pending-old",
+      "title": "HandoffkeepYTWriteOpPendingOld",
+      "condition": "C",
+      "data": [
+        {
+          "refId": "A",
+          "queryType": "",
+          "relativeTimeRange": {
+            "from": 600,
+            "to": 0
+          },
+          "datasourceUid": "${PROM_DATASOURCE_UID}",
+          "model": {
+            "refId": "A",
+            "expr": "max by (state) (handoffkeep_yt_write_oldest_open_age_seconds{state=~\"prepared|dispatched\"})",
+            "instant": true,
+            "range": false,
+            "editorMode": "code",
+            "intervalMs": 1000,
+            "maxDataPoints": 43200
+          }
+        },
+        {
+          "refId": "C",
+          "queryType": "",
+          "relativeTimeRange": {
+            "from": 0,
+            "to": 0
+          },
+          "datasourceUid": "__expr__",
+          "model": {
+            "refId": "C",
+            "type": "threshold",
+            "expression": "A",
+            "conditions": [
+              {
+                "evaluator": {
+                  "type": "gt",
+                  "params": [
+                    900
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "noDataState": "NoData",
+      "execErrState": "Error",
+      "for": "5m",
+      "labels": {
+        "service": "handoffkeep",
+        "severity": "warning"
+      },
+      "annotations": {
+        "summary": "A YouTrack write has waited more than 15 minutes (state {{ $labels.state }}).",
+        "dashboard": "handoffkeep-operations"
+      },
+      "notification_settings": {
+        "receiver": "empty"
+      },
+      "isPaused": false,
+      "folderUID": "fleet-observability",
+      "ruleGroup": "handoffkeep",
+      "orgID": 1
+    }
+  ]
+}
