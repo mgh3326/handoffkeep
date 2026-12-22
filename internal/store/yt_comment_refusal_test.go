@@ -52,7 +52,23 @@ func ytCommentRefusalCases() []ytCommentRefusalCase {
 				ytcrProject(t, s, project, "0-2")
 				task := ytcrTask(t, s, project)
 				ytcrBind(t, s, task, "0-2")
-				ytcrExec(t, s, `UPDATE tasks SET project=NULL WHERE id=$1`, `UPDATE tasks SET project=NULL WHERE id=?`, task)
+				// The project clear goes through a store transaction so MySQL
+				// tags its sync_log row at commit (tx_helpers.go begin).
+				tx, release, err := s.begin(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				defer tx.Rollback(t.Context())
+				if err := s.lockTx(t.Context(), tx, coreTaskMutationLock); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tx.Exec(t.Context(), s.q(`UPDATE tasks SET project=NULL WHERE id=$1`, `UPDATE tasks SET project=NULL WHERE id=?`), task); err != nil {
+					t.Fatal(err)
+				}
+				if err := tx.Commit(t.Context()); err != nil {
+					t.Fatal(err)
+				}
 				return task
 			},
 			want: func(string) string {
