@@ -42,15 +42,44 @@ func TestBoardTasksIncludesStalledForHKRows(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var response boardTasksResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+	got := stalledFlags(t, rec.Body.Bytes())
+	if len(got) != 2 {
+		t.Fatalf("tasks=%d; want stale=%d and fresh=%d", len(got), staleID, freshID)
+	}
+	wantStalled(t, got, staleID, true)
+	wantStalled(t, got, freshID, false)
+}
+
+// stalledFlags reads each task's stalled field from a board response. The field
+// is a pointer so an omitted field stays distinct from an explicit false: read
+// into a bool, a missing field would pass as false.
+func stalledFlags(t *testing.T, body []byte) map[int64]*bool {
+	t.Helper()
+	var response struct {
+		Tasks []struct {
+			ID      int64 `json:"id"`
+			Stalled *bool `json:"stalled"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
 		t.Fatal(err)
 	}
-	got := map[int64]bool{}
+	got := map[int64]*bool{}
 	for _, task := range response.Tasks {
 		got[task.ID] = task.Stalled
 	}
-	if len(got) != 2 || !got[staleID] || got[freshID] {
-		t.Fatalf("stalled by task=%v; want stale=%d true and fresh=%d false", got, staleID, freshID)
+	return got
+}
+
+// wantStalled fails unless the task is in the response with an explicit stalled
+// value equal to want.
+func wantStalled(t *testing.T, got map[int64]*bool, id int64, want bool) {
+	t.Helper()
+	v := got[id]
+	if v == nil {
+		t.Fatalf("task %d has no stalled field; want %v", id, want)
+	}
+	if *v != want {
+		t.Fatalf("task %d stalled=%v; want %v", id, *v, want)
 	}
 }
