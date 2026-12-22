@@ -406,9 +406,9 @@ attachment id) is untouched.
 | `decision_record` | write | `key`, `lane`, `reading`, `quote`, `decided_at`, `grounds` | Verified Cloudflare Access operators only; bearer callers receive `operator_required`. The CLI uses the reserved `operator` credential. Same-key retries replay, changed content is refused |
 | `task_order` | write | `task_id`, `words`, `idempotency_key`, optional `target_service` | The recorded order and whether it was a duplicate. Only an operator principal: the `operator` bearer, or an Access operator relaying the operator's words through dots (recorded unverified). Any other caller receives `operator_required`; a task past backlog, unstarted or triage is `order_task_started`; the same key with different words or target service is `order_key_conflict`. An order approves nothing and starts no worker |
 | `task_order_ack` | write | `order_id`, `comment` | The acknowledged order; records `acked_at`, the acker and a task comment and clears the lane wait. A repeat returns the first acknowledgement; a withdrawn order is `order_not_open` |
-| `attachment_list` | read | optional `ref`, `limit` | Immutable attachment metadata |
-| `attachment_get_url` | read | `sha256` | Private presigned URL valid for ten minutes; an archived attachment answers `archived: true` with its `location` and no URL |
-| `attachment_read` | read | `sha256` | The file inline. `image/png`, `image/jpeg`, `image/gif` and `image/webp` come back as image content; one above 1.5 MiB encoded is downscaled to a 1600 px long edge and re-encoded (PNG, or JPEG q85 for a JPEG), a header declaring more than 40 megapixels is refused without decoding, and one that still does not fit is refused. `text/*`, `application/json`, and a generic type named `.md`/`.tsv`/`.csv`/`.txt` come back as text up to 256 KiB, cut at a UTF-8 boundary with a line naming the full size; bytes that are not UTF-8 are refused. Every other type, and every refusal, returns a text block naming `attachment_get_url`. An archived attachment answers `archived: true` with its `location` instead of content |
+| `attachment_list` | read | optional `ref`, `limit` (default 100, max 1000) | Immutable attachment metadata |
+| `attachment_get_url` | read | `sha256` | Private presigned URL valid for ten minutes; an archived attachment answers `archived: true` with its `sha256` and `location` and no URL |
+| `attachment_read` | read | `sha256` | The file inline. `image/png`, `image/jpeg`, `image/gif` and `image/webp` come back as image content; one above 1.5 MiB encoded is downscaled to a 1600 px long edge and re-encoded (PNG, or JPEG q85 for a JPEG), a header declaring more than 40 megapixels is refused without decoding, and one that still does not fit is refused. `text/*`, `application/json`, and a generic type named `.md`/`.tsv`/`.csv`/`.txt` come back as text up to 256 KiB, cut at a UTF-8 boundary with a line naming the full size; bytes that are not UTF-8 are refused. Every other type, and every refusal, returns a text block naming `attachment_get_url`. An archived attachment answers `archived: true` with its `sha256` and `location` instead of content |
 | `attachment_put` | write | `content_base64`, `name`, optional `mime`, `ref` | Upload one private attachment without a server path |
 | `attachment_upload_begin` | write | `name`, `mime`, `size`, `sha256`, optional `ref` | Start a direct upload and return an upload id and presigned PUT URL |
 | `attachment_upload_complete` | write | `upload_id` | Finish a direct upload and return attachment metadata |
@@ -443,8 +443,10 @@ with no control characters.
 Every task result carries `console_url`
 (`https://console.robinco.dev/ui/tasks/<id>`) and, when the task has a YouTrack
 mirror, the readable YouTrack id and URL. Limits are clamped, not rejected:
-`task_search` stops at 50; `task_list`, `task_comments`, `task_events` and
-`changes_since` stop at 100.
+`search_context` defaults to 20 and stops at 100; `task_search` stops at 50;
+`task_list`, `task_comments`, `task_events` and `changes_since` stop at 100;
+`list_documents` and `attachment_list` default to 100 and stop at 1000. A limit
+below 1 uses the default.
 
 ## Field ownership
 
