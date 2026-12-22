@@ -1036,15 +1036,53 @@ type opsAlertPasses interface {
 	EnqueueDeployLagNotices(ctx context.Context, now time.Time) (int, error)
 }
 
-// runOpsAlertPasses runs every operator-desk notice pass once: pending
-// YouTrack write ops, the hk 5056 payload redaction of resolved ops older
-// than 30 days, and deploy lag (hk 3291).
-func runOpsAlertPasses(ctx context.Context, p opsAlertPasses, now time.Time) {
+// Intervals of the payload-redaction pass (hk 6875). A pass that finds less
+// than a full batch waits ytRedactIdleInterval; a full batch means more rows
+// may be waiting, so the next tick runs it again; an error retries after
+// ytRedactRetryInterval.
+const (
+	ytRedactIdleInterval  = time.Hour
+	ytRedactRetryInterval = time.Minute
+)
+
+// ytRedactSchedule is the redaction pass's own due time. It is held in memory
+// and touched only by the alert worker goroutine. The zero value is due at
+// once, so the first tick after process start runs the pass.
+type ytRedactSchedule struct {
+	due time.Time
+}
+
+// runDue reports whether the redaction pass is due at now.
+func (s *ytRedactSchedule) runDue(now time.Time) bool {
+	return !now.Before(s.due)
+}
+
+// settle sets the next due time from the result of a pass run at now.
+func (s *ytRedactSchedule) settle(now time.Time, redacted int64, err error) {
+	switch {
+	case err != nil:
+		s.due = now.Add(ytRedactRetryInterval)
+	case redacted >= store.YTPayloadRedactBatch:
+		s.due = now
+	default:
+		s.due = now.Add(ytRedactIdleInterval)
+	}
+}
+
+// runOpsAlertPasses runs every operator-desk notice pass once, in order:
+// pending YouTrack write ops, the hk 5056 payload redaction of resolved ops
+// older than 30 days, and deploy lag (hk 3291). The first and last passes run
+// on every tick; the redaction runs only when redact says it is due (hk 6875).
+func runOpsAlertPasses(ctx context.Context, p opsAlertPasses, now time.Time, redact *ytRedactSchedule) {
 	if _, err := p.EnqueueYTWriteOpAlerts(ctx, now); err != nil && ctx.Err() == nil {
 		log.Printf("ytwrite.alerts_failed err=%q", err.Error())
 	}
-	if _, err := p.RedactYTPayloads(ctx, now, store.YTPayloadRedactBatch); err != nil && ctx.Err() == nil {
-		log.Printf("ytwrite.payload_redact_failed err=%q", err.Error())
+	if redact.runDue(now) {
+		redacted, err := p.RedactYTPayloads(ctx, now, store.YTPayloadRedactBatch)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("ytwrite.payload_redact_failed err=%q", err.Error())
+		}
+		redact.settle(now, redacted, err)
 	}
 	if _, err := p.EnqueueDeployLagNotices(ctx, now); err != nil && ctx.Err() == nil {
 		log.Printf("deploy_lag.enqueue_failed err=%q", err.Error())
@@ -1058,8 +1096,9 @@ func (w ytOpsAlertWorker) Run(ctx context.Context) {
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var redact ytRedactSchedule
 	for {
-		runOpsAlertPasses(ctx, w.store, time.Now().UTC())
+		runOpsAlertPasses(ctx, w.store, time.Now().UTC(), &redact)
 		select {
 		case <-ctx.Done():
 			return
