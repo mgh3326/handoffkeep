@@ -147,6 +147,7 @@ type boardTask struct {
 	// replaced the needs_decision state. Both feed the console's views.
 	Category         string `json:"category"`
 	AwaitingDecision bool   `json:"awaiting_decision"`
+	Stalled          bool   `json:"stalled"`
 	ParentID         *int64 `json:"parent_id"`
 	// Lifecycle timestamps, null until the task first reaches the stage.
 	StartedAt   *time.Time     `json:"started_at"`
@@ -196,6 +197,7 @@ func projectBoardTask(task store.Task) boardTask {
 		State:            task.State,
 		Category:         task.Category,
 		AwaitingDecision: task.AwaitingDecision,
+		Stalled:          task.Stalled,
 		ParentID:         task.ParentID,
 		StartedAt:        task.StartedAt,
 		CompletedAt:      task.CompletedAt,
@@ -419,6 +421,11 @@ func (h *Handler) boardTasksYouTrack(w http.ResponseWriter, r *http.Request, tim
 	truncated := len(tasks) > limit
 	if truncated {
 		tasks = tasks[:limit]
+	}
+	if err := h.store.MarkTasksStalled(r.Context(), tasks); err != nil {
+		log.Printf("ui.board_stalled_failed err=%q", err)
+		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		return
 	}
 	h.writeBoardTasks(w, r, timing, tasks, truncated, project, issues)
 }
