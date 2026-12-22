@@ -67,6 +67,33 @@ type AttachmentArchive struct {
 	HotDeleted bool      `json:"hot_deleted"`
 }
 
+// AttachmentArchivedError is the server's 410 attachment_archived answer: the
+// blob is archived at Location and hk holds no hot copy. It unwraps to the
+// *HTTPError with status 410 and code attachment_archived.
+type AttachmentArchivedError struct {
+	SHA256   string
+	Location string
+	Err      *HTTPError
+}
+
+func (e *AttachmentArchivedError) Error() string { return e.Err.Error() }
+func (e *AttachmentArchivedError) Unwrap() error { return e.Err }
+
+// archivedAttachmentAnswer is the server's 410 attachment_archived envelope.
+type archivedAttachmentAnswer struct {
+	Error    string `json:"error"`
+	SHA256   string `json:"sha256"`
+	Location string `json:"location"`
+}
+
+func (x archivedAttachmentAnswer) archived(status int) *AttachmentArchivedError {
+	return &AttachmentArchivedError{
+		SHA256:   x.SHA256,
+		Location: x.Location,
+		Err:      &HTTPError{Status: status, Code: x.Error},
+	}
+}
+
 // ArchiveCandidates pages attachments whose referring tasks are all closed,
 // at least seven days ago. limit is the page size (the server defaults to 100
 // and caps at 1000); after is the previous page's Next, empty for the first.
@@ -216,6 +243,12 @@ func (c Client) AttachmentURL(ctx context.Context, sha string) (string, error) {
 	if hktransport.IsRedirectStatus(resp.StatusCode) {
 		return "", t.RedirectError(resp)
 	}
+	if resp.StatusCode == http.StatusGone {
+		var x archivedAttachmentAnswer
+		if e := json.NewDecoder(resp.Body).Decode(&x); e == nil && x.Error == "attachment_archived" {
+			return "", x.archived(resp.StatusCode)
+		}
+	}
 	return "", errors.New("attachment_url_failed")
 }
 
@@ -237,8 +270,11 @@ func (c Client) GetAttachment(ctx context.Context, sha string) (Attachment, io.R
 	}
 	if resp.StatusCode != 200 {
 		defer resp.Body.Close()
-		var x struct{ Error string }
+		var x archivedAttachmentAnswer
 		_ = json.NewDecoder(resp.Body).Decode(&x)
+		if resp.StatusCode == http.StatusGone && x.Error == "attachment_archived" {
+			return Attachment{}, nil, x.archived(resp.StatusCode)
+		}
 		return Attachment{}, nil, &HTTPError{Status: resp.StatusCode, Code: x.Error}
 	}
 	// With the pair configured a 200 text/html that lacks an attachment

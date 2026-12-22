@@ -82,6 +82,9 @@ var exportedAPI = []string{
 	"TaskStateEntry",
 	"TaskStatesSnapshot",
 	// Error helpers and the User-Agent.
+	"AttachmentArchivedError",
+	"AttachmentArchivedError.Error",
+	"AttachmentArchivedError.Unwrap",
 	"CodeStoreOutcomeUnknown",
 	"CodeStoreRetryable",
 	"CodeStoreUnavailable",
