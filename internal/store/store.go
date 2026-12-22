@@ -979,8 +979,9 @@ func open(ctx context.Context, url string, registry []migration) (*Store, error)
 
 func openFloored(ctx context.Context, url string, registry []migration, floor int32) (*Store, error) {
 	if strings.HasPrefix(url, "mysql://") {
-		// database/sql has no default connection cap, so the lease count alone
-		// cannot exhaust it.
+		// The MySQL pool is capped at mysqlMaxOpenConns (openMySQLPoolDSN), a
+		// constant at or above workerPoolFloor, so the session-lock leases
+		// cannot exhaust it and the pool needs no floor of its own.
 		return openMySQL(ctx, url)
 	}
 	if !strings.HasPrefix(url, "postgres://") && !strings.HasPrefix(url, "postgresql://") {
