@@ -110,6 +110,9 @@ lane. Unseen rows carry a dot and seen rows are dimmed; a truncated list says
 
 The work list follows execution. The header holds the project `select`; the
 tabs are 내 차례 (default), 진행 중, 대기, 완료 and 전체, each with a live count.
+내 차례에는 결정 대기(`awaiting_decision`), 진행 중인 작업의 열린 결정 요청,
+종결되지 않은 `decide` 작업, 그리고 서버가 멈춤으로 표시한 작업만 나온다.
+`backlog`와 `unstarted` 상태만으로는 내 차례에 들어가지 않는다.
 Filters (검색, 레인, 종류, 상태, 우선순위 ≥) sit in a `<details>` sheet below
 1024px and are inline above it; active filters can be removed one by one. The
 URL carries `project`, `view` and the filters, and `/ui/queue` redirects here.

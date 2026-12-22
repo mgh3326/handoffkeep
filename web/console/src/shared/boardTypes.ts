@@ -135,6 +135,8 @@ export type BoardTask = {
   /** true when the task is awaiting an operator decision — orthogonal to
    * the work state. Absent on pre-hierarchy servers (treat as false). */
   awaiting_decision?: boolean;
+  /** Server-derived stalled state. Absent on older servers; treat as false. */
+  stalled?: boolean;
   /** Parent task id; null when no parent; absent on pre-hierarchy servers. */
   parent_id?: number | null;
   priority: number;

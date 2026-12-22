@@ -126,6 +126,12 @@ func (s *Store) markStalled(ctx context.Context, q poolQuerier, xs []Task, now t
 	return rows.Err()
 }
 
+// MarkTasksStalled applies the server's stalled rule to a caller-provided page.
+// It is for joined read paths that do not use ListTasksFiltered.
+func (s *Store) MarkTasksStalled(ctx context.Context, tasks []Task) error {
+	return s.markStalled(ctx, s.db(), tasks, time.Now().UTC())
+}
+
 // SweepCandidate is one backlog task the sweep parks.
 type SweepCandidate struct {
 	ID        int64     `json:"id"`

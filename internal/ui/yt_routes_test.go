@@ -203,6 +203,33 @@ func TestYouTrackBoardReadsIssuesAndJoinsHK(t *testing.T) {
 	}
 }
 
+func TestYouTrackBoardIncludesStalledAfterJoiningIssueFields(t *testing.T) {
+	f := newYTRouteFixture(t)
+	stale := f.task(t, "old task")
+	fresh := f.task(t, "new task")
+	f.exec(t, `UPDATE tasks SET created_at=now()-interval '30 days' WHERE id=$1`, stale.ID)
+	f.fake.set(
+		ytIssue("2-1", stale.ID, "old task", "reviewing", "handoffkeep", 2),
+		ytIssue("2-2", fresh.ID, "new task", "reviewing", "handoffkeep", 2),
+	)
+	rec := httptest.NewRecorder()
+	f.h.boardTasks(rec, httptest.NewRequest(http.MethodGet, "/ui/api/board/tasks?limit=20", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var response boardTasksResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	got := map[int64]bool{}
+	for _, task := range response.Tasks {
+		got[task.ID] = task.Stalled
+	}
+	if response.Source != taskSourceYouTrack || len(got) != 2 || !got[stale.ID] || got[fresh.ID] {
+		t.Fatalf("source=%q stalled by task=%v; want stale=%d true and fresh=%d false", response.Source, got, stale.ID, fresh.ID)
+	}
+}
+
 func TestYouTrackWorkStatusReadsIssues(t *testing.T) {
 	f := newYTRouteFixture(t)
 	task := f.task(t, "hk title")
