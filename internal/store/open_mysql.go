@@ -14,6 +14,8 @@ import (
 // brewdial. The worst moment is a blue-green swap: two services of two colours
 // each is 4 pools, and 4 x 40 = 160 leaves 40 for the other clients. A caller
 // over the cap waits for a free connection under its own context.
+// This budget holds only when every running serve process has the cap; it does
+// not hold during the first rollout from, or a rollback to, a release without it.
 //
 // mysqlMaxOpenConns stays at or above workerPoolFloor. A request path must not
 // hold one pooled connection while it asks for a second: a full pool of such
