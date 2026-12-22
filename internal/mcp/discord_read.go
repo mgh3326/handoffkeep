@@ -174,7 +174,7 @@ func registerDiscordReadTools(s *gmcp.Server, cfg DiscordReadConfig) {
 		}
 		return discordReadResult(result, "", nil)
 	}
-	gmcp.AddTool(s, &gmcp.Tool{Name: "discord_read_channel", Description: discordReadNotice + " Reads messages from an allowlisted channel. In after mode, next_after is the newest returned message id; use it to continue paging.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
+	gmcp.AddTool(s, &gmcp.Tool{Name: "discord_read_channel", Description: discordReadNotice + " Reads messages from an allowlisted channel. In after mode, next_after is the newest returned message id; use it to continue paging. In every other mode, pass next_before as before to read older messages. truncated: true means messages were left out, or, on one message, that its content was cut. A failure comes back in the result as error, for example discord_channel_not_allowed or discord_unavailable.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
 		ChannelID string `json:"channel_id" jsonschema:"Required. Discord channel id from discord_list_channels."`
 		Limit     int    `json:"limit,omitempty" jsonschema:"Optional. Message count, default 50 and maximum 100."`
 		Before    string `json:"before,omitempty" jsonschema:"Optional. Return messages before this Discord message id; mutually exclusive with after."`
@@ -182,7 +182,7 @@ func registerDiscordReadTools(s *gmcp.Server, cfg DiscordReadConfig) {
 	}) (*gmcp.CallToolResult, any, error) {
 		return read(ctx, x.ChannelID, x.Limit, x.Before, x.After, false)
 	})
-	gmcp.AddTool(s, &gmcp.Tool{Name: "discord_read_thread", Description: discordReadNotice + " Reads messages from a thread whose parent channel is allowlisted.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
+	gmcp.AddTool(s, &gmcp.Tool{Name: "discord_read_thread", Description: discordReadNotice + " Reads messages from a thread whose parent channel is allowlisted. Paging, truncated and error work as in discord_read_channel.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
 		ThreadID string `json:"thread_id" jsonschema:"Required. Discord thread id; its parent channel must be allowlisted."`
 		Limit    int    `json:"limit,omitempty" jsonschema:"Optional. Message count, default 50 and maximum 100."`
 		Before   string `json:"before,omitempty" jsonschema:"Optional. Return messages before this Discord message id; mutually exclusive with after."`
