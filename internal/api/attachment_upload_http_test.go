@@ -80,6 +80,8 @@ type uploadDB struct {
 	uploads map[string]store.AttachmentUpload
 	// candidates is the archivable shas this fake answers, lowest task first.
 	candidates []store.AttachmentArchiveCandidate
+	// lastListLimit is the limit the last ListAttachments call received.
+	lastListLimit int
 }
 
 func (d *uploadDB) GetAttachment(_ context.Context, sha string) (store.Attachment, bool, error) {
@@ -169,7 +171,8 @@ func (d *uploadDB) MarkAttachmentHotDeleted(_ context.Context, sha string, now t
 	}
 	return nil
 }
-func (d *uploadDB) ListAttachments(_ context.Context, kind, id string, _ int) ([]store.Attachment, error) {
+func (d *uploadDB) ListAttachments(_ context.Context, kind, id string, limit int) ([]store.Attachment, error) {
+	d.lastListLimit = limit
 	out := []store.Attachment{}
 	for _, x := range d.rows {
 		if kind == "" || (x.RefKind == kind && x.RefID == id) {

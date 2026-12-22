@@ -2540,7 +2540,25 @@ func (s Server) attachments(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.auth(w, r); !ok {
 		return
 	}
-	xs, e := s.Service.ListAttachments(r.Context(), r.URL.Query().Get("ref"), 100)
+	limit := 100
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_context")
+			return
+		}
+		// Unlike queryLimit, a limit below 1 is the default here: released stdio
+		// clients send limit=0 today and must keep working. Above the maximum is
+		// clamped.
+		if n < 1 {
+			n = 100
+		}
+		if n > 1000 {
+			n = 1000
+		}
+		limit = n
+	}
+	xs, e := s.Service.ListAttachments(r.Context(), r.URL.Query().Get("ref"), limit)
 	if e != nil {
 		appErr(w, r, e)
 		return
