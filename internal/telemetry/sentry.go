@@ -215,6 +215,7 @@ func (m *Monitor) trace(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		received := r
 		hub := sentry.NewHub(m.client, sentry.NewScope())
 		hub.Scope().SetTag("request_id", RequestID(r.Context()))
 		tx := sentry.StartTransaction(sentry.SetHubOnContext(r.Context(), hub), transactionName(r.Method, routePattern(next, r)),
@@ -253,6 +254,9 @@ func (m *Monitor) trace(next http.Handler) http.Handler {
 		})
 		defer func() {
 			panicked := recover()
+			if r.Pattern != "" {
+				received.Pattern = r.Pattern
+			}
 			// http.ErrAbortHandler is net/http's deliberate abort (e.g. a
 			// streaming client went away), not a server error.
 			aborted := panicked == http.ErrAbortHandler

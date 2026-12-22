@@ -6,9 +6,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/getsentry/sentry-go"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 func metricsMonitor(t *testing.T) *Monitor {
@@ -192,13 +197,17 @@ func TestRequestMetricsSkipPathsAndFlush(t *testing.T) {
 	}
 }
 
+// plainReader hides strings.Reader's WriteTo so io.Copy reaches the
+// ResponseWriter's ReadFrom path instead of copying through Write.
+type plainReader struct{ io.Reader }
+
 func TestRequestMetricsReadFromCapturesErrorCode(t *testing.T) {
 	monitor := metricsMonitor(t)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/copy", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
-		_, _ = io.Copy(w, strings.NewReader(`{"error":"copied_code"}`))
+		_, _ = io.Copy(w, plainReader{strings.NewReader(`{"error":"copied_code"}`)})
 	})
 	server := httptest.NewServer(monitor.Handler(mux))
 	defer server.Close()
@@ -233,20 +242,89 @@ func TestRequestMetricsAbortHandlerIsNot500(t *testing.T) {
 	}
 }
 
-func TestRequestMetricsUsesServedRoutePattern(t *testing.T) {
-	monitor := metricsMonitor(t)
-	mux := http.NewServeMux()
-	mux.HandleFunc("/ui/", func(w http.ResponseWriter, r *http.Request) {
-		r.Pattern = "/ui/tasks/{id}"
-		w.WriteHeader(http.StatusOK)
-	})
-	serveRequest(monitor.Handler(mux), http.MethodGet, "/ui/tasks/123")
-	body := metricsText(monitor)
-	if !strings.Contains(body, `handoffkeep_http_requests_total{method="GET",route="/ui/tasks/{id}",status="200"} 1`) {
-		t.Fatalf("served UI route template not recorded:\n%s", body)
+// routeMetricsMonitor builds a monitor with the chosen tracers on. The Sentry
+// transport and OTLP exporter are in-memory or inert, so no network is used.
+func routeMetricsMonitor(t *testing.T, sentryOn, otlpOn bool) *Monitor {
+	t.Helper()
+	var transport sentry.Transport
+	var spans sdktrace.SpanExporter
+	if sentryOn {
+		dsn := (&url.URL{Scheme: "https", Host: strings.ToLower(strings.ReplaceAll(t.Name(), "/", "-")), User: url.User("test"), Path: "/1"}).String()
+		t.Setenv("HANDOFFKEEP_SENTRY_DSN", dsn)
+		t.Setenv("HANDOFFKEEP_SENTRY_ENV", "test")
+		t.Setenv("HANDOFFKEEP_SENTRY_TRACES_SAMPLE_RATE", "1")
+		transport = &testTransport{}
+	} else {
+		t.Setenv("HANDOFFKEEP_SENTRY_DSN", "")
 	}
-	if strings.Contains(body, `route="/ui/"`) || strings.Contains(body, "/ui/tasks/123") {
-		t.Fatalf("coarse or raw UI route recorded:\n%s", body)
+	if otlpOn {
+		t.Setenv("HANDOFFKEEP_OTLP_ENDPOINT", "https://otlp.example.test/otlp")
+		t.Setenv("HANDOFFKEEP_OTLP_INSTANCE_ID", "123")
+		t.Setenv("HANDOFFKEEP_OTLP_TOKEN", "test-token")
+		t.Setenv("HANDOFFKEEP_OTLP_SAMPLE_RATE", "1")
+		t.Setenv("HANDOFFKEEP_OTLP_ROUTES", "")
+		spans = tracetest.NewInMemoryExporter()
+	} else {
+		t.Setenv("HANDOFFKEEP_OTLP_ENDPOINT", "")
+	}
+	monitor, err := monitorFromEnv("test-revision", transport, spans)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(monitor.Close)
+	return monitor
+}
+
+func TestRequestMetricsUsesServedRoutePattern(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		sentryOn bool
+		otlpOn   bool
+	}{
+		{"no tracer", false, false},
+		{"sentry", true, false},
+		{"otlp", false, true},
+		{"both", true, true},
+	} {
+		for _, panicCase := range []struct {
+			name   string
+			panics bool
+		}{
+			{"ok", false},
+			{"panic", true},
+		} {
+			t.Run(tc.name+"/"+panicCase.name, func(t *testing.T) {
+				monitor := routeMetricsMonitor(t, tc.sentryOn, tc.otlpOn)
+				mux := http.NewServeMux()
+				mux.HandleFunc("/ui/", func(w http.ResponseWriter, r *http.Request) {
+					r.Pattern = "/ui/tasks/{id}"
+					if panicCase.panics {
+						panic("boom")
+					}
+					w.WriteHeader(http.StatusOK)
+				})
+				h := monitor.Handler(mux)
+				if panicCase.panics {
+					panicked, _ := servePanic(h, http.MethodGet, "/ui/tasks/123")
+					if panicked != "boom" {
+						t.Fatalf("panic propagated as %v, want boom", panicked)
+					}
+				} else {
+					serveRequest(h, http.MethodGet, "/ui/tasks/123")
+				}
+				body := metricsText(monitor)
+				status := "200"
+				if panicCase.panics {
+					status = "500"
+				}
+				if !strings.Contains(body, `handoffkeep_http_requests_total{method="GET",route="/ui/tasks/{id}",status="`+status+`"} 1`) {
+					t.Fatalf("served UI route template not recorded:\n%s", body)
+				}
+				if strings.Contains(body, `route="/ui/"`) || strings.Contains(body, "/ui/tasks/123") {
+					t.Fatalf("coarse or raw UI route recorded:\n%s", body)
+				}
+			})
+		}
 	}
 }
 
