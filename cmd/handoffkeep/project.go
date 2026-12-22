@@ -23,7 +23,7 @@ const (
 // event; "tasks projects" lists the server-configured vocabulary and
 // "tasks projects add <name>" extends it. There is no actor flag: the server
 // takes the event's "by" from the bearer token identity.
-func taskProjectCmd(args []string, out io.Writer) error {
+func taskProjectCmd(args []string, out, errout io.Writer) error {
 	fs := flag.NewFlagSet("tasks "+args[0], flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	c := remoteClient(fs)
@@ -109,11 +109,18 @@ func taskProjectCmd(args []string, out io.Writer) error {
 			return printJSON(out, map[string]any{"projects": names})
 		}
 		if fs.NArg() == 2 && fs.Arg(0) == "add" {
-			created, err := c.AddTaskProject(ctx, fs.Arg(1))
+			created, youtrack, err := c.AddTaskProject(ctx, fs.Arg(1))
 			if err != nil {
 				return err
 			}
-			return printJSON(out, map[string]any{"name": fs.Arg(1), "created": created})
+			answer := map[string]any{"name": fs.Arg(1), "created": created}
+			if youtrack != "" {
+				answer["youtrack"] = youtrack
+				if youtrack == store.TaskProjectYouTrackUnmapped {
+					fmt.Fprintln(errout, "comments on the project's tasks are refused until it is mapped.")
+				}
+			}
+			return printJSON(out, answer)
 		}
 		return errors.New(projectsUsage)
 	default:

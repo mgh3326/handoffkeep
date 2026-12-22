@@ -139,6 +139,45 @@ func TestTaskProjectsVocabularyAPI(t *testing.T) {
 	}
 }
 
+// POST /v1/tasks/projects answers youtrack mapped|unmapped from the exact
+// youtrack_projects row, including on created=false, without the OTHER fallback.
+func TestTaskProjectsCreateYouTrackMappingAPI(t *testing.T) {
+	h, st := relaneAPIServer(t)
+	ctx := context.Background()
+	code, out := projectRequest(t, h.URL, http.MethodPost, "/v1/tasks/projects", "tok", map[string]any{"name": "map-vocab"})
+	if code != 201 || out["created"] != true || out["youtrack"] != store.TaskProjectYouTrackUnmapped {
+		t.Fatalf("unmapped create code=%d body=%v", code, out)
+	}
+	// A pre-existing mapping is reported on the create (created=true).
+	if err := st.PutYouTrackProject(ctx, store.YouTrackProject{HKProject: "pre-mapped-vocab", ProjectID: "0-pre", ShortName: "PM"}); err != nil {
+		t.Fatal(err)
+	}
+	code, out = projectRequest(t, h.URL, http.MethodPost, "/v1/tasks/projects", "tok", map[string]any{"name": "pre-mapped-vocab"})
+	if code != 201 || out["created"] != true || out["youtrack"] != store.TaskProjectYouTrackMapped {
+		t.Fatalf("mapped create code=%d body=%v", code, out)
+	}
+	if err := st.PutYouTrackProject(ctx, store.YouTrackProject{HKProject: "map-vocab", ProjectID: "0-map", ShortName: "MV"}); err != nil {
+		t.Fatal(err)
+	}
+	code, out = projectRequest(t, h.URL, http.MethodPost, "/v1/tasks/projects", "tok", map[string]any{"name": "map-vocab"})
+	if code != 200 || out["created"] != false || out["youtrack"] != store.TaskProjectYouTrackMapped {
+		t.Fatalf("mapped re-add code=%d body=%v", code, out)
+	}
+	// Another hk project does not inherit the OTHER row's mapping.
+	if err := st.PutYouTrackProject(ctx, store.YouTrackProject{HKProject: "other", ProjectID: "0-other", ShortName: "OT"}); err != nil {
+		t.Fatal(err)
+	}
+	code, out = projectRequest(t, h.URL, http.MethodPost, "/v1/tasks/projects", "tok", map[string]any{"name": "map-other-vocab"})
+	if code != 201 || out["created"] != true || out["youtrack"] != store.TaskProjectYouTrackUnmapped {
+		t.Fatalf("OTHER fallback leaked into answer code=%d body=%v", code, out)
+	}
+	// The seeded handoffkeep YouTrack row has a short name but no project id.
+	code, out = projectRequest(t, h.URL, http.MethodPost, "/v1/tasks/projects", "tok", map[string]any{"name": "handoffkeep"})
+	if code != 200 || out["created"] != false || out["youtrack"] != store.TaskProjectYouTrackUnmapped {
+		t.Fatalf("row without project id answer code=%d body=%v", code, out)
+	}
+}
+
 func projectStr(v string) *string { return &v }
 
 // ?project=<p> narrows the list; ?project= selects the legacy NULL bucket.

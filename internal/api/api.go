@@ -398,8 +398,16 @@ func (s Service) SetTaskCloseRule(ctx context.Context, id int64, rule, client, n
 func (s Service) ListTaskProjects(ctx context.Context) ([]string, error) {
 	return s.Store.ListTaskProjects(ctx)
 }
-func (s Service) AddTaskProject(ctx context.Context, client, name string) (bool, error) {
-	return s.Store.AddTaskProject(ctx, name, client)
+func (s Service) AddTaskProject(ctx context.Context, client, name string) (bool, string, error) {
+	created, err := s.Store.AddTaskProject(ctx, name, client)
+	if err != nil {
+		return false, "", err
+	}
+	youtrack, err := s.Store.TaskProjectYouTrackState(ctx, name)
+	if err != nil {
+		return false, "", err
+	}
+	return created, youtrack, nil
 }
 func (s Service) ListTasks(ctx context.Context, lane, state, parentLane string, project, area *string, limit int) ([]store.Task, error) {
 	return s.Store.ListTasks(ctx, lane, state, parentLane, project, area, limit)
@@ -1103,7 +1111,9 @@ func (s Server) taskProjectsList(w http.ResponseWriter, r *http.Request) {
 }
 
 // taskProjectsCreate extends the project vocabulary by one name. Re-adding
-// an existing name is an idempotent 200 rather than a conflict.
+// an existing name is an idempotent 200 rather than a conflict. The answer
+// names whether the exact youtrack_projects row has a project id and short
+// name: youtrack is "mapped" or "unmapped".
 func (s Server) taskProjectsCreate(w http.ResponseWriter, r *http.Request) {
 	client, ok := s.auth(w, r)
 	if !ok {
@@ -1117,7 +1127,7 @@ func (s Server) taskProjectsCreate(w http.ResponseWriter, r *http.Request) {
 		appErr(w, r, err)
 		return
 	}
-	created, err := s.Service.AddTaskProject(r.Context(), client, input.Name)
+	created, youtrack, err := s.Service.AddTaskProject(r.Context(), client, input.Name)
 	if err != nil {
 		appErr(w, r, err)
 		return
@@ -1126,7 +1136,7 @@ func (s Server) taskProjectsCreate(w http.ResponseWriter, r *http.Request) {
 	if created {
 		status = http.StatusCreated
 	}
-	jsonOut(w, status, map[string]any{"name": input.Name, "created": created})
+	jsonOut(w, status, map[string]any{"name": input.Name, "created": created, "youtrack": youtrack})
 }
 
 // taskProject reclassifies one task inside the configured vocabulary and

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -862,5 +863,282 @@ func TestLaneCheckTriageStaleIsInTheHashes(t *testing.T) {
 	}
 	if laneCheckLookHash(stale) == laneCheckLookHash(nil) {
 		t.Fatal("the look hash ignores triage_stale")
+	}
+}
+
+// laneCheckInsertIntent puts a yt_issue_intents row at the given instant.
+func laneCheckInsertIntent(t *testing.T, s *Store, taskID int64, at time.Time) {
+	t.Helper()
+	if _, err := s.db().Exec(context.Background(), s.q(
+		`INSERT INTO yt_issue_intents(task_id,tenant,recorded_at) VALUES($1,$2,$3)`,
+		`INSERT INTO yt_issue_intents(task_id,tenant,recorded_at) VALUES(?,?,?)`), taskID, ytcTenant, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// laneCheckInsertBinding puts a yt_task_bindings row naming projectID.
+func laneCheckInsertBinding(t *testing.T, s *Store, taskID int64, projectID string, at time.Time) {
+	t.Helper()
+	if _, err := s.db().Exec(context.Background(), s.q(
+		`INSERT INTO yt_task_bindings(task_id,tenant,issue_id,project_id,bound_by,bound_at) VALUES($1,$2,$3,$4,'tester',$5)`,
+		`INSERT INTO yt_task_bindings(task_id,tenant,issue_id,project_id,bound_by,bound_at) VALUES(?,?,?,?,'tester',?)`),
+		taskID, ytcTenant, fmt.Sprintf("2-%d", taskID), projectID, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// laneCheckCommentsIntake files a task with no project, which CreateTask
+// refuses; intake still allows it.
+func laneCheckCommentsIntake(t *testing.T, s *Store, ref, title string) Task {
+	t.Helper()
+	x, created, err := s.IntakeTask(context.Background(), IntakeInput{
+		Source: "lane-check-comments", SourceRef: ref, Title: title, CreatedBy: "tester",
+	})
+	if err != nil || !created {
+		t.Fatalf("intake %s: created=%t err=%v", ref, created, err)
+	}
+	return x
+}
+
+type laneCheckCommentsFixture struct {
+	want        []int64
+	youngTaskID int64
+}
+
+// laneCheckCommentsBlockedFixture seeds the comments_blocked matrix and leaves
+// comments authority in YouTrack with the comments and issues modes on.
+func laneCheckCommentsBlockedFixture(t *testing.T, s *Store, now time.Time) laneCheckCommentsFixture {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := s.SetProjectDesignLane(ctx, "handoffkeep", "handoffkeep-design", "tester", "comments blocked test"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []struct{ name, ytID, short string }{
+		{"cb-mapped", "0-cb-mapped", "CM"},
+		{"cb-other", "0-cb-other", "CO"},
+	} {
+		if _, err := s.AddTaskProject(ctx, p.name, "tester"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutYouTrackProject(ctx, YouTrackProject{HKProject: p.name, ProjectID: p.ytID, ShortName: p.short}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldAt := now.Add(-laneCheckCommentsBlockedAge - time.Minute)
+	youngAt := now.Add(-laneCheckCommentsBlockedAge + time.Minute)
+
+	oldIntent := laneCheckTask(t, s, "cb-mapped", "task-lane", "old issue intent", 3)
+	laneCheckInsertIntent(t, s, oldIntent.ID, oldAt)
+	youngIntent := laneCheckTask(t, s, "cb-mapped", "task-lane", "young issue intent", 3)
+	laneCheckInsertIntent(t, s, youngIntent.ID, youngAt)
+	mismatch := laneCheckTask(t, s, "cb-mapped", "task-lane", "binding in another project", 3)
+	laneCheckInsertBinding(t, s, mismatch.ID, "0-cb-other", oldAt)
+	agreeing := laneCheckTask(t, s, "cb-mapped", "task-lane", "agreeing binding", 3)
+	laneCheckInsertBinding(t, s, agreeing.ID, "0-cb-mapped", oldAt)
+	emptyUnmapped := laneCheckCommentsIntake(t, s, "comments-empty-unmapped", "empty project bound to unmapped")
+	laneCheckInsertBinding(t, s, emptyUnmapped.ID, "0-cb-unmapped", oldAt)
+	emptyMapped := laneCheckCommentsIntake(t, s, "comments-empty-mapped", "empty project bound to mapped")
+	laneCheckInsertBinding(t, s, emptyMapped.ID, "0-cb-mapped", oldAt)
+
+	terminal := laneCheckTask(t, s, "cb-mapped", "task-lane", "terminal task with old intent", 3)
+	if _, err := s.TransitionTaskWith(ctx, terminal.ID, TransitionInput{To: StateDropped, By: "tester", Note: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	laneCheckInsertIntent(t, s, terminal.ID, oldAt)
+	discussion, created, err := s.IntakeServiceTask(ctx, MCPServiceDots, IntakeInput{
+		Source: "lane-check-comments", SourceRef: "comments-discussion", Title: "discussion task with old intent",
+		Lane: LaneDiscussion, Discussion: true, CreatedBy: "tester",
+	})
+	if err != nil || !created {
+		t.Fatalf("discussion intake: created=%t err=%v", created, err)
+	}
+	laneCheckInsertIntent(t, s, discussion.ID, oldAt)
+
+	s.SetYTCommentsMode(YTCommentsOn)
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	if _, _, err := s.SetYTAuthority(ctx, []YTAuthorityKind{YTAuthorityComments}, YTAuthorityYouTrack, "operator", "comments_blocked test"); err != nil {
+		t.Fatal(err)
+	}
+	want := []int64{oldIntent.ID, mismatch.ID, emptyMapped.ID}
+	slices.Sort(want)
+	return laneCheckCommentsFixture{want: want, youngTaskID: youngIntent.ID}
+}
+
+// laneCheckCommentsBlockedAssert checks the matrix and each authority/mode
+// gate; it restores authority YouTrack and both modes on after the off cases.
+func laneCheckCommentsBlockedAssert(t *testing.T, s *Store, now time.Time, want []int64) {
+	t.Helper()
+	ctx := context.Background()
+	got := func(lane string) []int64 {
+		return laneCheckFinding(laneCheckFindings(t, s, lane, now), LaneFindingCommentsBlocked).TaskIDs
+	}
+	if ids := got("handoffkeep-design"); !slices.Equal(ids, want) {
+		t.Fatalf("comments_blocked ids = %v, want %v", ids, want)
+	}
+	if ids := got(OperatorDeskLane); len(ids) != 0 {
+		t.Fatalf("operator-desk comments_blocked ids = %v, want none while handoffkeep-design owns it", ids)
+	}
+	if ids := laneCheckFinding(laneCheckFindings(t, s, "handoffkeep-design", now), LaneFindingRoomToRun).TaskIDs; len(ids) != 0 {
+		t.Fatalf("room_to_run = %v, want none (comments_blocked is not part of it)", ids)
+	}
+	// Comments authority hk gives no finding.
+	if _, _, err := s.SetYTAuthority(ctx, []YTAuthorityKind{YTAuthorityComments}, YTAuthorityHK, "operator", "comments_blocked rollback"); err != nil {
+		t.Fatal(err)
+	}
+	if ids := got("handoffkeep-design"); len(ids) != 0 {
+		t.Fatalf("comments_blocked under authority hk = %v, want none", ids)
+	}
+	if _, _, err := s.SetYTAuthority(ctx, []YTAuthorityKind{YTAuthorityComments}, YTAuthorityYouTrack, "operator", "comments_blocked back"); err != nil {
+		t.Fatal(err)
+	}
+	if ids := got("handoffkeep-design"); !slices.Equal(ids, want) {
+		t.Fatalf("comments_blocked after returning to YouTrack authority = %v, want %v", ids, want)
+	}
+	// Comments mode off gives no finding.
+	s.SetYTCommentsMode(YTCommentsOff)
+	if ids := got("handoffkeep-design"); len(ids) != 0 {
+		t.Fatalf("comments_blocked with comments mode off = %v, want none", ids)
+	}
+	s.SetYTCommentsMode(YTCommentsOn)
+	// Issues mode off gives no finding.
+	s.SetYTIssuesMode(YTIssuesOff, "")
+	if ids := got("handoffkeep-design"); len(ids) != 0 {
+		t.Fatalf("comments_blocked with issues mode off = %v, want none", ids)
+	}
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	if ids := got("handoffkeep-design"); !slices.Equal(ids, want) {
+		t.Fatalf("comments_blocked with both modes on = %v, want %v", ids, want)
+	}
+}
+
+// TestLaneCheckCommentsBlocked pins the finding matrix and the authority/mode
+// gates: an old intent and a mismatched binding are listed, a young intent and
+// an agreeing binding are not, an empty project bound to an unmapped YouTrack
+// project is not, terminal and discussion tasks are not.
+func TestLaneCheckCommentsBlocked(t *testing.T) {
+	s := schemaStore(t, "lane_comments_blocked")
+	now := time.Now().UTC()
+	fix := laneCheckCommentsBlockedFixture(t, s, now)
+	laneCheckCommentsBlockedAssert(t, s, now, fix.want)
+}
+
+// TestLaneCheckCommentsBlockedOwner pins that only handoffkeep's design lane
+// sees the finding, and operator-desk when handoffkeep has no design lane or
+// names operator-desk; the task's project and lane play no part.
+func TestLaneCheckCommentsBlockedOwner(t *testing.T) {
+	ctx := context.Background()
+	s := schemaStore(t, "lane_comments_owner")
+	now := time.Now().UTC()
+	if _, err := s.SetProjectDesignLane(ctx, "handoffkeep", "handoffkeep-design", "tester", "owner test"); err != nil {
+		t.Fatal(err)
+	}
+	laneCheckFixture(t, s, "other-owner-project", "other-design")
+	task := laneCheckTask(t, s, "other-owner-project", "task-lane", "blocked regardless of task lane", 3)
+	laneCheckInsertIntent(t, s, task.ID, now.Add(-laneCheckCommentsBlockedAge-time.Minute))
+	s.SetYTCommentsMode(YTCommentsOn)
+	s.SetYTIssuesMode(YTIssuesOn, ytcTenant)
+	if _, _, err := s.SetYTAuthority(ctx, []YTAuthorityKind{YTAuthorityComments}, YTAuthorityYouTrack, "operator", "owner test"); err != nil {
+		t.Fatal(err)
+	}
+	find := func(lane string) []int64 {
+		return laneCheckFinding(laneCheckFindings(t, s, lane, now), LaneFindingCommentsBlocked).TaskIDs
+	}
+	if ids := find("handoffkeep-design"); !slices.Equal(ids, []int64{task.ID}) {
+		t.Fatalf("handoffkeep-design comments_blocked = %v, want [%d]", ids, task.ID)
+	}
+	for _, lane := range []string{"other-design", OperatorDeskLane} {
+		if ids := find(lane); len(ids) != 0 {
+			t.Fatalf("%s comments_blocked = %v, want none", lane, ids)
+		}
+	}
+	if _, err := s.SetProjectDesignLane(ctx, "handoffkeep", "", "tester", "owner cleared"); err != nil {
+		t.Fatal(err)
+	}
+	if ids := find(OperatorDeskLane); !slices.Equal(ids, []int64{task.ID}) {
+		t.Fatalf("operator-desk comments_blocked without handoffkeep lane = %v, want [%d]", ids, task.ID)
+	}
+	if ids := find("handoffkeep-design"); len(ids) != 0 {
+		t.Fatalf("handoffkeep-design comments_blocked after clearing = %v, want none", ids)
+	}
+	if _, err := s.SetProjectDesignLane(ctx, "handoffkeep", OperatorDeskLane, "tester", "owner operator-desk"); err != nil {
+		t.Fatal(err)
+	}
+	if ids := find(OperatorDeskLane); !slices.Equal(ids, []int64{task.ID}) {
+		t.Fatalf("operator-desk comments_blocked with operator-desk lane = %v, want [%d]", ids, task.ID)
+	}
+	if ids := find("other-design"); len(ids) != 0 {
+		t.Fatalf("other-design comments_blocked = %v, want none", ids)
+	}
+}
+
+// TestLaneCheckCommentsBlockedNoticeText: the comments_blocked line follows
+// the other findings, lists up to ten ids, and carries its one fixed hint.
+func TestLaneCheckCommentsBlockedNoticeText(t *testing.T) {
+	ids := make([]int64, 12)
+	for i := range ids {
+		ids[i] = int64(i + 1)
+	}
+	c := LaneCheck{Lane: "handoffkeep-design", NoticeEventID: "lanecheck-handoffkeep-design-x", Findings: []LaneCheckFinding{
+		{Name: LaneFindingWaitCleared, TaskIDs: []int64{4}},
+		{Name: LaneFindingCommentsBlocked, TaskIDs: ids},
+	}}
+	text := LaneCheckNoticeText(c)
+	if !strings.Contains(text, "; comments_blocked: 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 (12) "+laneCheckCommentsBlockedFix) {
+		t.Fatalf("text = %q", text)
+	}
+	if strings.Contains(text, "11, 12") {
+		t.Fatalf("list cap exceeded: %q", text)
+	}
+	if strings.Index(text, "wait_cleared") > strings.Index(text, "comments_blocked") {
+		t.Fatalf("comments_blocked is not after wait_cleared: %q", text)
+	}
+	if !strings.Contains(text, "[fix: map the hk project with youtrack projects put, or move the issue]") {
+		t.Fatalf("hint missing: %q", text)
+	}
+	if strings.Contains(text, "\n") {
+		t.Fatalf("notice is not one line: %q", text)
+	}
+	if laneCheckHash([]LaneCheckFinding{{Name: LaneFindingCommentsBlocked, TaskIDs: []int64{3}}}) == laneCheckHash(nil) {
+		t.Fatal("the findings hash ignores comments_blocked")
+	}
+	if laneCheckLookHash([]LaneCheckFinding{{Name: LaneFindingCommentsBlocked, TaskIDs: []int64{3}}}) == laneCheckLookHash(nil) {
+		t.Fatal("the look hash ignores comments_blocked")
+	}
+}
+
+// TestLaneCheckCommentsBlockedLookSilencesUntilIDsChange: a look at the
+// notice silences the finding, and a new id re-notices even inside the bucket.
+func TestLaneCheckCommentsBlockedLookSilencesUntilIDsChange(t *testing.T) {
+	ctx := context.Background()
+	s := schemaStore(t, "lane_comments_look")
+	now := time.Now().UTC()
+	fix := laneCheckCommentsBlockedFixture(t, s, now)
+	if wrote, err := s.RunLaneCheck(ctx, now); err != nil || wrote != 1 {
+		t.Fatalf("first RunLaneCheck = %d, %v; want 1", wrote, err)
+	}
+	cur := laneCheckFindings(t, s, "handoffkeep-design", now)
+	if got := laneCheckFinding(cur, LaneFindingCommentsBlocked).TaskIDs; !slices.Equal(got, fix.want) {
+		t.Fatalf("comments_blocked = %v, want %v", got, fix.want)
+	}
+	if _, changed, err := s.RecordLaneLook(ctx, "handoffkeep-design", cur.NoticeEventID, "looked", "handoffkeep-design", now); err != nil || !changed {
+		t.Fatalf("look changed=%t err=%v", changed, err)
+	}
+	if wrote, err := s.RunLaneCheck(ctx, now); err != nil || wrote != 0 {
+		t.Fatalf("RunLaneCheck after the look = %d, %v; want 0", wrote, err)
+	}
+	if _, err := s.db().Exec(ctx, s.q(
+		`UPDATE yt_issue_intents SET recorded_at=$1 WHERE task_id=$2`,
+		`UPDATE yt_issue_intents SET recorded_at=? WHERE task_id=?`),
+		now.Add(-laneCheckCommentsBlockedAge-time.Minute), fix.youngTaskID); err != nil {
+		t.Fatal(err)
+	}
+	if wrote, err := s.RunLaneCheck(ctx, now); err != nil || wrote != 1 {
+		t.Fatalf("RunLaneCheck after a new id = %d, %v; want 1", wrote, err)
+	}
+	next := laneCheckFindings(t, s, "handoffkeep-design", now)
+	wantNext := append(append([]int64{}, fix.want...), fix.youngTaskID)
+	slices.Sort(wantNext)
+	if got := laneCheckFinding(next, LaneFindingCommentsBlocked).TaskIDs; !slices.Equal(got, wantNext) {
+		t.Fatalf("comments_blocked after new id = %v, want %v", got, wantNext)
 	}
 }

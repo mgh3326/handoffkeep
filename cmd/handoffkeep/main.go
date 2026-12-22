@@ -282,7 +282,7 @@ func tasksCmdE(args []string, out, errout io.Writer) error {
 		return taskBackfillHierarchyCmd(args[1:], out)
 	}
 	if args[0] == "project" || args[0] == "projects" {
-		return taskProjectCmd(args, out)
+		return taskProjectCmd(args, out, errout)
 	}
 	if args[0] == "owner" || args[0] == "owners" {
 		return taskOwnerCmd(args, out)
