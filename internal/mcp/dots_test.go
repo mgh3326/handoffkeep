@@ -139,7 +139,7 @@ func TestDotsReplyExplainsMissingYouTrackIssue(t *testing.T) {
 		"task_id": task.ID, "kind": "PROGRESS", "body": "No issue yet", "idempotency_key": "progress",
 		"run_token": started.RunToken,
 	})
-	if !failed || !strings.Contains(text, "this task has no YouTrack issue yet; retry in a minute") {
+	if !failed || !strings.Contains(text, "it has no YouTrack issue and none is being created; a retry does not help") {
 		t.Fatalf("dots_reply failed=%v text=%s", failed, text)
 	}
 }

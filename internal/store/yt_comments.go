@@ -198,7 +198,11 @@ func (s *Store) enqueueYTCommentTx(ctx context.Context, tx transaction, c TaskCo
 		return s.enqueueYTCommentModeTx(ctx, tx, c)
 	}
 	if cerr := ytwrite.CheckCommentContent(c.Author, c.Body); cerr != nil {
-		return ytwrite.Op{}, false, fmt.Errorf("%w: the body cannot be sent: %v", ErrYTCommentUnsendable, cerr)
+		project, err := taskProjectTx(ctx, tx, c.TaskID)
+		if err != nil {
+			return ytwrite.Op{}, false, err
+		}
+		return ytwrite.Op{}, false, ytCommentRefusedTx(c.TaskID, project, "body", fmt.Sprintf("the body cannot be sent: %v", cerr))
 	}
 	op, enqueued, err := s.enqueueYTCommentModeTx(ctx, tx, c)
 	if err == nil && !enqueued && s.ytCommentsModeNow() == YTCommentsOn {
@@ -209,20 +213,127 @@ func (s *Store) enqueueYTCommentTx(ctx context.Context, tx transaction, c TaskCo
 		return op, enqueued, err
 	case !enqueued:
 		if s.ytCommentsModeNow() == YTCommentsOn {
-			_, found, readErr := readYTBinding(ctx, tx, c.TaskID)
+			project, cause, reason, readErr := ytCommentRefusalTx(ctx, s, tx, c.TaskID)
 			if readErr != nil {
 				return ytwrite.Op{}, false, readErr
 			}
-			if !found {
-				return ytwrite.Op{}, false, fmt.Errorf("%w: this task has no YouTrack issue yet; retry in a minute", ErrYTCommentUnsendable)
-			}
+			return ytwrite.Op{}, false, ytCommentRefusedTx(c.TaskID, project, cause, reason)
 		}
-		return ytwrite.Op{}, false, fmt.Errorf("%w: comments mode %s has no YouTrack copy for task %d (not bound or enrolled, or a mapping disagrees)",
-			ErrYTCommentUnsendable, s.ytCommentsModeNow(), c.TaskID)
+		project, readErr := taskProjectTx(ctx, tx, c.TaskID)
+		if readErr != nil {
+			return ytwrite.Op{}, false, readErr
+		}
+		return ytwrite.Op{}, false, ytCommentRefusedTx(c.TaskID, project, "mode",
+			fmt.Sprintf("comments mode %s has no YouTrack copy for task %d (not bound or enrolled, or a mapping disagrees)",
+				s.ytCommentsModeNow(), c.TaskID))
 	case op.State == ytwrite.StateRejected:
-		return ytwrite.Op{}, false, fmt.Errorf("%w: its YouTrack copy would be rejected (%s)", ErrYTCommentUnsendable, op.Reason)
+		project, readErr := taskProjectTx(ctx, tx, c.TaskID)
+		if readErr != nil {
+			return ytwrite.Op{}, false, readErr
+		}
+		return ytwrite.Op{}, false, ytCommentRefusedTx(c.TaskID, project, "rejected",
+			fmt.Sprintf("its YouTrack copy would be rejected (%s)", op.Reason))
 	}
 	return op, enqueued, nil
+}
+
+// ytCommentRefusedTx logs one refused comment and returns the sentinel error
+// the caller answers: the log line carries no body, only the fixed cause.
+func ytCommentRefusedTx(taskID int64, project, cause, reason string) error {
+	log.Printf("ytwrite.comment_refused task_id=%d project=%q cause=%s", taskID, project, cause)
+	return fmt.Errorf("%w: %s", ErrYTCommentUnsendable, reason)
+}
+
+// taskProjectTx reads a task's hk project ("" when it has none): a plain read
+// under the lane lock the comment enqueue already holds.
+func taskProjectTx(ctx context.Context, tx transaction, taskID int64) (string, error) {
+	var project string
+	if err := tx.QueryRow(ctx, sqlFor(tx, `SELECT coalesce(project,'') FROM tasks WHERE id=$1`, `SELECT coalesce(project,'') FROM tasks WHERE id=?`), taskID).Scan(&project); err != nil {
+		return "", err
+	}
+	return project, nil
+}
+
+// ytCommentRefusalTx decides why a comment under comments authority youtrack
+// in mode on has no YouTrack copy: the first matching row of the table in
+// docs/youtrack-write-protocol.md decides, and project is the task's hk
+// project for the log line. Every read is plain and runs under the task lane
+// lock enqueueYTCommentTx already holds.
+func ytCommentRefusalTx(ctx context.Context, s *Store, tx transaction, taskID int64) (project, cause, reason string, err error) {
+	if project, err = taskProjectTx(ctx, tx, taskID); err != nil {
+		return "", "", "", err
+	}
+	b, found, err := readYTBinding(ctx, tx, taskID)
+	if err != nil {
+		return "", "", "", err
+	}
+	if found {
+		source, err := ytBindingDisagreement(ctx, tx, b)
+		if err != nil {
+			return "", "", "", err
+		}
+		switch source {
+		case ytSourceProject:
+			if project == "" {
+				return project, "project_mismatch", `its YouTrack issue is in another YouTrack project; its hk project is empty; a retry does not help until the issue is moved`, nil
+			}
+			return project, "project_mismatch", fmt.Sprintf(`its YouTrack issue is in another YouTrack project than hk project %q; a retry does not help until the issue is moved`, project), nil
+		case "":
+		default:
+			return project, "source_disagrees", fmt.Sprintf(`its YouTrack link disagrees with %s; a retry does not help until that is fixed`, source), nil
+		}
+	} else {
+		action, err := ytBindingLatestActionTx(ctx, tx, taskID)
+		if err != nil {
+			return "", "", "", err
+		}
+		if action == ytBindingActionUnbound {
+			return project, "unbound", `it was unbound from its YouTrack issue; a retry does not help until it is bound again`, nil
+		}
+		var state, opReason string
+		err = tx.QueryRow(ctx, sqlFor(tx, `SELECT state, coalesce(reason,'') FROM yt_write_ops
+			WHERE principal=$1 AND kind=$2 AND idem_key=$3 AND entity_kind='task' AND entity_id=$4 LIMIT 1`,
+			`SELECT state, coalesce(reason,'') FROM yt_write_ops
+			WHERE principal=? AND kind=? AND idem_key=? AND entity_kind='task' AND entity_id=? LIMIT 1`),
+			YTIssuePrincipal, ytwrite.KindIssueCreate, ytwrite.IssueKey(taskID), strconv.FormatInt(taskID, 10)).Scan(&state, &opReason)
+		switch {
+		case err == nil && state == string(ytwrite.StateRejected):
+			return project, "issue_refused", fmt.Sprintf(`its YouTrack issue was refused (%s); a retry does not help`, opReason), nil
+		case err == nil && state == string(ytwrite.StateApplied):
+			return project, "issue_not_linked", `its YouTrack issue was created but not linked; a retry does not help`, nil
+		case err != nil && !errors.Is(err, ErrNoRows):
+			return "", "", "", err
+		}
+		if errors.Is(err, ErrNoRows) {
+			mapped := false
+			if project != "" {
+				_, mapped, err = readYTIssueProject(ctx, tx, project)
+				if err != nil {
+					return "", "", "", err
+				}
+				if !mapped {
+					return project, "project_unmapped", fmt.Sprintf(`hk project %q has no YouTrack project; a retry does not help until it gets one`, project), nil
+				}
+			}
+			var hasIntent bool
+			if err = tx.QueryRow(ctx, sqlFor(tx, `SELECT EXISTS(SELECT 1 FROM yt_issue_intents WHERE task_id=$1)`,
+				`SELECT EXISTS(SELECT 1 FROM yt_issue_intents WHERE task_id=?)`), taskID).Scan(&hasIntent); err != nil {
+				return "", "", "", err
+			}
+			if hasIntent {
+				if project == "" {
+					_, mapped, err = s.ytIssueProject(ctx, tx, project)
+					if err != nil {
+						return "", "", "", err
+					}
+				}
+				if mapped {
+					return project, "issue_creating", `its YouTrack issue is about to be created; retry in a minute`, nil
+				}
+			}
+		}
+	}
+	return project, "no_issue", `it has no YouTrack issue and none is being created; a retry does not help`, nil
 }
 
 // queueYTCommentTx is the comment copy of a task that has no binding yet

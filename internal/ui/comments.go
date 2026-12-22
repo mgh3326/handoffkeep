@@ -175,7 +175,10 @@ func (h *Handler) createTaskComment(w http.ResponseWriter, r *http.Request, emai
 		writeJSONError(w, http.StatusBadRequest, "comment_invalid")
 		return
 	case errors.Is(err, store.ErrYTCommentUnsendable):
-		writeJSONError(w, http.StatusBadRequest, "yt_comment_unsendable")
+		writeBoardJSONStatus(w, http.StatusBadRequest, map[string]string{
+			"error":  "yt_comment_unsendable",
+			"reason": ytCommentUnsendableReason(err),
+		})
 		return
 	case isSecretReject(err):
 		outcome.result = "secret_reject"
@@ -189,6 +192,15 @@ func (h *Handler) createTaskComment(w http.ResponseWriter, r *http.Request, emai
 	outcome.result = "ok"
 	outcome.eventID = "comment-" + strconv.FormatInt(comment.ID, 10)
 	writeBoardJSONStatus(w, http.StatusCreated, projectBoardComment(comment))
+}
+
+// ytCommentUnsendableReason is the store-authored text after the sentinel
+// prefix, the console's second key beside yt_comment_unsendable.
+func ytCommentUnsendableReason(err error) string {
+	if reason, ok := strings.CutPrefix(err.Error(), store.ErrYTCommentUnsendable.Error()+": "); ok {
+		return reason
+	}
+	return err.Error()
 }
 
 func isSecretReject(err error) bool {

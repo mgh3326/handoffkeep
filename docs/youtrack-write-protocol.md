@@ -546,6 +546,30 @@ which would leave the comment on no path; an anchor that still conflicts after
 the checks fails the comment. A body or actor the protocol cannot send keeps
 b1a's locally rejected op and link.
 
+**Refusal under comments authority youtrack (hk 9828).** While comments are
+canonical in YouTrack and the comments mode is `on`, a comment that would get
+no op is refused with `ErrYTCommentUnsendable` (wire code
+`yt_comment_unsendable`, HTTP 400) whose text after the sentinel is the reason.
+In the comment's transaction, under the task's lane lock, the first matching
+row decides:
+
+| # | State of the task | Reason text | Log `cause=` |
+|---|---|---|---|
+| 1 | binding found, a source disagrees, source = `youtrack_projects` | `its YouTrack issue is in another YouTrack project than hk project "<p>"; a retry does not help until the issue is moved` (`its YouTrack issue is in another YouTrack project; its hk project is empty; a retry does not help until the issue is moved` when the project is empty) | `project_mismatch` |
+| 2 | binding found, another source disagrees | `its YouTrack link disagrees with <source>; a retry does not help until that is fixed` | `source_disagrees` |
+| 3 | no binding, latest `yt_binding_history` action is `unbound` | `it was unbound from its YouTrack issue; a retry does not help until it is bound again` | `unbound` |
+| 4 | no binding, its `issue_create` op is rejected | `its YouTrack issue was refused (<op reason>); a retry does not help` | `issue_refused` |
+| 5 | no binding, its `issue_create` op is applied | `its YouTrack issue was created but not linked; a retry does not help` | `issue_not_linked` |
+| 6 | no binding, no op, the task has a project and that project has no usable `youtrack_projects` row (`readYTIssueProject` found=false) | `hk project "<p>" has no YouTrack project; a retry does not help until it gets one` | `project_unmapped` |
+| 7 | no binding, no op, a `yt_issue_intents` row exists and the project maps now | `its YouTrack issue is about to be created; retry in a minute` | `issue_creating` |
+| 8 | anything else | `it has no YouTrack issue and none is being created; a retry does not help` | `no_issue` |
+
+Each refusal logs one line after the decision, never the body:
+`ytwrite.comment_refused task_id=<id> project="<p>" cause=<word>`. A body the
+protocol cannot send (`cause=body`), a born-rejected comment op
+(`cause=rejected`), and every comments mode other than `on` (`cause=mode`)
+keep their earlier text.
+
 **Catch-up** (hk 3897). **On by default in mode `on`**: it runs before each
 `Drive` pass unless `HANDOFFKEEP_YT_COMMENTS_CATCHUP=off` (unset or `on` runs
 it; any other value fails startup). `off` still runs the issue-create
