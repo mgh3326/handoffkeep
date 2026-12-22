@@ -163,11 +163,13 @@ func (e *otlpExporter) trace(routes, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		received := r
 		method := safeMethod(r.Method)
 		ctx, span := e.tracer.Start(r.Context(), method+" "+template,
 			trace.WithSpanKind(trace.SpanKindServer),
 			trace.WithAttributes(attribute.String("http.request.method", method), attribute.String("http.route", template)),
 		)
+		served := r.WithContext(ctx)
 		status := http.StatusOK
 		wroteHeader := false
 		writer := httpsnoop.Wrap(w, httpsnoop.Hooks{
@@ -182,6 +184,9 @@ func (e *otlpExporter) trace(routes, next http.Handler) http.Handler {
 		})
 		defer func() {
 			panicked := recover()
+			if served.Pattern != "" {
+				received.Pattern = served.Pattern
+			}
 			// http.ErrAbortHandler is a deliberate abort, not a server error.
 			if panicked != nil && panicked != http.ErrAbortHandler {
 				status = http.StatusInternalServerError
@@ -195,7 +200,7 @@ func (e *otlpExporter) trace(routes, next http.Handler) http.Handler {
 				panic(panicked)
 			}
 		}()
-		next.ServeHTTP(writer, r.WithContext(ctx))
+		next.ServeHTTP(writer, served)
 	})
 }
 
