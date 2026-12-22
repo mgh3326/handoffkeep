@@ -51,4 +51,13 @@ func TestMySQLPoolWaitLine(t *testing.T) {
 
 	clock = clock.Add(time.Hour)
 	step("no new wait", "")
+
+	// A wait can be counted before it ends. Its duration belongs on a later
+	// line even when WaitCount has not changed since the previous line.
+	stats.WaitCount, stats.WaitDuration = 10, time.Second
+	clock = clock.Add(mysqlPoolWaitInterval)
+	step("wait starts", "store.mysql_pool_wait waits=1 wait_ms=0 in_use=12 max_open=40\n")
+	stats.WaitDuration += 300 * time.Millisecond
+	clock = clock.Add(mysqlPoolWaitInterval)
+	step("wait ends without another count", "store.mysql_pool_wait waits=0 wait_ms=300 in_use=12 max_open=40\n")
 }

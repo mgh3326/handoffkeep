@@ -31,7 +31,7 @@ type mysqlPoolWaitReporter struct {
 // next line's counts.
 func (r *mysqlPoolWaitReporter) step() {
 	st := r.stats()
-	if st.WaitCount <= r.waits {
+	if st.WaitCount <= r.waits && st.WaitDuration <= r.waited {
 		return
 	}
 	now := r.now()

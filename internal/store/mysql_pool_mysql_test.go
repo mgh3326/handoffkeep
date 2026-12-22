@@ -85,10 +85,9 @@ func TestMySQLPoolBurstOfJobReadsWaits(t *testing.T) {
 	}
 }
 
-// TestMySQLPoolSmallCapDoesNotDeadlock runs more callers than the pool holds
-// through paths that keep a transaction open. A path that asked the pool for a
-// second connection would hang until ctx ends.
-func TestMySQLPoolSmallCapDoesNotDeadlock(t *testing.T) {
+// TestMySQLPoolOneCapResolvedChatConflictDoesNotDeadlock proves the resolved
+// question path reads on its open transaction when no row transitions.
+func TestMySQLPoolOneCapResolvedChatConflictDoesNotDeadlock(t *testing.T) {
 	s, err := Open(t.Context(), testdb.MySQLDatabase(t))
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +100,26 @@ func TestMySQLPoolSmallCapDoesNotDeadlock(t *testing.T) {
 	if _, err := s.TransitionChatQuestion(t.Context(), question, "resolved", "desk"); err != nil {
 		t.Fatal(err)
 	}
+	s.mysqlPool.SetMaxOpenConns(1)
+	s.mysqlPool.SetMaxIdleConns(1)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, err = s.TransitionChatQuestion(ctx, question, "withdrawn", "desk")
+	if !errors.Is(err, ErrChatQuestionConflict) {
+		t.Fatalf("TransitionChatQuestion: got %v, want ErrChatQuestionConflict (context: %v)", err, ctx.Err())
+	}
+}
+
+// TestMySQLPoolSmallCapDoesNotDeadlock runs more callers than the pool holds
+// through paths that keep a transaction open. A path that asked the pool for a
+// second connection would hang until ctx ends.
+func TestMySQLPoolSmallCapDoesNotDeadlock(t *testing.T) {
+	s, err := Open(t.Context(), testdb.MySQLDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
 	const poolCap, callers = 2, 12
 	s.mysqlPool.SetMaxOpenConns(poolCap)
 	s.mysqlPool.SetMaxIdleConns(poolCap)
@@ -129,14 +148,6 @@ func TestMySQLPoolSmallCapDoesNotDeadlock(t *testing.T) {
 		}
 	}
 
-	// The transition that changes no row reads the question to say why.
-	concurrently("chat transition of a resolved question", func(int) error {
-		_, err := s.TransitionChatQuestion(ctx, question, "withdrawn", "desk")
-		if !errors.Is(err, ErrChatQuestionConflict) {
-			return fmt.Errorf("want ErrChatQuestionConflict, got %v", err)
-		}
-		return nil
-	})
 	tasks := make([]int64, callers)
 	concurrently("task create", func(i int) error {
 		x, err := s.CreateTask(ctx, Task{Lane: "pool-cap", Title: fmt.Sprintf("pool cap task %d", i), Kind: "implement", Priority: 5, CreatedBy: "pool-test", Project: projectPtr(testProjectName)})
