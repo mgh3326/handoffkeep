@@ -64,11 +64,31 @@ it("W2 tab counts match rendered rows for twelve tasks", async () => {
   vi.stubGlobal("fetch", vi.fn(async (path: string) => path.includes("projects") ? response({ projects: ["a"] }) : response({ tasks: rows, states, generated_at: "now", truncated: false })));
   history.replaceState(null, "", "/ui/work?project=a");
   const { container } = render(<WorkPage />);
-  for (const [name, count] of [["내 차례", 3], ["진행 중", 4], ["대기", 4], ["완료", 3], ["전체", 12]] as const) {
+  for (const [name, count] of [["내 차례", 1], ["진행 중", 4], ["대기", 4], ["완료", 3], ["전체", 12]] as const) {
     const button = await screen.findByRole("button", { name: `${name} ${count}` });
     fireEvent.click(button);
     expect(container.querySelectorAll(".work-rows a")).toHaveLength(count);
   }
+});
+it("shows the stalled status chip only in 내 차례", async () => {
+  const stalled = { ...task, state: "reviewing", stalled: true };
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => path.includes("projects") ? response({ projects: ["a"] }) : response({ tasks: [stalled], states: ["reviewing"], generated_at: "now", truncated: false })));
+  history.replaceState(null, "", "/ui/work?project=a&view=needs-me");
+  const { rerender } = render(<WorkPage />);
+  expect(await screen.findByText("멈춤")).toBeTruthy();
+  history.replaceState(null, "", "/ui/work?project=a&view=active");
+  act(() => window.dispatchEvent(new PopStateEvent("popstate")));
+  await waitFor(() => expect(screen.queryByText("멈춤")).toBeNull());
+  rerender(<WorkPage />);
+});
+it.each([
+  ["no active filters", "/ui/work?project=a&view=needs-me", "지금 처리할 일 없음"],
+  ["an active filter", "/ui/work?project=a&view=needs-me&lane=other", "조건에 맞는 작업 없음"],
+])("shows the needs-me empty line with %s", async (_name, url, message) => {
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => path.includes("projects") ? response({ projects: ["a"] }) : response({ tasks: [task], states: ["developing"], generated_at: "now", truncated: false })));
+  history.replaceState(null, "", url);
+  render(<WorkPage />);
+  expect(await screen.findByText(message)).toBeTruthy();
 });
 it("W5 renders a future state in All", async () => {
   vi.stubGlobal("fetch", vi.fn(async (path: string) => path.includes("projects") ? response({ projects: ["a"] }) : response({ tasks: [{ ...task, state: "future_state" }], states: ["future_state"], generated_at: "now", truncated: false })));

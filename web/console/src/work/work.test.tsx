@@ -37,7 +37,7 @@ describe("Work", () => {
   });
   it("W2 counts the view predicates and excludes completed decisions", () => {
     const rows = [{ ...task, awaiting_decision: true }, { ...task, id: 102, state: "completed", kind: "decide" }, { ...task, id: 103, state: "backlog" }];
-    expect(rows.filter(t => inView(t, "needs-me")).map(t => t.id)).toEqual([101, 103]);
+    expect(rows.filter(t => inView(t, "needs-me")).map(t => t.id)).toEqual([101]);
     expect(rows.filter(t => inView(t, "active"))).toHaveLength(1);
     expect(rows.filter(t => inView(t, "all"))).toHaveLength(3);
   });
