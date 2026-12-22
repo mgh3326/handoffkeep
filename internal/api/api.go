@@ -629,6 +629,9 @@ type Server struct {
 	// ClientRevisions records each authenticated client's CLI revision from
 	// its User-Agent and reports it on GET /metrics. Nil records nothing.
 	ClientRevisions *ClientRevisions
+	// RequestMetrics holds the process-memory HTTP request series written after
+	// the existing series on /metrics. Nil writes none.
+	RequestMetrics *telemetry.RequestMetrics
 }
 
 func (s Server) Handler() http.Handler {
@@ -2694,6 +2697,14 @@ func (s Server) metrics(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.auth(w, r); !ok {
 		return
 	}
+	s.WriteMetrics(w, r)
+}
+
+// WriteMetrics writes the Prometheus payload without the bearer-token check:
+// the authenticated GET /metrics route calls it after auth, and the separate
+// metrics listener calls it directly. Existing series come first, then the
+// process-memory request series.
+func (s Server) WriteMetrics(w http.ResponseWriter, r *http.Request) {
 	// The outbox gauges come from the database. A Server with no Store (tests
 	// that exercise only the client-revision series) reports none.
 	var outbox bytes.Buffer
@@ -2710,6 +2721,9 @@ func (s Server) metrics(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("handoffkeep_attach_enabled 0\n"))
 		_, _ = w.Write(outbox.Bytes())
 		s.ClientRevisions.writeMetrics(w)
+		if s.RequestMetrics != nil {
+			s.RequestMetrics.WriteMetrics(w)
+		}
 		return
 	}
 	u, e := s.Service.AttachmentUsage(r.Context())
@@ -2727,6 +2741,9 @@ func (s Server) metrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "handoffkeep_attach_bytes_total %d\nhandoffkeep_attach_bytes_archived %d\nhandoffkeep_attach_objects %d\nhandoffkeep_attach_puts_month %d\nhandoffkeep_attach_gets_month %d\nhandoffkeep_attach_cap_bytes %d\nhandoffkeep_attach_cap_ratio %.8f\n", u.TotalBytes, u.ArchivedBytes, objects, u.Puts, u.Gets, c.StorageCap, float64(u.TotalBytes)/float64(c.StorageCap))
 	_, _ = w.Write(outbox.Bytes())
 	s.ClientRevisions.writeMetrics(w)
+	if s.RequestMetrics != nil {
+		s.RequestMetrics.WriteMetrics(w)
+	}
 }
 
 // taskReopen preserves the reason and authenticated identity in task history.

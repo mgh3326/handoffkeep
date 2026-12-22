@@ -1350,7 +1350,73 @@ func validListen(addr string, tailnet bool) error {
 const (
 	httpDrainBudget  = 10 * time.Second
 	workerStopBudget = 5 * time.Second
+
+	metricsListenEnv         = "HANDOFFKEEP_METRICS_LISTEN"
+	metricsPortOffset        = 1000
+	metricsReadHeaderTimeout = 5 * time.Second
 )
+
+// metricsListenAddress resolves the separate metrics listener address from
+// HANDOFFKEEP_METRICS_LISTEN: "off" disables it, another value must be a
+// loopback host:port (validListen's rule), and unset derives from --listen's
+// host with its port + 1000. A --listen port of 0 or a derived port above
+// 65535 leaves no listener.
+func metricsListenAddress(listen, configured string) (string, bool, error) {
+	configured = strings.TrimSpace(configured)
+	if configured == "off" {
+		return "", false, nil
+	}
+	if configured != "" {
+		if err := validListen(configured, false); err != nil {
+			return "", false, fmt.Errorf("HANDOFFKEEP_METRICS_LISTEN must be off or a loopback host:port: %w", err)
+		}
+		return configured, true, nil
+	}
+	host, portText, err := net.SplitHostPort(listen)
+	if err != nil {
+		return "", false, err
+	}
+	port, err := net.LookupPort("tcp", portText)
+	if err != nil {
+		return "", false, fmt.Errorf("cannot derive metrics listen port from --listen %q: %w", listen, err)
+	}
+	derived := port + metricsPortOffset
+	if port == 0 || derived > 65535 {
+		return "", false, nil
+	}
+	return net.JoinHostPort(host, strconv.Itoa(derived)), true, nil
+}
+
+// newMetricsBinding opens the separate metrics listener. A bind failure logs
+// the one metrics line and returns nil: a metrics problem never stops the main
+// server.
+func newMetricsBinding(addr string, handler http.Handler) *serverBinding {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		log.Printf("metrics.listen_failed addr=%q err=%q", addr, err)
+		return nil
+	}
+	return &serverBinding{
+		server: &http.Server{
+			Addr:              addr,
+			Handler:           handler,
+			ReadHeaderTimeout: metricsReadHeaderTimeout,
+		},
+		listener: listener,
+	}
+}
+
+// metricsHandler answers only GET /metrics without a bearer token; every
+// other method or path is 404.
+func metricsHandler(server api.Server) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/metrics" {
+			http.NotFound(w, r)
+			return
+		}
+		server.WriteMetrics(w, r)
+	})
+}
 
 type serverBinding struct {
 	server   *http.Server
@@ -1476,6 +1542,7 @@ func (w docRetentionWorker) Run(ctx context.Context) {
 
 type serveOptions struct {
 	bindings         []serverBinding
+	metricsBindings  []serverBinding
 	workers          []backgroundWorker
 	store            storeCloser
 	httpDrainBudget  time.Duration
@@ -1528,6 +1595,24 @@ func runServer(ctx context.Context, opts serveOptions) error {
 		}(binding)
 	}
 
+	metricsBindings := make([]serverBinding, 0, len(opts.metricsBindings))
+	for _, binding := range opts.metricsBindings {
+		if binding.server != nil && binding.listener != nil {
+			metricsBindings = append(metricsBindings, binding)
+		}
+	}
+	var metricsWG sync.WaitGroup
+	for _, binding := range metricsBindings {
+		metricsWG.Add(1)
+		go func(binding serverBinding) {
+			defer metricsWG.Done()
+			err := binding.server.Serve(binding.listener)
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Printf("metrics.listen_failed addr=%q err=%q", binding.server.Addr, err)
+			}
+		}(binding)
+	}
+
 	var triggerErr error
 	select {
 	case <-signalCtx.Done():
@@ -1546,17 +1631,41 @@ func runServer(ctx context.Context, opts serveOptions) error {
 			}
 		}(binding.server)
 	}
+	metricsDrainErrs := make(chan error, len(metricsBindings))
+	for _, binding := range metricsBindings {
+		drainWG.Add(1)
+		go func(server *http.Server) {
+			defer drainWG.Done()
+			if err := server.Shutdown(drainCtx); err != nil {
+				metricsDrainErrs <- err
+			}
+		}(binding.server)
+	}
 	drainWG.Wait()
 	cancelDrain()
 	close(drainErrs)
+	close(metricsDrainErrs)
 	var lifecycleErr error
 	for err := range drainErrs {
 		lifecycleErr = errors.Join(lifecycleErr, err)
 	}
+	metricsDrainFailed := false
+	for range metricsDrainErrs {
+		metricsDrainFailed = true
+	}
+	if metricsDrainFailed {
+		for _, binding := range metricsBindings {
+			_ = binding.server.Close()
+		}
+	}
+	metricsWG.Wait()
 	if lifecycleErr != nil {
 		// Shutdown already closed listeners. Close also cancels request contexts
 		// so a handler honoring its context cannot outlive the bounded drain.
 		for _, binding := range opts.bindings {
+			_ = binding.server.Close()
+		}
+		for _, binding := range metricsBindings {
 			_ = binding.server.Close()
 		}
 	}
@@ -1601,6 +1710,10 @@ func serve(args []string, errout io.Writer) error {
 		if e := validListen(*tail, true); e != nil {
 			return e
 		}
+	}
+	metricsAddress, metricsEnabled, e := metricsListenAddress(*listen, os.Getenv(metricsListenEnv))
+	if e != nil {
+		return e
 	}
 	dbURL, auth := os.Getenv("HANDOFFKEEP_DB_URL"), os.Getenv("HANDOFFKEEP_AUTH_FILE")
 	if dbURL == "" || auth == "" {
@@ -1700,7 +1813,11 @@ func serve(args []string, errout io.Writer) error {
 	if e != nil {
 		return e
 	}
-	handler := serverHandler(api.Server{Service: svc, Tokens: tokens, QuotaAccounts: quotaAccounts, HostGrants: hostGrants, JobOwners: jobOwners, UI: uiHandler, ClientRevisions: api.NewClientRevisions()}, monitor, mcpAccess, mcpAccessServices, discordRead)
+	server := api.Server{Service: svc, Tokens: tokens, QuotaAccounts: quotaAccounts, HostGrants: hostGrants, JobOwners: jobOwners, UI: uiHandler, ClientRevisions: api.NewClientRevisions()}
+	if monitor != nil {
+		server.RequestMetrics = monitor.RequestMetrics()
+	}
+	handler := serverHandler(server, monitor, mcpAccess, mcpAccessServices, discordRead)
 	addresses := []string{*listen}
 	if *tail != "" {
 		addresses = append(addresses, *tail)
@@ -1719,11 +1836,20 @@ func serve(args []string, errout io.Writer) error {
 			listener: listener,
 		})
 	}
+	var metricsBindings []serverBinding
+	if metricsEnabled {
+		if binding := newMetricsBinding(metricsAddress, metricsHandler(server)); binding != nil {
+			metricsBindings = append(metricsBindings, *binding)
+		}
+	}
 	closeStore = false
-	return runServer(ctx, serveOptions{bindings: bindings, workers: workers, store: st})
+	return runServer(ctx, serveOptions{bindings: bindings, metricsBindings: metricsBindings, workers: workers, store: st})
 }
 
 func serverHandler(server api.Server, monitor *telemetry.Monitor, mcpAccess *cfaccess.Verifier, mcpAccessServices map[string]string, discord ...hkmcp.DiscordReadConfig) http.Handler {
+	if monitor != nil {
+		server.RequestMetrics = monitor.RequestMetrics()
+	}
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", hkmcp.HTTPHandler(server.Service, server.Tokens, mcpAccess, mcpAccessServices, discord...))
 	mux.Handle("/", server.Handler())

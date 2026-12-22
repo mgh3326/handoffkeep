@@ -888,6 +888,43 @@ from `dispatched_at` for a dispatched op), open ops sent more than once
 `deploy/observability/yt-write-outbox.rules.yml`; applying them is the
 operator's (hk:doc `policy/observability`).
 
+`/metrics` also reports process-memory HTTP request series, written after the
+existing series:
+
+- `handoffkeep_http_requests_total{method,route,status}` — request count; the
+  status is the numeric response code.
+- `handoffkeep_http_errors_total{route,status,code}` — status 400 and above;
+  `code` is the `error` value of the JSON error body, `none` when there is
+  none.
+- `handoffkeep_http_request_duration_seconds` — histogram with the `route`
+  label only, buckets 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10 and +Inf, plus `_sum`
+  and `_count`.
+
+Labels are bounded: `route` is the static mux template (never a path with ids;
+no match is `unmatched`), `method` is the canonical method or `OTHER`, and
+`code` must match `^[a-z][a-z0-9_]{0,63}$` or becomes `other` (a new code after
+200 distinct codes also becomes `other`). No client name, task id, query or
+body text is a label. Every request on every listener (`/v1`, `/ui`, `/mcp`) is
+recorded with Sentry and OTLP on or off; `/healthz`, `/readyz` and `/metrics`
+are not. A handler that panics (other than `net/http`'s deliberate
+`http.ErrAbortHandler` abort, which keeps its response status) is recorded as
+status 500 and the panic keeps going to the existing handling; a streaming
+response is recorded once, when the handler returns. The series are process
+memory and reset on restart.
+
+The normal listeners still serve authenticated `GET /metrics` (401 without a
+bearer token). A separate metrics listener answers only `GET /metrics` without
+a token and 404 for everything else. Its address is
+`HANDOFFKEEP_METRICS_LISTEN`: unset derives the host of `--listen` with its
+port plus 1000; `off` leaves no listener; any other value must be a loopback
+`host:port` (the same rule as `--listen`), else startup fails. With `--listen`
+port 0, or a derived port above 65535, there is no listener. It never listens
+on the tailnet address, shuts down with the server, and sets a
+`ReadHeaderTimeout`. A bind failure or the metrics server stopping later logs
+`metrics.listen_failed addr=... err=...` and the main server keeps serving; a
+metrics problem never stops a deploy. The metrics address must not be put
+behind a public proxy: it serves without authentication.
+
 ## Container image
 
 
