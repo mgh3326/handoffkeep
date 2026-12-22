@@ -137,7 +137,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		}
 		return &gmcp.CallToolResult{Content: []gmcp.Content{&gmcp.TextContent{Text: string(b)}}}, nil, nil
 	}
-	gmcp.AddTool(s, &gmcp.Tool{Name: "search_context", Description: "Full-text search across documents and tasks; each result has scope, key, title and a short snippet, not the full text. Read a document hit with get_document. To search tasks only, with state, lane or project filters, use task_search. A row with truncated: true means more matched than limit; partial or timed_out in the response means part of the search did not finish.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
+	gmcp.AddTool(s, &gmcp.Tool{Name: "search_context", Description: "Full-text search; the default scope finds documents and tasks need scope=tasks. Each result has scope, key, title and a short snippet, not the full text. Read a document hit with get_document. Where the task_search tool is listed, it adds state, lane and project filters. A row with truncated: true means more rows matched than were returned; partial or timed_out in the response means part of the search did not finish.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
 		Q       string `json:"q" jsonschema:"Required. Search text matched against documents or tasks; at most 512 bytes. Example: MCP tool surface."`
 		Scope   string `json:"scope,omitempty" jsonschema:"Optional. Search scope; allowed values: all, docs, tasks, ctx. Defaults to all. Example: tasks."`
 		Session string `json:"session,omitempty" jsonschema:"Optional. Restrict matches to this session name; at most 128 bytes; empty searches every session. Example: hk9406-mcp-tool-surface."`
@@ -146,7 +146,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		if x.Scope == "" {
 			x.Scope = "all"
 		}
-		page, e := service.SearchPage(ctx, x.Q, x.Scope, x.Session, x.Limit)
+		page, e := service.SearchPage(ctx, x.Q, x.Scope, x.Session, clampLimit(x.Limit, 20, 100))
 		if e != nil {
 			return nil, nil, e
 		}
@@ -180,7 +180,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		Session string `json:"session,omitempty" jsonschema:"Optional. Restrict to documents recorded under this session name. Example: hk9406-mcp-tool-surface."`
 		Limit   int    `json:"limit,omitempty" jsonschema:"Optional. Maximum documents to return; values below 1 use the default of 100 and values above 1000 are clamped to 1000."`
 	}) (*gmcp.CallToolResult, any, error) {
-		v, _, e := service.ListDocuments(ctx, x.Prefix, x.Kind, x.Session, 0, nil, x.Limit)
+		v, _, e := service.ListDocuments(ctx, x.Prefix, x.Kind, x.Session, 0, nil, clampLimit(x.Limit, 100, 1000))
 		if e != nil {
 			return nil, nil, e
 		}
@@ -190,7 +190,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		Ref   string `json:"ref,omitempty" jsonschema:"Optional. Reference filter in the form document:<key>, memory:<agent>/<name>, task:<id>, or none; empty lists every attachment. Example: task:12."`
 		Limit int    `json:"limit,omitempty" jsonschema:"Optional. Maximum attachments to return, newest first; values below 1 use the default of 100 and values above 1000 are clamped to 1000."`
 	}) (*gmcp.CallToolResult, any, error) {
-		v, e := service.ListAttachments(ctx, x.Ref, x.Limit)
+		v, e := service.ListAttachments(ctx, x.Ref, clampLimit(x.Limit, 100, 1000))
 		if e != nil {
 			return nil, nil, e
 		}

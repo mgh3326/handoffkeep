@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/mgh3326/handoffkeep/client"
 	"github.com/mgh3326/handoffkeep/internal/attachments"
 	"github.com/mgh3326/handoffkeep/internal/store"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -56,18 +57,25 @@ var attachmentReadDescription = "Read one attachment's content inline, so the fi
 // is archived: where it is, and that there is no object to read or sign. It
 // reports false for any other error.
 func attachmentArchivedAnswer(sha string, err error) (map[string]any, bool) {
-	var archived *attachments.ArchivedError
-	if !errors.As(err, &archived) {
+	var local *attachments.ArchivedError
+	var remoteArchived *client.AttachmentArchivedError
+	var sha256, location string
+	switch {
+	case errors.As(err, &local):
+		sha256, location = local.SHA256, local.Location
+	case errors.As(err, &remoteArchived):
+		sha256, location = remoteArchived.SHA256, remoteArchived.Location
+	default:
 		return nil, false
 	}
-	if archived.SHA256 == "" {
-		archived.SHA256 = sha
+	if sha256 == "" {
+		sha256 = sha
 	}
 	return map[string]any{
-		"sha256":   archived.SHA256,
+		"sha256":   sha256,
 		"archived": true,
-		"location": archived.Location,
-		"note":     "attachment " + archived.SHA256 + " is archived at " + archived.Location + "; hk holds no hot copy, so nothing is read or signed. Restore is not available yet.",
+		"location": location,
+		"note":     "attachment " + sha256 + " is archived at " + location + "; hk holds no hot copy, so nothing is read or signed. Restore is not available yet.",
 	}, true
 }
 
