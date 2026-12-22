@@ -130,7 +130,11 @@ export function WorkPage() {
     grades: gradeChoices,
     tiers: tierChoices,
   };
-  const visible = sortTasks(filtered.filter(t => inView(t, view)), sort);
+  // `stalled` is an operator action only in 내 차례. The view scopes it once
+  // here, so the section, the default sort and the chip all read the same
+  // value; in the other views a task keeps the group, order and chip it had
+  // before the flag existed.
+  const visible = sortTasks(filtered.filter(t => inView(t, view)).map(t => ({ ...t, stalled: view === "needs-me" && t.stalled === true })), sort);
   // The triage rows follow the rendered order, so j/k walks the list the page
   // shows. A task row's inbox key is task:<id>, the same item Home triages.
   // The stored state is one bounded read for the visible rows (the route caps
@@ -195,9 +199,9 @@ export function WorkPage() {
         const job = t.active_job;
         return <div className="work-translation-row action-row" data-action-task={t.id} key={t.id}><a id={`work-row-${t.id}`} href={`/ui/tasks/${t.id}`} data-inbox-row data-inbox-key={`task:${t.id}`} data-selected={triage.selected.has(`task:${t.id}`) ? "true" : undefined} aria-current={selected === String(t.id) ? "true" : undefined} onKeyDown={e => { if (wide && e.key === "Enter") { e.preventDefault(); update("task", String(t.id)); } }} onClick={e => { if (wide && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) { e.preventDefault(); update("task", String(t.id)); } }}>
           <span className="work-row-title"><StateIcon state={t.state} /><Mono className="work-row-id">#{t.id}</Mono> <span title={t.title}>{translationAction.applicable(t.title_ko, t.title_ko_stale) ? t.title_ko : t.title}{t.title_ko_stale && <small className="hk-translation-stale"> 갱신 필요</small>}</span></span>
-          <span className="work-row-meta"><Chip kind="status" state={t.state} awaiting_decision={t.awaiting_decision} stalled={view === "needs-me" && t.stalled === true} label={view === "needs-me" && t.stalled === true ? "멈춤" : undefined} />{job && <span className="hk-chip work-job" title={[job.role, job.model, job.profile, job.host || "기기 미기록", job.harness, job.effort].filter(Boolean).join(" · ")}>{[job.role, job.model, job.profile, job.host || "기기 미기록"].filter(Boolean).join(" · ")}</span>}<Chip kind="lane" lane={t.lane} /><Chip kind="priority" value={t.priority} urgent={t.priority === 1} /><time dateTime={t.updated_at} title={formatMinuteKST(t.updated_at) || t.updated_at}>{formatAge(board?.generatedAt || "", t.updated_at) || "시각 미상"}</time></span>
+          <span className="work-row-meta"><Chip kind="status" state={t.state} awaiting_decision={t.awaiting_decision} stalled={t.stalled === true} label={t.stalled === true ? "멈춤" : undefined} />{job && <span className="hk-chip work-job" title={[job.role, job.model, job.profile, job.host || "기기 미기록", job.harness, job.effort].filter(Boolean).join(" · ")}>{[job.role, job.model, job.profile, job.host || "기기 미기록"].filter(Boolean).join(" · ")}</span>}<Chip kind="lane" lane={t.lane} /><Chip kind="priority" value={t.priority} urgent={t.priority === 1} /><time dateTime={t.updated_at} title={formatMinuteKST(t.updated_at) || t.updated_at}>{formatAge(board?.generatedAt || "", t.updated_at) || "시각 미상"}</time></span>
         </a><button type="button" className="inbox-select" aria-pressed={triage.selected.has(`task:${t.id}`)} aria-label={`${t.title} 선택`} onClick={() => triage.toggle(`task:${t.id}`)}>✓</button><TaskActions compact target={t} onPriority={value => setOverrides(old => ({ ...old, [t.id]: value }))} />{translationAction.applicable(t.title_ko, t.title_ko_stale) && <><TranslationIndicator expanded={originalItems[t.id] ?? showOriginal} onChange={expanded => setOriginalItems(items => ({...items, [t.id]: expanded}))} />{(originalItems[t.id] ?? showOriginal) && <span className="hk-original-text">{t.title}</span>}</>}</div>;
       })}</section>;
-    })}{board && view === "needs-me" && visible.length === 0 && <p>{activeFilters.some(([, value]) => value) ? "조건에 맞는 작업 없음" : "지금 처리할 일 없음"}</p>}</div>
+    })}{board && view === "needs-me" && visible.length === 0 && <p>{activeFilters.some(([key, value]) => key !== "sort" && value) ? "조건에 맞는 작업 없음" : "지금 처리할 일 없음"}</p>}</div>
   </section>{wide && selected && /^[1-9][0-9]*$/.test(selected) && <aside className="work-pane"><button onClick={() => update("task", "")}>Close</button><TaskRecord id={Number(selected)} /></aside>}</div>;
 }

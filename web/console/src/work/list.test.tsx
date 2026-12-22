@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { WorkPage } from "./WorkPage";
 
 const task = { id: 101, title: "Task one", lane: "x", kind: "implement", state: "developing", priority: 2, created_by: "test", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", refs: {}, project: "a" };
@@ -79,11 +79,28 @@ it("shows the stalled status chip only in 내 차례", async () => {
   history.replaceState(null, "", "/ui/work?project=a&view=active");
   act(() => window.dispatchEvent(new PopStateEvent("popstate")));
   await waitFor(() => expect(screen.queryByText("멈춤")).toBeNull());
+  expect(await screen.findByText("Task one")).toBeTruthy();
   rerender(<WorkPage />);
+});
+it.each([
+  ["진행 중", "/ui/work?project=a&view=active"],
+  ["전체", "/ui/work?project=a&view=all"],
+])("keeps a stalled reviewing task in its working section in %s", async (_name, url) => {
+  const stalled = { ...task, state: "reviewing", stalled: true };
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => path.includes("projects") ? response({ projects: ["a"] }) : response({ tasks: [stalled], states: ["reviewing"], generated_at: "now", truncated: false })));
+  history.replaceState(null, "", url);
+  render(<WorkPage />);
+  expect(await screen.findByRole("heading", { name: "진행 중 · 1" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: /실패/ })).toBeNull();
+  const row = (await screen.findByText("Task one")).closest("a");
+  if (!row) throw new Error("missing task row");
+  expect(within(row).getByText("검토 중")).toBeTruthy();
+  expect(within(row).queryByText("멈춤")).toBeNull();
 });
 it.each([
   ["no active filters", "/ui/work?project=a&view=needs-me", "지금 처리할 일 없음"],
   ["an active filter", "/ui/work?project=a&view=needs-me&lane=other", "조건에 맞는 작업 없음"],
+  ["only a sort", "/ui/work?project=a&view=needs-me&sort=priority", "지금 처리할 일 없음"],
 ])("shows the needs-me empty line with %s", async (_name, url, message) => {
   vi.stubGlobal("fetch", vi.fn(async (path: string) => path.includes("projects") ? response({ projects: ["a"] }) : response({ tasks: [task], states: ["developing"], generated_at: "now", truncated: false })));
   history.replaceState(null, "", url);
