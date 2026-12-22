@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// The search_context description states the default scope's documents, the
-// scope=tasks switch, conditional task_search filters and the truncation
+// The search_context description states what the default scope returns on either
+// search setup (production also returns tasks and ctx rows), the scope=tasks switch, conditional task_search filters and the truncation
 // meaning, while keeping snippet, get_document, partial and timed_out.
 func TestSearchContextDescription(t *testing.T) {
 	cs := connectTestServer(t, NewStdio(&spyBackend{}, "mcp-test"))
@@ -24,7 +24,7 @@ func TestSearchContextDescription(t *testing.T) {
 		t.Fatal("search_context is not registered")
 	}
 	for _, want := range []string{
-		"the default scope finds documents",
+		"where the server's search covers them, also tasks and ctx rows",
 		"scope=tasks",
 		"snippet",
 		"get_document",
@@ -36,9 +36,6 @@ func TestSearchContextDescription(t *testing.T) {
 		if !strings.Contains(desc, want) {
 			t.Errorf("search_context description lacks %q: %q", want, desc)
 		}
-	}
-	if strings.Contains(strings.ToLower(desc), "default scope finds tasks") {
-		t.Errorf("search_context description says the default scope finds tasks: %q", desc)
 	}
 	mentions := 0
 	for _, sentence := range strings.Split(desc, ". ") {
