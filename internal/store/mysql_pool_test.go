@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"database/sql"
 	"log"
 	"testing"
@@ -21,23 +20,19 @@ func TestMySQLPoolLimits(t *testing.T) {
 }
 
 func TestMySQLPoolWaitLine(t *testing.T) {
-	var buf bytes.Buffer
-	prevOut, prevFlags := log.Writer(), log.Flags()
-	log.SetOutput(&buf)
+	logged := ytbLog(t)
+	flags := log.Flags()
 	log.SetFlags(0)
-	t.Cleanup(func() {
-		log.SetOutput(prevOut)
-		log.SetFlags(prevFlags)
-	})
+	t.Cleanup(func() { log.SetFlags(flags) })
 
 	clock := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
 	stats := sql.DBStats{MaxOpenConnections: 40}
 	r := &mysqlPoolWaitReporter{stats: func() sql.DBStats { return stats }, now: func() time.Time { return clock }}
 	step := func(name, want string) {
 		t.Helper()
-		buf.Reset()
+		before := len(logged())
 		r.step()
-		if got := buf.String(); got != want {
+		if got := logged()[before:]; got != want {
 			t.Fatalf("%s: logged %q, want %q", name, got, want)
 		}
 	}

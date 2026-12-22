@@ -139,7 +139,7 @@ func TestMySQLPoolSmallCapDoesNotDeadlock(t *testing.T) {
 	})
 	tasks := make([]int64, callers)
 	concurrently("task create", func(i int) error {
-		x, err := s.CreateTask(ctx, Task{Lane: "pool-cap", Title: fmt.Sprintf("pool cap task %d", i), Kind: "implement", CreatedBy: "pool-test", Project: projectPtr(testProjectName)})
+		x, err := s.CreateTask(ctx, Task{Lane: "pool-cap", Title: fmt.Sprintf("pool cap task %d", i), Kind: "implement", Priority: 5, CreatedBy: "pool-test", Project: projectPtr(testProjectName)})
 		tasks[i] = x.ID
 		return err
 	})
