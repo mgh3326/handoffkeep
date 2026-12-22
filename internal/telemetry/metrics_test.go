@@ -192,6 +192,64 @@ func TestRequestMetricsSkipPathsAndFlush(t *testing.T) {
 	}
 }
 
+func TestRequestMetricsReadFromCapturesErrorCode(t *testing.T) {
+	monitor := metricsMonitor(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/copy", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.Copy(w, strings.NewReader(`{"error":"copied_code"}`))
+	})
+	server := httptest.NewServer(monitor.Handler(mux))
+	defer server.Close()
+	resp, err := http.Get(server.URL + "/v1/copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	body := metricsText(monitor)
+	if !strings.Contains(body, `handoffkeep_http_errors_total{route="/v1/copy",status="400",code="copied_code"} 1`) {
+		t.Fatalf("ReadFrom error code lost:\n%s", body)
+	}
+}
+
+func TestRequestMetricsAbortHandlerIsNot500(t *testing.T) {
+	monitor := metricsMonitor(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/abort", func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler)
+	})
+	panicked, _ := servePanic(monitor.Handler(mux), http.MethodGet, "/v1/abort")
+	if panicked != http.ErrAbortHandler {
+		t.Fatalf("abort panic propagated as %v", panicked)
+	}
+	body := metricsText(monitor)
+	if !strings.Contains(body, `handoffkeep_http_requests_total{method="GET",route="/v1/abort",status="200"} 1`) {
+		t.Fatalf("deliberate abort not recorded at status 200:\n%s", body)
+	}
+	if strings.Contains(body, `route="/v1/abort",status="500"`) {
+		t.Fatalf("deliberate abort counted as 500:\n%s", body)
+	}
+}
+
+func TestRequestMetricsUsesServedRoutePattern(t *testing.T) {
+	monitor := metricsMonitor(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ui/", func(w http.ResponseWriter, r *http.Request) {
+		r.Pattern = "/ui/tasks/{id}"
+		w.WriteHeader(http.StatusOK)
+	})
+	serveRequest(monitor.Handler(mux), http.MethodGet, "/ui/tasks/123")
+	body := metricsText(monitor)
+	if !strings.Contains(body, `handoffkeep_http_requests_total{method="GET",route="/ui/tasks/{id}",status="200"} 1`) {
+		t.Fatalf("served UI route template not recorded:\n%s", body)
+	}
+	if strings.Contains(body, `route="/ui/"`) || strings.Contains(body, "/ui/tasks/123") {
+		t.Fatalf("coarse or raw UI route recorded:\n%s", body)
+	}
+}
+
 func TestRequestMetricsMethodLabel(t *testing.T) {
 	monitor := metricsMonitor(t)
 	mux := http.NewServeMux()

@@ -9,12 +9,30 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/telemetry"
 )
+
+type syncLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncLogBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 func testMetricsMonitor(t *testing.T) *telemetry.Monitor {
 	t.Helper()
@@ -39,6 +57,7 @@ func TestMetricsListenAddress(t *testing.T) {
 	}{
 		{name: "derived", listen: "127.0.0.1:8800", wantAddr: "127.0.0.1:9800", wantOn: true},
 		{name: "derived ipv6", listen: "[::1]:8800", wantAddr: "[::1]:9800", wantOn: true},
+		{name: "derived named port", listen: "127.0.0.1:http", wantAddr: "127.0.0.1:1080", wantOn: true},
 		{name: "explicit", listen: "127.0.0.1:8800", configured: "127.0.0.1:9911", wantAddr: "127.0.0.1:9911", wantOn: true},
 		{name: "off", listen: "127.0.0.1:8800", configured: "off"},
 		{name: "non-loopback refused", listen: "127.0.0.1:8800", configured: "0.0.0.0:9800", wantErr: true},
@@ -161,7 +180,7 @@ func TestMetricsBindFailureLogsAndMainServerServes(t *testing.T) {
 	defer taken.Close()
 	takenAddr := taken.Addr().String()
 
-	var logs bytes.Buffer
+	var logs syncLogBuffer
 	previous := log.Writer()
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(previous) })
@@ -253,7 +272,7 @@ func TestMetricsServerStoppingLaterLogsAndMainServerServes(t *testing.T) {
 
 	waitForStatus(t, "http://"+metricsAddr+"/metrics", http.StatusOK)
 
-	var logs bytes.Buffer
+	var logs syncLogBuffer
 	previous := log.Writer()
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(previous) })

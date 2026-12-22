@@ -906,9 +906,11 @@ no match is `unmatched`), `method` is the canonical method or `OTHER`, and
 200 distinct codes also becomes `other`). No client name, task id, query or
 body text is a label. Every request on every listener (`/v1`, `/ui`, `/mcp`) is
 recorded with Sentry and OTLP on or off; `/healthz`, `/readyz` and `/metrics`
-are not. A panicking handler is recorded as status 500 and the panic keeps
-going to the existing handling; a streaming response is recorded once, when
-the handler returns. The series are process memory and reset on restart.
+are not. A handler that panics (other than `net/http`'s deliberate
+`http.ErrAbortHandler` abort, which keeps its response status) is recorded as
+status 500 and the panic keeps going to the existing handling; a streaming
+response is recorded once, when the handler returns. The series are process
+memory and reset on restart.
 
 The normal listeners still serve authenticated `GET /metrics` (401 without a
 bearer token). A separate metrics listener answers only `GET /metrics` without

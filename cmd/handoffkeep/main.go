@@ -1376,7 +1376,7 @@ func metricsListenAddress(listen, configured string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	port, err := strconv.Atoi(portText)
+	port, err := net.LookupPort("tcp", portText)
 	if err != nil {
 		return "", false, fmt.Errorf("cannot derive metrics listen port from --listen %q: %w", listen, err)
 	}

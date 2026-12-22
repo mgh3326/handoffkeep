@@ -63,6 +63,25 @@ type requestHistogram struct {
 	sum     float64
 }
 
+// metricsBodyCapture copies up to remaining bytes of a streamed body into the
+// error-code buffer without changing what is forwarded to the client.
+type metricsBodyCapture struct {
+	body      *[]byte
+	remaining int
+}
+
+func (c *metricsBodyCapture) Write(p []byte) (int, error) {
+	if c.remaining > 0 {
+		take := len(p)
+		if take > c.remaining {
+			take = c.remaining
+		}
+		*c.body = append(*c.body, p[:take]...)
+		c.remaining -= take
+	}
+	return len(p), nil
+}
+
 // RequestMetrics holds the process-memory HTTP request series. All label
 // values are bounded: the route is a static mux template or "unmatched", the
 // method goes through safeMethod, status is numeric, and the error code is a
@@ -147,13 +166,28 @@ func (m *Monitor) observeMetrics(routes, next http.Handler) http.Handler {
 				return func() { wroteHeader = true; next() }
 			},
 			ReadFrom: func(next httpsnoop.ReadFromFunc) httpsnoop.ReadFromFunc {
-				return func(src io.Reader) (int64, error) { wroteHeader = true; return next(src) }
+				return func(src io.Reader) (int64, error) {
+					wroteHeader = true
+					if captureBody && len(body) < requestMetricBodyLimit {
+						src = io.TeeReader(src, &metricsBodyCapture{
+							body:      &body,
+							remaining: requestMetricBodyLimit - len(body),
+						})
+					}
+					return next(src)
+				}
 			},
 		})
 		defer func() {
 			panicked := recover()
-			if panicked != nil {
+			// http.ErrAbortHandler is net/http's deliberate abort, not a
+			// server error (same treatment as the Sentry and OTLP spans).
+			aborted := panicked == http.ErrAbortHandler
+			if panicked != nil && !aborted {
 				status = http.StatusInternalServerError
+			}
+			if served := routeTemplate(r.Pattern); served != "" {
+				route = served
 			}
 			rawCode, hasCode := "", false
 			if status >= http.StatusBadRequest && len(body) > 0 {
