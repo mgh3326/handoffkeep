@@ -15,14 +15,14 @@ import (
 func registerLaneCheckTools(s *gmcp.Server, o operatorTools) {
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "lane_look",
-		Description: "Record that this design lane looked at the state its lane_check notice named. notice is the lanecheck-<lane>-<sha8>-<bucket> event id from the wake; lane names the lane being looked at. The check skips a lane whose last look carries the current findings hash, and a change of state re-notices it. note is optional. A repeat of the same (lane, notice) changes nothing. Returns changed and the look.",
+		Description: "Record that this design lane looked at the state its lane_check notice named. notice is the lanecheck-<lane>-<sha8>-e<epoch>-<bucket> event id from the wake; lane names the lane being looked at. The check skips a lane whose last look carries the current findings hash, and a change of state re-notices it. note is optional. A repeat of the same (lane, notice) changes nothing. Returns changed and the look.",
 		Annotations: writeAnnotations(),
 	}, o.laneLook)
 }
 
 type laneLookInput struct {
 	Lane   string `json:"lane" jsonschema:"Required. Design lane being looked at. Example: handoffkeep-design."`
-	Notice string `json:"notice" jsonschema:"Required. lane_check notice event id in the form lanecheck-<lane>-<sha8>-<bucket> from the wake notice. Example: lanecheck-handoffkeep-design-ab12cd34-20261220T0930."`
+	Notice string `json:"notice" jsonschema:"Required. lane_check notice event id in the form lanecheck-<lane>-<sha8>-e<epoch>-<bucket> from the wake notice. Example: lanecheck-handoffkeep-design-ab12cd34-e425-83233."`
 	Note   string `json:"note,omitempty" jsonschema:"Optional. Free-text note about the look."`
 }
 

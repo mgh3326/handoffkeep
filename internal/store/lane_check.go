@@ -629,7 +629,7 @@ func (s *Store) recordLaneLookOnce(ctx context.Context, lane, noticeEventID, not
 	}
 	parsedLane, noticeHash, ok := ParseLaneCheckEventID(noticeEventID)
 	if !ok || parsedLane != lane {
-		return LaneLook{}, false, fmt.Errorf("%w: notice must be lanecheck-%s-<hash>-<bucket>", ErrLaneLookInvalid, lane)
+		return LaneLook{}, false, fmt.Errorf("%w: notice must be lanecheck-%s-<hash>-e<epoch>-<bucket>", ErrLaneLookInvalid, lane)
 	}
 	if actor == "" || !validText(actor, 128) {
 		return LaneLook{}, false, fmt.Errorf("%w: actor is required", ErrLaneLookInvalid)
