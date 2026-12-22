@@ -146,7 +146,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		if x.Scope == "" {
 			x.Scope = "all"
 		}
-		page, e := service.SearchPage(ctx, x.Q, x.Scope, x.Session, x.Limit)
+		page, e := service.SearchPage(ctx, x.Q, x.Scope, x.Session, clampLimit(x.Limit, 20, 100))
 		if e != nil {
 			return nil, nil, e
 		}
@@ -180,7 +180,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		Session string `json:"session,omitempty" jsonschema:"Optional. Restrict to documents recorded under this session name. Example: hk9406-mcp-tool-surface."`
 		Limit   int    `json:"limit,omitempty" jsonschema:"Optional. Maximum documents to return; values below 1 use the default of 100 and values above 1000 are clamped to 1000."`
 	}) (*gmcp.CallToolResult, any, error) {
-		v, _, e := service.ListDocuments(ctx, x.Prefix, x.Kind, x.Session, 0, nil, x.Limit)
+		v, _, e := service.ListDocuments(ctx, x.Prefix, x.Kind, x.Session, 0, nil, clampLimit(x.Limit, 100, 1000))
 		if e != nil {
 			return nil, nil, e
 		}
@@ -190,7 +190,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		Ref   string `json:"ref,omitempty" jsonschema:"Optional. Reference filter in the form document:<key>, memory:<agent>/<name>, task:<id>, or none; empty lists every attachment. Example: task:12."`
 		Limit int    `json:"limit,omitempty" jsonschema:"Optional. Maximum attachments to return, newest first; values below 1 use the default of 100 and values above 1000 are clamped to 1000."`
 	}) (*gmcp.CallToolResult, any, error) {
-		v, e := service.ListAttachments(ctx, x.Ref, x.Limit)
+		v, e := service.ListAttachments(ctx, x.Ref, clampLimit(x.Limit, 100, 1000))
 		if e != nil {
 			return nil, nil, e
 		}
