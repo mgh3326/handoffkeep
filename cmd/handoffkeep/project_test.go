@@ -189,6 +189,56 @@ func TestTasksProjectsVocabulary(t *testing.T) {
 	}
 }
 
+// tasks projects add prints the youtrack answer and warns on stderr when the
+// project is unmapped; a server without the key prints neither.
+func TestTasksProjectsAddYouTrackAnswer(t *testing.T) {
+	const warning = "comments on the project's tasks are refused until it is mapped.\n"
+	for _, tc := range []struct {
+		name         string
+		status       int
+		body         string
+		wantCreated  bool
+		wantYouTrack string
+		wantStderr   string
+	}{
+		{"mapped", http.StatusCreated, `{"name":"proj-a","created":true,"youtrack":"mapped"}`, true, "mapped", ""},
+		{"unmapped", http.StatusCreated, `{"name":"proj-a","created":true,"youtrack":"unmapped"}`, true, "unmapped", warning},
+		{"unmapped created false", http.StatusOK, `{"name":"proj-a","created":false,"youtrack":"unmapped"}`, false, "unmapped", warning},
+		{"older server without key", http.StatusCreated, `{"name":"proj-a","created":true}`, true, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(srv.Close)
+			var out, errout bytes.Buffer
+			if err := run([]string{"tasks", "projects", "add", "proj-a", "--url", srv.URL, "--token", "tok"}, &out, &errout); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			var answer map[string]any
+			if err := json.Unmarshal(out.Bytes(), &answer); err != nil {
+				t.Fatalf("stdout %q: %v", out.String(), err)
+			}
+			if answer["name"] != "proj-a" || answer["created"] != tc.wantCreated {
+				t.Fatalf("answer=%v", answer)
+			}
+			got, present := answer["youtrack"]
+			if tc.wantYouTrack == "" {
+				if present {
+					t.Fatalf("older server answer gained youtrack: %v", answer)
+				}
+			} else if !present || got != tc.wantYouTrack {
+				t.Fatalf("youtrack=%v present=%t, want %q", got, present, tc.wantYouTrack)
+			}
+			if errout.String() != tc.wantStderr {
+				t.Fatalf("stderr=%q, want %q", errout.String(), tc.wantStderr)
+			}
+		})
+	}
+}
+
 // A pre-project server has no /v1/tasks/<id>/project route: the CLI must
 // name that as unsupported, not surface a bare 404.
 func TestTasksProjectOldServerRefusal(t *testing.T) {

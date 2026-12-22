@@ -423,6 +423,19 @@ attachment id) is untouched.
 
 Tasks in the `discussion` lane are outside the YouTrack mirror; after a task moves out, later writes and catch-up comments, including comments written while it was in `discussion`, are mirrored like any other task.
 
+Lane-check notices (`lane_look` records the look that stops their repeat) list
+task ids under these findings:
+
+| Finding | Meaning |
+| --- | --- |
+| `order_unacked` | an order to this lane is not acknowledged |
+| `blocker_landed` | a backlog or unstarted task's every blocker is settled |
+| `kept_backlog` | a priority 1 or 2 backlog task older than 24h, with no open wait, decision request or claim |
+| `triage_stale` | a triage task created over 24h ago; its notice carries the fixed exit hint |
+| `room_to_run` | the lane has no started task with a live job while `kept_backlog` or `blocker_landed` is non-empty |
+| `wait_cleared` | a task whose wait cleared since the lane last looked |
+| `comments_blocked` | tasks that cannot take a comment now: not terminal, not in `discussion`, with a `yt_issue_intents` row older than 10 minutes or a `yt_task_bindings` row whose YouTrack project disagrees with the task's hk project mapping. Computed only when comments authority is `youtrack` and the comments and issues modes are on; the owner is the design lane of hk project `handoffkeep`, else `operator-desk`. Its notice carries `[fix: map the hk project with youtrack projects put, or move the issue]` |
+
 `agent_inbox` keeps its existing `requests` items and adds a separate
 `discussion_turns` list. Each item has `kind: "discussion_turn"`, `task_id`,
 `round`, `moderator` (the service that wrote the turn comment), `comment_id`

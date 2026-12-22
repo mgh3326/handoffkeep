@@ -129,3 +129,18 @@ func TestMySQLLaneCheckTriageStale(t *testing.T) {
 		t.Fatalf("triage_stale = %v, want [%d]; checks %+v", ids, x.ID, checks)
 	}
 }
+
+// TestMySQLLaneCheckCommentsBlocked runs the comments_blocked matrix and its
+// authority/mode gates on MySQL. PostgreSQL covers the same in
+// lane_check_test.go.
+func TestMySQLLaneCheckCommentsBlocked(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, testdb.MySQLDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	now := time.Now().UTC()
+	fix := laneCheckCommentsBlockedFixture(t, s, now)
+	laneCheckCommentsBlockedAssert(t, s, now, fix.want)
+}

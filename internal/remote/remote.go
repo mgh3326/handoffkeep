@@ -801,22 +801,28 @@ func (c Client) ListTaskProjects(ctx context.Context) ([]string, error) {
 }
 
 // AddTaskProject extends the server-configured project vocabulary. created
-// is false when the name already exists. A server that predates the route
-// answers 404/405 — an invalid name is a real invalid_context rejection and
-// is not translated.
-func (c Client) AddTaskProject(ctx context.Context, name string) (bool, error) {
+// is false when the name already exists; youtrack is "mapped" or "unmapped",
+// or "" when the server predates the key. A server that predates the route
+// answers 404/405 — an invalid name is a real invalid_context rejection and is
+// not translated.
+func (c Client) AddTaskProject(ctx context.Context, name string) (bool, string, error) {
 	var out struct {
-		Created bool `json:"created"`
+		Created  bool    `json:"created"`
+		YouTrack *string `json:"youtrack"`
 	}
 	err := c.call(ctx, "POST", "/v1/tasks/projects", map[string]string{"name": name}, &out)
 	if err != nil {
 		var he *HTTPError
 		if errors.As(err, &he) && (he.Status == 404 || he.Status == 405) {
-			return false, fmt.Errorf("task_projects_unsupported: server predates the task project vocabulary endpoint")
+			return false, "", fmt.Errorf("task_projects_unsupported: server predates the task project vocabulary endpoint")
 		}
-		return false, err
+		return false, "", err
 	}
-	return out.Created, nil
+	youtrack := ""
+	if out.YouTrack != nil {
+		youtrack = *out.YouTrack
+	}
+	return out.Created, youtrack, nil
 }
 
 // SetTaskProject reclassifies one task inside the server's configured

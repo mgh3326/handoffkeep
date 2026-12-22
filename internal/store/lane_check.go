@@ -34,11 +34,20 @@ import (
 //	                is in triage is left out). The owner is the task's project
 //	                design lane, or operator-desk when there is none; the
 //	                task's own lane is ignored. operator-desk gets this
-//	                finding only.
+//	                finding.
 //	room_to_run     the lane has no started task with a live job while
 //	                kept_backlog or blocker_landed is non-empty (both lists
 //	                already exclude tasks with an open wait or decision)
 //	wait_cleared    a task whose wait cleared since the lane last looked
+//	comments_blocked a task that cannot take a comment now: not in a terminal
+//	                state and not in the discussion lane, with either a
+//	                yt_issue_intents row older than 10m or a yt_task_bindings
+//	                row whose project disagrees with the task's hk project's
+//	                YouTrack mapping. Computed only when comments authority is
+//	                youtrack and the comments and issues modes are on. The
+//	                owner is the design lane of hk project handoffkeep, or
+//	                operator-desk when it has none or is operator-desk; no
+//	                other lane gets it.
 //
 // A lane whose last look carries the current findings hash is skipped, so
 // only a change of state re-notices it. The notice's event id carries the
@@ -47,12 +56,13 @@ import (
 
 // The finding names, in the order a notice lists them.
 const (
-	LaneFindingOrderUnacked  = "order_unacked"
-	LaneFindingBlockerLanded = "blocker_landed"
-	LaneFindingKeptBacklog   = "kept_backlog"
-	LaneFindingTriageStale   = "triage_stale"
-	LaneFindingRoomToRun     = "room_to_run"
-	LaneFindingWaitCleared   = "wait_cleared"
+	LaneFindingOrderUnacked    = "order_unacked"
+	LaneFindingBlockerLanded   = "blocker_landed"
+	LaneFindingKeptBacklog     = "kept_backlog"
+	LaneFindingTriageStale     = "triage_stale"
+	LaneFindingRoomToRun       = "room_to_run"
+	LaneFindingWaitCleared     = "wait_cleared"
+	LaneFindingCommentsBlocked = "comments_blocked"
 )
 
 const (
@@ -71,6 +81,15 @@ const (
 	// laneCheckTriageStaleExit is the one fixed hint a triage_stale finding
 	// carries: the three exits that take a task out of triage.
 	laneCheckTriageStaleExit = "[exit: tasks transition <id> --to backlog --priority N --kind K; --to dropped --note TEXT; --to duplicate --duplicate-of ID --note TEXT]"
+	// laneCheckCommentsBlockedAge is how long an issue intent may sit before
+	// it counts as a task that cannot take a comment now.
+	laneCheckCommentsBlockedAge = 10 * time.Minute
+	// laneCheckCommentsBlockedFix is the one fixed hint a comments_blocked
+	// finding carries.
+	laneCheckCommentsBlockedFix = "[fix: map the hk project with youtrack projects put, or move the issue]"
+	// laneCheckCommentsBlockedProject is the hk project whose design lane owns
+	// comments_blocked, because hk's own lane fixes hk's project mappings.
+	laneCheckCommentsBlockedProject = "handoffkeep"
 	// laneLookStoreActor and laneLookClearedNote are the clearing row the
 	// check writes when a lane's findings go empty: no lane looked, so the
 	// metrics do not count it as a look.
@@ -182,8 +201,9 @@ func laneCheckHash(findings []LaneCheckFinding) string {
 }
 
 // LaneCheckNoticeText is the lane notice body. It lists each finding with up
-// to ten task ids plus a count, a triage_stale finding also carries the fixed
-// exit hint, and the text says how the lane records its look.
+// to ten task ids plus a count, a triage_stale finding carries the fixed exit
+// hint, a comments_blocked finding carries the fixed fix hint, and the text
+// says how the lane records its look.
 func LaneCheckNoticeText(c LaneCheck) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "lane %s needs a look", c.Lane)
@@ -206,17 +226,20 @@ func LaneCheckNoticeText(c LaneCheck) string {
 		if f.Name == LaneFindingTriageStale {
 			b.WriteString(" " + laneCheckTriageStaleExit)
 		}
+		if f.Name == LaneFindingCommentsBlocked {
+			b.WriteString(" " + laneCheckCommentsBlockedFix)
+		}
 	}
 	fmt.Fprintf(&b, " | look: handoffkeep lanes look %s --notice %s", c.Lane, c.NoticeEventID)
 	return b.String()
 }
 
 // LaneChecks computes every active design lane's findings at now, and
-// operator-desk's, which holds only triage_stale. A design lane is a project's
-// design_lane. Every lane is returned in lane order, including one with no
-// findings: RunLaneCheck records the empty state as the lane's last known
-// state, so a finding that returns later is not mistaken for one already
-// looked at.
+// operator-desk's, which holds triage_stale and comments_blocked. A design
+// lane is a project's design_lane. Every lane is returned in lane order,
+// including one with no findings: RunLaneCheck records the empty state as the
+// lane's last known state, so a finding that returns later is not mistaken for
+// one already looked at.
 func (s *Store) LaneChecks(ctx context.Context, now time.Time) ([]LaneCheck, error) {
 	now = now.UTC()
 	lanes, err := s.laneCheckLanes(ctx)
@@ -261,8 +284,8 @@ func (s *Store) laneCheckLanes(ctx context.Context) ([]string, error) {
 }
 
 // laneCheck computes one lane's findings. The store never decides "do this".
-// operator-desk holds no design session, so only its triage_stale finding is
-// computed for it.
+// operator-desk holds no design session, so only its triage_stale and
+// comments_blocked findings are computed for it.
 func (s *Store) laneCheck(ctx context.Context, lane string, now time.Time) (LaneCheck, error) {
 	// The newest look is the wait_cleared baseline and the notice epoch: its
 	// row id is the epoch.
@@ -279,8 +302,13 @@ func (s *Store) laneCheck(ctx context.Context, lane string, now time.Time) (Lane
 	if err != nil {
 		return LaneCheck{}, fmt.Errorf("lane check %s: %w", LaneFindingTriageStale, err)
 	}
+	commentsBlocked, err := s.laneCheckCommentsBlockedFor(ctx, lane, now)
+	if err != nil {
+		return LaneCheck{}, fmt.Errorf("lane check %s: %w", LaneFindingCommentsBlocked, err)
+	}
 	if lane == OperatorDeskLane {
 		add(LaneFindingTriageStale, triageStale)
+		add(LaneFindingCommentsBlocked, commentsBlocked)
 		return laneCheckResult(lane, findings, epoch, now), nil
 	}
 
@@ -326,6 +354,7 @@ func (s *Store) laneCheck(ctx context.Context, lane string, now time.Time) (Lane
 		}
 	}
 	add(LaneFindingWaitCleared, waitCleared)
+	add(LaneFindingCommentsBlocked, commentsBlocked)
 	return laneCheckResult(lane, findings, epoch, now), nil
 }
 
@@ -456,6 +485,103 @@ func (s *Store) laneCheckTriageStale(ctx context.Context, lane string, now time.
 		}
 	}
 	return ids, rows.Err()
+}
+
+// laneCheckCommentsNotSettledSQL is the non-terminal state list as a MySQL-
+// and PostgreSQL-usable IN list. It is derived from TaskStates and
+// IsSettledState, the terminal rule, so a new state joins the right side
+// without a second list to maintain.
+var laneCheckCommentsNotSettledSQL = func() string {
+	var states []string
+	for _, state := range TaskStates() {
+		if !IsSettledState(state) {
+			states = append(states, "'"+state+"'")
+		}
+	}
+	return strings.Join(states, ",")
+}()
+
+// laneCheckCommentsBlockedOwner is the design lane of hk project handoffkeep,
+// or operator-desk when it has no design lane or its lane is operator-desk.
+func (s *Store) laneCheckCommentsBlockedOwner(ctx context.Context) (string, error) {
+	var designLane string
+	err := s.db().QueryRow(ctx, s.q(
+		`SELECT design_lane FROM task_projects WHERE name=$1`,
+		`SELECT design_lane FROM task_projects WHERE name=?`), laneCheckCommentsBlockedProject).Scan(&designLane)
+	if errors.Is(err, ErrNoRows) {
+		designLane = ""
+	} else if err != nil {
+		return "", err
+	}
+	return effectiveProjectOwner(designLane), nil
+}
+
+// laneCheckCommentsBlockedSQL lists tasks that cannot take a comment now:
+// not terminal, not the discussion lane, with an old issue intent (its $2 is
+// the age threshold) or a binding whose project_id is not the yt_project_id
+// of the task's hk project (the project rule of ytBindingDisagreement,
+// including its empty-project case). $1 is the discussion lane.
+var laneCheckCommentsBlockedSQL = `SELECT t.id FROM tasks t
+WHERE t.state IN (` + laneCheckCommentsNotSettledSQL + `) AND t.lane <> $1
+  AND (
+    EXISTS (SELECT 1 FROM yt_issue_intents i
+            WHERE i.task_id=t.id AND i.recorded_at < $2)
+    OR EXISTS (SELECT 1 FROM yt_task_bindings b
+               WHERE b.task_id=t.id
+                 AND NOT (
+                   EXISTS (SELECT 1 FROM youtrack_projects p
+                           WHERE p.hk_project=t.project AND p.yt_project_id=b.project_id)
+                   OR (coalesce(t.project,'')=''
+                       AND NOT EXISTS (SELECT 1 FROM youtrack_projects p2
+                                       WHERE p2.yt_project_id=b.project_id))
+                 ))
+  )
+ORDER BY t.id`
+
+// laneCheckCommentsBlocked reads the finding query once, for the owner lane.
+func (s *Store) laneCheckCommentsBlocked(ctx context.Context, now time.Time) ([]int64, error) {
+	query := laneCheckCommentsBlockedSQL
+	rows, err := s.db().Query(ctx, s.q(query, mysqlPlaceholders(query)), LaneDiscussion, now.Add(-laneCheckCommentsBlockedAge))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// laneCheckCommentsBlockedFor computes comments_blocked only for its owner
+// lane and only when comments authority is youtrack and both the comments and
+// issues modes are on.
+func (s *Store) laneCheckCommentsBlockedFor(ctx context.Context, lane string, now time.Time) ([]int64, error) {
+	if s.ytCommentsModeNow() != YTCommentsOn {
+		return nil, nil
+	}
+	if m, _ := s.ytIssuesNow(); m != YTIssuesOn {
+		return nil, nil
+	}
+	side, err := s.YTAuthorityOf(ctx, YTAuthorityComments)
+	if err != nil {
+		return nil, err
+	}
+	if side != YTAuthorityYouTrack {
+		return nil, nil
+	}
+	owner, err := s.laneCheckCommentsBlockedOwner(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if lane != owner {
+		return nil, nil
+	}
+	return s.laneCheckCommentsBlocked(ctx, now)
 }
 
 const laneCheckWaitClearedSQL = `SELECT w.task_id FROM task_waits w JOIN tasks t ON t.id=w.task_id

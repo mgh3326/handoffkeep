@@ -3285,6 +3285,29 @@ func (s *Store) AddTaskProject(ctx context.Context, name, by string) (bool, erro
 	return n == 1, nil
 }
 
+// Task project YouTrack mapping states in the POST /v1/tasks/projects answer.
+const (
+	TaskProjectYouTrackMapped   = "mapped"
+	TaskProjectYouTrackUnmapped = "unmapped"
+)
+
+// TaskProjectYouTrackState reports whether the exact youtrack_projects row
+// of hk project name has a YouTrack project id and short name: "mapped" or
+// "unmapped". The OTHER fallback YouTrackProjectFor uses is not consulted.
+func (s *Store) TaskProjectYouTrackState(ctx context.Context, name string) (string, error) {
+	var mapped bool
+	err := s.db().QueryRow(ctx, s.q(
+		`SELECT EXISTS(SELECT 1 FROM youtrack_projects WHERE hk_project=$1 AND coalesce(yt_project_id,'')<>'' AND coalesce(short_name,'')<>'')`,
+		`SELECT EXISTS(SELECT 1 FROM youtrack_projects WHERE hk_project=? AND coalesce(yt_project_id,'')<>'' AND coalesce(short_name,'')<>'')`), name).Scan(&mapped)
+	if err != nil {
+		return "", err
+	}
+	if mapped {
+		return TaskProjectYouTrackMapped, nil
+	}
+	return TaskProjectYouTrackUnmapped, nil
+}
+
 func (s *Store) ListTasks(ctx context.Context, lane, state, parentLane string, project, area *string, limit int) ([]Task, error) {
 	return s.ListTasksFiltered(ctx, TaskQuery{Lane: lane, State: state, ParentLane: parentLane, Project: project, Area: area, Limit: limit})
 }
