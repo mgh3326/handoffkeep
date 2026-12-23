@@ -89,6 +89,28 @@ it("A1 renders the record, request and task link", async () => {
     screen.getByRole("link", { name: "Ship console" }).getAttribute("href"),
   ).toBe("/ui/tasks/7");
 });
+it("D2 puts deadline and no-answer details before options for open and resolved requests", async () => {
+  for (const resolved of [false, true]) {
+    fetcher.mockResolvedValue(response(resolved ? {
+      ...detail,
+      answerable: false,
+      disabled_reason: "closed",
+      request: {
+        ...request,
+        state: "answered",
+        resolution: { kind: "answered", option: "B", text: "yes" },
+      },
+    } : detail));
+    const view = render(<DecisionPage id="42" />);
+    await screen.findByRole("heading", { name: "Ship it?" });
+    const meta = document.querySelector(".decision-meta")!;
+    const options = document.querySelector(".decision-options")!;
+    expect(meta.compareDocumentPosition(options) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(meta.textContent).toContain("기한:");
+    expect(meta.textContent).toContain("답이 없으면 Review (deadline)");
+    view.unmount();
+  }
+});
 it("reserves scroll room after the decision CTA for the mobile sticky bar", async () => {
   await start();
   expect(document.querySelector(".decision-scroll-end")?.getAttribute("aria-hidden")).toBe("true");

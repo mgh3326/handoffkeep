@@ -238,7 +238,7 @@ export function WorkStatusPage() {
                 </div>
                 <span
                   className="ws-movement-net"
-                  style={{ color: net > 0 ? "var(--hk-coral)" : net < 0 ? "var(--hk-green)" : "var(--hk-text-muted)" }}
+                  style={{ color: net > 0 ? "var(--hk-danger)" : net < 0 ? "var(--hk-success)" : "var(--hk-text-muted)" }}
                   title="순 증감"
                 >
                   {net > 0 ? `+${net}` : net}
