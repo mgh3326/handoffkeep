@@ -383,6 +383,16 @@ export function DecisionPage({ id }: { id: string }) {
       {req && (
         <>
           {req.options_ko_stale && <small className="hk-translation-stale">갱신 필요</small>}
+          <div className="decision-meta">
+            {req.due_at && <p>기한: {deadline(req.due_at)}</p>}
+            <p>
+              답이 없으면 {req.default_action === "Wait" ? "대기" : req.default_action} (
+              {req.default_trigger || "기록된 트리거 없음"})
+            </p>
+            {state === "default_applied" && req.resolution?.receipt && (
+              <p>기본값 적용됨 {req.resolution.receipt}</p>
+            )}
+          </div>
           {detail.answerable ? (
             <div role="radiogroup" aria-label="선택지" aria-describedby={error ? "decision-error" : undefined} className="decision-options">
               {req.options.map((o, i) => (
@@ -437,16 +447,6 @@ export function DecisionPage({ id }: { id: string }) {
           )}
           {detail.answerable && req.allow_free && <label className="decision-memo">메모 · 한 가지 고칠 점<textarea className="hk-input" value={text} disabled={!editable} onChange={(e) => { setText(e.target.value); setStale(false); }} /></label>}
           {!detail.answerable && req.resolution?.text && <p>메모: {req.resolution.text}</p>}
-          <div className="decision-meta">
-            {req.due_at && <p>기한: {deadline(req.due_at)}</p>}
-            <p>
-              답이 없으면 {req.default_action === "Wait" ? "대기" : req.default_action} (
-              {req.default_trigger || "기록된 트리거 없음"})
-            </p>
-            {state === "default_applied" && req.resolution?.receipt && (
-              <p>기본값 적용됨 {req.resolution.receipt}</p>
-            )}
-          </div>
           <details>
             <summary>맥락</summary>
             <p>

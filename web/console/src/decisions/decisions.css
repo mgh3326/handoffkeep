@@ -369,7 +369,8 @@
 }
 .decision-recommendation,
 .decision-unverified,
-.decision-one-fix {
+.decision-one-fix,
+.decision-grounds {
   margin: var(--hk-space-4) 0;
 }
 .decision-recommendation-reason,
@@ -377,12 +378,14 @@
   white-space: pre-line;
 }
 .decision-unverified h2,
-.decision-one-fix h2 {
+.decision-one-fix h2,
+.decision-grounds h2 {
   margin: 0 0 var(--hk-space-2);
   font: var(--hk-weight-medium) var(--hk-type-section)/var(--hk-leading-section) var(--hk-font-ui);
   color: var(--hk-text-secondary);
 }
-.decision-unverified ul {
+.decision-unverified ul,
+.decision-grounds ul {
   margin: 0;
   padding-inline-start: var(--hk-space-5);
 }
@@ -457,6 +460,7 @@
 }
 .decision-cta {
   position: sticky;
+  z-index: 2;
   /* Sits on top of the tab bar; the bar's height is the shell's one token. */
   bottom: calc(var(--hk-shell-nav-height) + var(--hk-space-2));
   display: flex;
