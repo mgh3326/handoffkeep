@@ -1,10 +1,10 @@
 import { TranslatedText } from "../shared/translation";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { CommentWriteError, fetchTaskDetail, fetchTaskComments, fetchTaskAttachments, HttpError, postTaskComment, readCsrfToken, taskActionMessage } from "../shared/boardApi";
-import type { BoardAttachment, BoardComment, BoardDetail, WorkDocument } from "../shared/boardTypes";
+import type { BoardAttachment, BoardComment, BoardDetail, WorkChange, WorkDocument } from "../shared/boardTypes";
 import { stateLabel } from "../shared/states";
 import { readStored, STORAGE_KEYS, writeStored } from "../shared/storage";
-import { formatMinuteKST } from "../shared/time";
+import { formatAge, formatMinuteKST } from "../shared/time";
 import { eventText } from "../shared/timeline";
 import { TaskActions } from "../shared/actions/TaskActions";
 import { JobRunView } from "./JobRunView";
@@ -19,12 +19,30 @@ const LARGE_SECTION_THRESHOLD = 5;
 // user's own open/closed choice overrides that default on every task.
 const CLOSED_WHEN_LARGE: Record<string, true> = { "출처": true, "문서": true, "작업 실행": true };
 
+/** A span in the console's age units (formatAge); an unknown span is "—". */
 function duration(start?: string | null, end?: string | null): string {
   if (!start) return "—";
   const ms = (end ? Date.parse(end) : Date.now()) - Date.parse(start);
   if (!Number.isFinite(ms)) return "—";
-  const mins = Math.max(0, Math.floor(ms / 60000));
-  return `${Math.floor(mins / 60)}h ${mins % 60}m`;
+  return formatAge(ms / 1000);
+}
+
+/** One change of the 변경 line: its PR, then only the values the change has,
+ * joined by " · ". */
+function ChangeLine({ change: c }: { change: WorkChange }) {
+  const parts = [
+    c.state,
+    c.head_sha ? c.head_sha.slice(0, 7) : null,
+    c.merged_at ? formatMinuteKST(c.merged_at) : null,
+    c.hold_reason || null,
+    c.depends_on_change_id ? `depends on #${c.depends_on_change_id} ${c.depends_on_state || ""}`.trimEnd() : null,
+  ].filter((part): part is string => Boolean(part));
+  return (
+    <p>
+      <a href={c.pr}>{c.pr}</a>
+      {parts.map((part, index) => <span key={index}> · {part}</span>)}
+    </p>
+  );
 }
 
 function readSectionPrefs(): Record<string, boolean> {
@@ -240,10 +258,10 @@ export function TaskRecord({ id }: { id: number }) {
     {docRefs.map(d => <DocRow key={`ref:${d.key}`} doc={d} reference />)}
   </> : <p>기록 없음</p> });
   specs.push({ title: "첨부", count: attachmentsLoaded && !attachmentsError ? attachments.length : undefined, truncated: attachmentsTruncated, children: attachmentsError ? <p role="alert">첨부를 불러오지 못했습니다.</p> : !attachmentsLoaded ? <p role="status">첨부 불러오는 중…</p> : <TaskAttachments attachments={attachments} /> });
-  specs.push({ title: "변경", count: changes.length, truncated: data.changes_truncated, children: changes.length ? changes.map(c => <div key={c.id}><p><a href={c.pr}>{c.pr}</a> · {c.state} · {c.head_sha?.slice(0, 7)} · {c.merged_at && formatMinuteKST(c.merged_at)} · {c.hold_reason} {c.depends_on_change_id && `depends on #${c.depends_on_change_id} ${c.depends_on_state || ""}`}</p>{c.reviews?.map(r => <p key={r.id}>{r.lens} · {r.round}/{r.pass} · {r.family}/{r.model} · {r.verdict} · c {r.critical ?? "?"} h {r.high ?? "?"} m {r.medium ?? "?"} l {r.low ?? "?"}</p>)}</div>) : <p>기록 없음</p> });
+  specs.push({ title: "변경", count: changes.length, truncated: data.changes_truncated, children: changes.length ? changes.map(c => <div key={c.id}><ChangeLine change={c} />{c.reviews?.map(r => <p key={r.id}>{r.lens} · {r.round}/{r.pass} · {r.family}/{r.model} · {r.verdict} · c {r.critical ?? "?"} h {r.high ?? "?"} m {r.medium ?? "?"} l {r.low ?? "?"}</p>)}</div>) : <p>기록 없음</p> });
   if (data.spawn) specs.push({ title: "실행 요청", children: <SpawnBlock spawn={data.spawn} /> });
   specs.push({ title: "작업 실행", count: jobs.length, truncated: data.jobs_truncated, children: jobs.length ? jobs.map(j => <JobRunView key={j.job_id} job={j} pr={j.job_id === task.refs.job_id ? task.refs.pr : undefined} />) : <p>기록 없음</p> });
-  specs.push({ title: "소요 시간", children: <><p>대기: {task.started_at ? duration(task.created_at, task.started_at) : "—"}</p><p>작업: {task.started_at ? `${task.completed_at || task.canceled_at ? "" : "진행 중 "}${duration(task.started_at, task.completed_at || task.canceled_at)}` : "—"}</p>{jobs.map(j => <p key={j.job_id}>{j.job_id}: spawned → ready {j.ready_at ? duration(j.spawned_at, j.ready_at) : "—"} · ready → ended {j.ended_at ? duration(j.ready_at, j.ended_at) : "—"}</p>)}{data.dwell.length ? data.dwell.map(d => <p key={d.state}>{stateLabel(d.state)}: {Math.floor(d.seconds / 60)}m</p>) : <p>상태 기록 없음</p>}</> });
+  specs.push({ title: "소요 시간", children: <><p>대기: {task.started_at ? duration(task.created_at, task.started_at) : "—"}</p><p>작업: {task.started_at ? `${task.completed_at || task.canceled_at ? "" : "진행 중 "}${duration(task.started_at, task.completed_at || task.canceled_at)}` : "—"}</p>{jobs.map(j => <p key={j.job_id}>{j.job_id}: 시작 → 준비 {j.ready_at ? duration(j.spawned_at, j.ready_at) : "—"} · 준비 → 종료 {j.ended_at ? duration(j.ready_at, j.ended_at) : "—"}</p>)}{data.dwell.length ? data.dwell.map(d => <p key={d.state}>{stateLabel(d.state)}: {Math.floor(d.seconds / 60)}m</p>) : <p>상태 기록 없음</p>}</> });
   specs.push({ title: "타임라인", count: timeline.length, children: <>{commentsError && <p role="alert">댓글을 불러오지 못했습니다.</p>}{visibleTimeline.map(item => item.comment
     ? <div key={item.key} className="work-timeline-comment"><p className="work-timeline-meta">{formatMinuteKST(item.at)} · {item.actor}</p><MarkdownBody compact rawToggle={false} original={item.comment.body} korean={item.comment.body_ko} stale={item.comment.body_ko_stale} /></div>
     : <p key={item.key}>{formatMinuteKST(item.at)} · {item.actor} · {item.text}</p>)}{hiddenTimeline > 0 && <button type="button" className="hk-button work-timeline-more" onClick={() => setTimelineExpanded(true)}>이전 {hiddenTimeline}개 보기</button>}<CommentForm id={id} onPosted={() => setAttempt(n => n + 1)} /></> });
@@ -253,6 +271,11 @@ export function TaskRecord({ id }: { id: number }) {
   const isOpen = (section: SectionSpec) => {
     const saved = sectionPrefs[section.title];
     if (saved !== undefined) return saved;
+    // The timeline holds the comment form, so it always starts open.
+    if (section.title === "타임라인") return true;
+    // A count of exactly 0 starts closed; an unknown count (loading, or a
+    // failed read) starts open.
+    if (section.count === 0) return false;
     return !(CLOSED_WHEN_LARGE[section.title] && (section.count ?? 0) > LARGE_SECTION_THRESHOLD);
   };
 

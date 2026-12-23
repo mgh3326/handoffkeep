@@ -129,5 +129,14 @@
 .work-markdown-bar { display: flex; align-items: center; justify-content: flex-end; gap: var(--hk-space-2); min-height: var(--hk-space-5); }
 .work-markdown-toggle { padding: 0 var(--hk-space-2); border: var(--hk-border-width) solid var(--hk-border-subtle); border-radius: var(--hk-radius-badge); background: transparent; color: var(--hk-text-muted); font: inherit; font-size: var(--hk-type-meta); cursor: pointer; }
 .work-markdown-toggle[aria-pressed="true"] { background: var(--hk-badge-fill); color: var(--hk-text-primary); }
+
+/* Phone: the 원문 toggle floats to the right end of the first body line, so the
+ * body text starts beside it instead of after a row of its own. The container
+ * is flow-root so the float never hangs out of a short body. */
+@media (max-width: 767px) {
+  .work-markdown { display: flow-root; }
+  .work-markdown-bar { float: right; margin-left: var(--hk-space-2); min-height: 0; }
+  .work-markdown-toggle { min-width: var(--hk-touch-height); min-height: var(--hk-touch-height); }
+}
 .work-markdown--compact .hk-doc-body { font-size: var(--hk-type-row); line-height: var(--hk-line-section); }
 .work-markdown--compact .hk-doc-body h1, .work-markdown--compact .hk-doc-body h2, .work-markdown--compact .hk-doc-body h3, .work-markdown--compact .hk-doc-body h4 { margin: var(--hk-space-3) 0 var(--hk-space-1); font-size: var(--hk-type-row); }
