@@ -27,6 +27,9 @@
   margin: var(--hk-space-8) 0 var(--hk-space-2);
   color: var(--hk-text-heading);
 }
+.hk-doc-body h1 { font-size: var(--hk-type-page); }
+.hk-doc-body h2 { font-size: var(--hk-type-body); font-weight: var(--hk-weight-strong); }
+.hk-doc-body h3 { font-size: var(--hk-font-body); font-weight: var(--hk-weight-strong); }
 .hk-doc-body p,
 .hk-doc-body ul,
 .hk-doc-body ol {

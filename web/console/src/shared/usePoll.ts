@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 export function usePoll<T>(load: () => Promise<T>, pollMs: number) {
   const [data, setData] = useState<T | null>(null);
   const [failed, setFailed] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [at, setAt] = useState<number | null>(null);
   useEffect(() => {
     let cancelled = false;
@@ -22,6 +23,7 @@ export function usePoll<T>(load: () => Promise<T>, pollMs: number) {
     };
     const run = async () => {
       inFlight = true;
+      if (!cancelled) setLoading(true);
       try {
         const next = await load();
         if (!cancelled) {
@@ -36,6 +38,7 @@ export function usePoll<T>(load: () => Promise<T>, pollMs: number) {
       } finally {
         inFlight = false;
         if (!cancelled) {
+          setLoading(false);
           timer = window.setTimeout(tick, pollMs);
         }
       }
@@ -54,5 +57,5 @@ export function usePoll<T>(load: () => Promise<T>, pollMs: number) {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [load, pollMs]);
-  return { data, failed, at };
+  return { data, failed, loading, at };
 }

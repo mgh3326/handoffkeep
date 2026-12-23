@@ -26,6 +26,9 @@
 .work-nav { display: flex; flex-wrap: wrap; gap: var(--hk-space-2) var(--hk-space-4); margin: var(--hk-space-3) 0 0; padding: var(--hk-space-3) 0; border-top: var(--hk-border-width) solid var(--hk-border-subtle); border-bottom: var(--hk-border-width) solid var(--hk-border-subtle); font-size: var(--hk-type-meta); color: var(--hk-text-secondary); }
 .work-nav a { color: var(--hk-text-primary); text-decoration: none; }
 .work-nav a:hover { text-decoration: underline; }
+@media (max-width: 767px), (hover: none) {
+  .work-nav a { display: inline-flex; align-items: center; min-width: var(--hk-touch-height); min-height: var(--hk-touch-height); padding-inline: var(--hk-space-1); }
+}
 .work-section { border-top: var(--hk-border-width) solid var(--hk-border-subtle); padding: var(--hk-space-3) 0; overflow-wrap: anywhere; }
 .work-section h2 { font-size: var(--hk-type-body); }
 .work-section-disclosure > summary { display: flex; align-items: baseline; gap: var(--hk-space-2); min-height: var(--hk-touch-height); cursor: pointer; list-style: none; }

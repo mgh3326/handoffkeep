@@ -54,7 +54,7 @@ describe("DocView schema.json beside a tbls doc", () => {
     });
     render(<DocView docKey={DOC_KEY} />);
     expect((await screen.findByRole("link", { name: SCHEMA_KEY })).getAttribute("href")).toBe(`/ui/doc/${SCHEMA_KEY}`);
-    expect(screen.getByText(/Same version/)).toBeTruthy();
+    expect(screen.getByText(/같은 버전입니다/)).toBeTruthy();
     expect(screen.getAllByText(SHA_A)).toHaveLength(2);
   });
 
@@ -65,7 +65,7 @@ describe("DocView schema.json beside a tbls doc", () => {
       [SCHEMA_KEY]: { status: 200, body: payload(SCHEMA_KEY, SHA_B, { format: "unsupported", reason: "json", body: "{}" }) },
     });
     render(<DocView docKey={DOC_KEY} />);
-    expect(await screen.findByText(/Different versions/)).toBeTruthy();
+    expect(await screen.findByText(/버전이 다릅니다/)).toBeTruthy();
     expect(screen.getByText(SHA_A)).toBeTruthy();
     expect(screen.getByText(SHA_B)).toBeTruthy();
   });
@@ -75,7 +75,7 @@ describe("DocView schema.json beside a tbls doc", () => {
     const fetchMock = answers({ [DOC_KEY]: { status: 200, body: payload(DOC_KEY, SHA_A) } });
     render(<DocView docKey={DOC_KEY} />);
     expect(await screen.findByRole("heading", { name: "Heading" })).toBeTruthy();
-    expect(screen.queryByText(/Schema:/)).toBeNull();
+    expect(screen.queryByText(/스키마:/)).toBeNull();
     expect(screen.queryByRole("note")).toBeNull();
     expect(fetchMock).toHaveBeenCalledWith(`/ui/api/board/doc?key=${encodeURIComponent(SCHEMA_KEY)}`);
   });
@@ -87,7 +87,7 @@ describe("DocView schema.json beside a tbls doc", () => {
       [SCHEMA_KEY]: { status: 500, body: {} },
     });
     render(<DocView docKey={DOC_KEY} />);
-    expect((await screen.findByRole("note")).textContent).toMatch(/Could not check schema.json/);
+    expect((await screen.findByRole("note")).textContent).toMatch(/schema.json을 확인하지 못했습니다/);
   });
 
   it("does not look for a sibling on a document whose key does not end in /doc", async () => {
@@ -104,7 +104,7 @@ describe("DocView JSON download control", () => {
       [SCHEMA_KEY]: { status: 200, body: payload(SCHEMA_KEY, SHA_A, { format: "unsupported", reason: "json", body: '{"a":1}' }) },
     });
     render(<DocView docKey={SCHEMA_KEY} />);
-    const link = await screen.findByRole("link", { name: "Download JSON" });
+    const link = await screen.findByRole("link", { name: "JSON 다운로드" });
     expect(link.getAttribute("href")).toBe(`/ui/api/board/doc/download?key=${encodeURIComponent(SCHEMA_KEY)}`);
     expect(link.hasAttribute("download")).toBe(true);
   });
@@ -115,7 +115,7 @@ describe("DocView JSON download control", () => {
       [DOC_KEY]: { status: 200, body: payload(DOC_KEY, SHA_A, { format: "unsupported", reason: "too_large", body: "x" }) },
     });
     render(<DocView docKey={DOC_KEY} />);
-    expect(await screen.findByText(/Too large/)).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Download JSON" })).toBeNull();
+    expect(await screen.findByText(/문서가 너무 커서 텍스트로 표시합니다/)).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "JSON 다운로드" })).toBeNull();
   });
 });

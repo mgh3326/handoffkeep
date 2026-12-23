@@ -177,6 +177,23 @@ describe("Shell navigation", () => {
     expect(document.querySelector(".hk-chip")).toBeNull();
   });
 
+  it("shows an unknown decision count after a failed first read", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 503 })));
+    render(<Shell current="home"><p>page</p></Shell>);
+    const unknown = await screen.findByLabelText("결정 수를 불러오지 못했습니다");
+    expect(unknown.textContent).toBe("?");
+  });
+
+  it("keeps the earlier decision count after a later failed read", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => ++calls === 1 ? attention(3, 0) : new Response("{}", { status: 503 })));
+    render(<Shell current="home"><p>page</p></Shell>);
+    expect(await screen.findByText("3")).toBeTruthy();
+    window.dispatchEvent(new CustomEvent("hk-task-changed"));
+    await waitFor(() => expect(calls).toBe(2));
+    expect(screen.getByText("3")).toBeTruthy();
+  });
+
   it("reloads the attention badge immediately when hk-task-changed is dispatched", async () => {
     let open = 3;
     const fetchMock = vi.fn(async () => attention(open, 0));

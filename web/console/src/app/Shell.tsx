@@ -52,7 +52,7 @@ function ThemeChoice() {
 export function Shell({ current, children }: { current: NavKey | null; children: ReactNode }) {
   const [refresh, setRefresh] = useState(0);
   const load = useCallback(() => loadAttention(), [refresh]);
-  const { data } = poll(load, 60_000);
+  const { data, failed } = poll(load, 60_000);
   const reload = useCallback(() => { invalidateAttention(); setRefresh((value) => value + 1); }, []);
   useEffect(() => {
     const onChange = () => reload();
@@ -87,6 +87,9 @@ export function Shell({ current, children }: { current: NavKey | null; children:
       {d.label}
       {d.key === "decisions" && data && data.decisions.count > 0 && (
         <Chip kind="count" group="decision" count={data.decisions.count} label={`열린 결정 ${data.decisions.count}건`} />
+      )}
+      {d.key === "decisions" && failed && !data && (
+        <span className="hk-shell-count-unknown" aria-label="결정 수를 불러오지 못했습니다">?</span>
       )}
       {d.key === "decisions" && data && data.decisions.overdue > 0 && (
         <>

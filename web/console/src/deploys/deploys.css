@@ -44,6 +44,18 @@
 .dp-invalid-count { margin: 0 0 var(--hk-space-2); }
 .dp-invalid-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--hk-space-1) var(--hk-space-2); padding: var(--hk-space-1) 0; }
 
+@media (max-width: 767px), (hover: none) {
+  .dp-prs > a,
+  .dp-merged-item > a {
+    display: inline-flex;
+    align-items: center;
+    min-width: var(--hk-touch-height);
+    min-height: var(--hk-touch-height);
+    padding-inline: var(--hk-space-1);
+  }
+  .dp-panel .hk-monoref-copy { min-width: var(--hk-touch-height); min-height: var(--hk-touch-height); }
+}
+
 @media (min-width: 768px) {
   .dp-root { padding: var(--hk-space-6); }
   .dp-attempt { min-height: var(--hk-row-dense); }
