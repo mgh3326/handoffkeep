@@ -9,7 +9,3 @@
         labels: {service: handoffkeep, color: blue}
       - targets: ["127.0.0.1:19802"]
         labels: {service: handoffkeep, color: green}
-      - targets: ["127.0.0.1:19801"]
-        labels: {service: handoffkeep-work, color: blue}
-      - targets: ["127.0.0.1:19803"]
-        labels: {service: handoffkeep-work, color: green}

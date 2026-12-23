@@ -10,7 +10,7 @@ oci: no SSH, no tunnel, no deploy key. hk is served from oci since
 main push → ci.yml (ci-ok) ─┬→ deploy.yml (deploy-ok) → promote job ──moves──▶ ghcr …/handoffkeep:deploy
             image.yml ──────┘   (…/handoffkeep:<sha>)                                   │
                                                                                         ▼ every 30 s
-                               oci: hk-follow.timer → hk-follow tick → shiftgate deploy handoffkeep, handoffkeep-work
+                               oci: hk-follow.timer → hk-follow tick → shiftgate deploy handoffkeep
                                                                      → commit status `deployed`, hk deploy record, lane event
 ```
 
@@ -27,7 +27,7 @@ main push → ci.yml (ci-ok) ─┬→ deploy.yml (deploy-ok) → promote job �
 |---|---|---|
 | I1 | Only a sha with ci-ok and deploy-ok success that is on main and newer than the deployed sha is promoted or installed. On oci, the deployed sha is every distinct revision still served by a service that needs the candidate, so after a partial rollout or a per-service rollback the gate passes against each one. | `gate`, run by both `promote` and `tick`. `tick` also requires the `deploy` index to carry exactly the child manifests of `:<sha>`, so a tag mover cannot bind other images to a good sha. |
 | I2 | If the release adds a migration since the deployed sha, it ships only with an approval record. | `gate` (`migrations`, approval lookup), both callers. |
-| I3 | The rollout matches hk-ship: `handoffkeep`, then `handoffkeep-work`. Each `/healthz` `vcs_revision` must equal the sha, or the rollout stops. shiftgate has already flipped by then, so a mismatch runs `shiftgate rollback <svc>` and checks that the previous revision serves again. | `tick` |
+| I3 | The rollout matches hk-ship: `handoffkeep`. Each `/healthz` `vcs_revision` must equal the sha, or the rollout stops. shiftgate has already flipped by then, so a mismatch runs `shiftgate rollback <svc>` and checks that the previous revision serves again. | `tick` |
 | I4 | A failed rollout leaves the previous colour serving and is never retried by itself. Only a new digest runs. | `tick`: the attempt is written to `state.json` before the first shiftgate call. shiftgate's hold state is read for every service before anything starts. A held digest is refused, and an unreadable status means wait, because an explicit deploy would clear a rollback's hold. |
 | I5 | One rollout at a time. | `tick`: `flock` on `$HK_FOLLOW_STATE_DIR/lock`; also, systemd never starts a oneshot unit twice. |
 | I6 | No new credential on oci beyond a GitHub token and the existing hk token. | The registry is read anonymously (the package is public). |
@@ -78,9 +78,9 @@ Every result appears in four places. Consumers should read them in this order.
    | Context | Writer | `success` | `pending` | `failure` |
    |---|---|---|---|---|
    | `deploy-promote` | the promote job | `promoted deploy=<digest12> from <sha12>` | `deploy-held:<reason> …` | `deploy-refused:<reason>` |
-   | `deployed` | hk-follow | `deployed on oci: handoffkeep,handoffkeep-work` | `rolling out on oci` or `deploy-held:<reason>` | `failed at <step> on oci; not retried`, `deploy-refused:<reason>`, or `rollout interrupted …` |
+   | `deployed` | hk-follow | `deployed on oci: handoffkeep` | `rolling out on oci` or `deploy-held:<reason>` | `failed at <step> on oci; not retried`, `deploy-refused:<reason>`, or `rollout interrupted …` |
 
-   A sha whose `deployed` status is success is serving on both services. The failure steps are:
+   A sha whose `deployed` status is success is serving on `handoffkeep`. The failure steps are:
    - `shiftgate_<svc>_exit_<rc>`: shiftgate exited 1 (failed), 3 (recovery required) or 78 (configuration refused).
    - `healthz_<svc>`: after `HK_FOLLOW_HEALTH_WAIT` seconds, the service still served another revision. hk-follow rolled it back and the previous revision serves again (record `result: rolled_back`).
    - `healthz_<svc>_rollback_failed`: the same, but the rollback did not restore the previous revision. A person must act; the lane event says so.
@@ -100,7 +100,7 @@ Every result appears in four places. Consumers should read them in this order.
 
    `failed_step` is an integer, as `store.DeployRecord` reads it. It keeps the R12 meaning that 6 and up ran the deploy command: 6 is a shiftgate failure or an interrupted tick, 7 is a wrong revision that was rolled back, and 8 is a wrong revision whose rollback failed. The step's name is in `failed_step_name`. An interrupted tick writes a `failed` record (step 6, `previous_ref` null) for every service, because which ones flipped is unknown.
 
-   When `handoffkeep-work` fails after `handoffkeep` succeeded, the `handoffkeep` record says `success` (it serves the new sha) and the `handoffkeep-work` record says `failed`. A hold or a refusal writes no record; the status and the lane event carry it. `included_prs` is every `(#N)` in the commit subjects between the two shas.
+   A hold or a refusal writes no record; the status and the lane event carry it. `included_prs` is every `(#N)` in the commit subjects between the two shas.
 
 3. **Lane event** to `handoffkeep-design`. The text is one line starting `[hk-follow] handoffkeep <sha12> deployed | FAILED at <step> | held | refused | rollout interrupted`. It is sent by `panewire emit --kind lane.event --type info` when panewire is installed; otherwise the line is logged as `hk_follow.notify_skipped`.
 
@@ -112,7 +112,7 @@ Every result appears in four places. Consumers should read them in this order.
 
 Nothing here is installed by the PR. These are the steps the design session runs (T-a):
 
-1. **Prerequisites.** `bash` 4.0 or later (`mapfile`), `curl`, `jq`, `flock` (util-linux), `sha256sum`, and shiftgate with the `handoffkeep` and `handoffkeep-work` services. Both services must answer `/healthz` on `127.0.0.1:8800` and `:8801`; set `HK_FOLLOW_SERVICES` to change that. A whitespace-only `HK_FOLLOW_SERVICES` is refused (`refused reason=no_services`) and saves no state. You also need the hk CLI with its usual env, and optionally panewire.
+1. **Prerequisites.** `bash` 4.0 or later (`mapfile`), `curl`, `jq`, `flock` (util-linux), `sha256sum`, and shiftgate with the `handoffkeep` service, which must answer `/healthz` on `127.0.0.1:8800`. `HK_FOLLOW_SERVICES` takes one or more `name=url` pairs separated by spaces; the default is `handoffkeep` alone. A whitespace-only `HK_FOLLOW_SERVICES` is refused (`refused reason=no_services`) and saves no state. You also need the hk CLI with its usual env, and optionally panewire.
 2. **GitHub token.** Create a fine-grained token for `mgh3326/handoffkeep` only, with Contents read, Actions read and Commit statuses write, and nothing else. Commit statuses write is the only write: hk-follow reports through it. Store it in Infisical and render it as `GH_TOKEN` in the env file. Do not print it.
 3. **Env file** `/etc/hk-follow/env` (mode 0600). It holds `GH_TOKEN=…` and the hk CLI's `HANDOFFKEEP_URL` and `HANDOFFKEEP_TOKEN`, plus the Access pair if the CLI goes through Cloudflare. It may also hold overrides: `HK_FOLLOW_SERVICES`, `HK_FOLLOW_TARGET`, `HK_FOLLOW_HEALTH_WAIT`, `HK_FOLLOW_STORE` (`postgres` or `mysql`, see The gate), `SHIFTGATE`, `HANDOFFKEEP_CLI`, `PANEWIRE`. The defaults are at the top of `hk-follow`.
 4. **Files.** Run `install -m 0755 deploy/hk-follow/hk-follow /usr/local/bin/hk-follow`, then copy both units to `/etc/systemd/system/`.
