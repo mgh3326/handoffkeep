@@ -266,7 +266,11 @@ jobs:
           MYSQL_ROOT_HOST: "%"
           MYSQL_DATABASE: handoffkeep
         ports: ["127.0.0.1:3306:3306"]
+        # The data directory is in memory (hk 10018): tests create a database
+        # each, and on the runner's disk that took twice as long. PostgreSQL
+        # gained nothing from the same change.
         options: >-
+          --tmpfs /var/lib/mysql
           --health-cmd "mysqladmin ping -h localhost -u root -phandoffkeep" --health-interval 10s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
