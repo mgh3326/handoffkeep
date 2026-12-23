@@ -258,7 +258,6 @@ jobs:
           POSTGRES_DB: handoffkeep
         ports: ["127.0.0.1:5432:5432"]
         options: >-
-          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U handoffkeep" --health-interval 10s --health-timeout 5s --health-retries 5
       mysql:
         image: mysql:26.10.0@sha256:3819b2b23835c4a73c8b022fafc33c8095c0f81c929a8b7a84613d2fba6c52f5
@@ -267,6 +266,9 @@ jobs:
           MYSQL_ROOT_HOST: "%"
           MYSQL_DATABASE: handoffkeep
         ports: ["127.0.0.1:3306:3306"]
+        # The data directory is in memory (hk 10018): tests create a database
+        # each, and on the runner's disk that took twice as long. PostgreSQL
+        # gained nothing from the same change.
         options: >-
           --tmpfs /var/lib/mysql
           --health-cmd "mysqladmin ping -h localhost -u root -phandoffkeep" --health-interval 10s --health-timeout 5s --health-retries 12
@@ -414,7 +416,6 @@ jobs:
         if: ${{ steps.decide.outputs.run == 'yes' }}
         run: |
           docker run -d --name postgres \
-            --tmpfs /var/lib/postgresql/data \
             -e POSTGRES_USER=handoffkeep \
             -e POSTGRES_PASSWORD=handoffkeep \
             -e POSTGRES_DB=handoffkeep \
@@ -477,7 +478,6 @@ jobs:
           POSTGRES_DB: handoffkeep
         ports: ["127.0.0.1:5432:5432"]
         options: >-
-          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U handoffkeep" --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -517,7 +517,6 @@ jobs:
           POSTGRES_DB: handoffkeep
         ports: ["127.0.0.1:5432:5432"]
         options: >-
-          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U handoffkeep" --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -557,7 +556,6 @@ jobs:
           POSTGRES_DB: handoffkeep
         ports: ["127.0.0.1:5432:5432"]
         options: >-
-          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U handoffkeep" --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -616,7 +614,6 @@ jobs:
           POSTGRES_DB: handoffkeep
         ports: ["127.0.0.1:5432:5432"]
         options: >-
-          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U handoffkeep" --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -656,7 +653,6 @@ jobs:
           POSTGRES_DB: handoffkeep
         ports: ["127.0.0.1:5432:5432"]
         options: >-
-          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U handoffkeep" --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -688,7 +684,6 @@ jobs:
           POSTGRES_DB: handoffkeep
         ports: ["127.0.0.1:5432:5432"]
         options: >-
-          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U handoffkeep" --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -753,7 +748,6 @@ jobs:
           POSTGRES_DB: handoffkeep
         ports: ["127.0.0.1:5432:5432"]
         options: >-
-          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U handoffkeep" --health-interval 10s --health-timeout 5s --health-retries 5
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0

@@ -57,10 +57,7 @@ one-line switch). A red main head is bisected and reverted.
 
 The two long suites are sharded (hk 6156): `store: mysql shard i of 3`
 (`mysql-store-shard`) and `deploy: race + postgres (shard i of 4)`
-(`deploy-linux`), plus `main-store-1` and `main-store-2`. The jobs keep
-their throwaway databases on tmpfs (`--tmpfs` on the container): a test database
-needs no durability, and creating one per test on the runner's disk was half of
-the slowest shard (hk 10018). Each shard is a
+(`deploy-linux`), plus `main-store-1` and `main-store-2`. Each shard is a
 deterministic share: `scripts/store-test-shard.sh <i> <n> [mysql]` deals the
 sorted `Test`/`Example`/`Fuzz` names of `./internal/store` round-robin, and
 `scripts/package-test-shard.sh <i> <n>` deals the other packages. Add a test
