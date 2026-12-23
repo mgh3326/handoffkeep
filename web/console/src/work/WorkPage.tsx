@@ -25,7 +25,7 @@ import "./work.css";
 const labels: Record<View, string> = { "needs-me": "내 차례", active: "진행 중", backlog: "대기", shipped: "완료", all: "전체" };
 const sortValues: QuerySort[] = ["default", "priority", "updated", "id", "state"];
 const sortLabels: Record<QuerySort, string> = { default: "기본", priority: "우선순위", updated: "최근", id: "번호", state: "상태" };
-type BoardSet = { project: string; cycle: number; board: BoardData };
+type BoardSet = { project: string; visit: number; cycle: number; board: BoardData };
 type WorkSets = { open: BoardSet | null; closed: BoardSet | null; openError: string | null; closedError: string | null; closedLoading: boolean };
 // The value a filter chip shows: states and sorts by their Korean names, the
 // same words the query bar uses.
@@ -57,6 +57,8 @@ export function WorkPage() {
   const project = params.get("project") || readStored(STORAGE_KEYS.workProject) || projects[0] || "";
   const projectRef = useRef(project);
   projectRef.current = project;
+  const projectVisitRef = useRef({ project, visit: 0 });
+  if (projectVisitRef.current.project !== project) projectVisitRef.current = { project, visit: projectVisitRef.current.visit + 1 };
   // The design session that owns the selected project. effective_owner already
   // carries the operator-desk fallback; "(없음 → operator-desk)" marks the
   // project nobody has claimed, since design_lane is then empty.
@@ -123,32 +125,32 @@ export function WorkPage() {
   useEffect(() => { const onChange = () => { setOverrides({}); setRefresh(n => n + 1); }; window.addEventListener("hk-task-changed", onChange); return () => window.removeEventListener("hk-task-changed", onChange); }, []);
   const load = useCallback(async () => {
     const cycle = ++cycleRef.current;
+    const visit = projectVisitRef.current.visit;
+    const isCurrent = () => projectRef.current === project && projectVisitRef.current.visit === visit && cycleRef.current === cycle;
     if (!project) return { project, cycle, board: null };
     let open: BoardData;
     try {
-      open = await fetchBoardTasks(project, "open");
+      open = await fetchBoardTasks(project, "open", isCurrent);
     } catch (error) {
-      if (projectRef.current === project && cycleRef.current === cycle) setWorkSets(current => ({ ...current, openError: project, closedLoading: false }));
+      if (isCurrent()) setWorkSets(current => ({ ...current, openError: project, closedLoading: false }));
       throw error;
     }
-    if (projectRef.current === project && cycleRef.current === cycle) {
-      setWorkSets(current => ({ ...current, open: { project, cycle, board: open }, openError: null, closedLoading: !current.closed || current.closed.project !== project, closedError: null }));
-    }
+    if (!isCurrent()) return { project, cycle, board: open };
+    setWorkSets(current => ({ ...current, open: { project, visit, cycle, board: open }, openError: null, closedLoading: !current.closed || current.closed.project !== project || current.closed.visit !== visit, closedError: null }));
     try {
-      const closed = await fetchBoardTasks(project, "closed");
-      if (projectRef.current === project && cycleRef.current === cycle) {
-        setWorkSets(current => ({ ...current, closed: { project, cycle, board: closed }, closedError: null, closedLoading: false }));
-      }
+      const closed = await fetchBoardTasks(project, "closed", isCurrent);
+      if (isCurrent()) setWorkSets(current => ({ ...current, closed: { project, visit, cycle, board: closed }, closedError: null, closedLoading: false }));
     } catch (error) {
-      if (projectRef.current === project && cycleRef.current === cycle) setWorkSets(current => ({ ...current, closedError: project, closedLoading: false }));
+      if (isCurrent()) setWorkSets(current => ({ ...current, closedError: project, closedLoading: false }));
       throw error;
     }
     return { project, cycle, board: open };
   }, [project, refresh]);
   usePoll(load, 60000);
   const reload = useCallback(() => setRefresh(value => value + 1), []);
-  const openSet = workSets.open?.project === project ? workSets.open : null;
-  const closedSet = workSets.closed?.project === project ? workSets.closed : null;
+  const visit = projectVisitRef.current.visit;
+  const openSet = workSets.open?.project === project && workSets.open.visit === visit ? workSets.open : null;
+  const closedSet = workSets.closed?.project === project && workSets.closed.visit === visit ? workSets.closed : null;
   const board = openSet?.board || null;
   const mergedTasks = useMemo(() => {
     const byID = new Map<number, BoardTask>();
@@ -195,7 +197,7 @@ export function WorkPage() {
     // A triage write bumps refresh and every poll moves generatedAt; both
     // must refetch the stored state, or the rows would keep the pre-write
     // read/done marks.
-  }, [stateKeys, openSet?.board.generatedAt, openSet?.cycle]);
+  }, [stateKeys, refresh, openSet?.board.generatedAt, openSet?.cycle]);
   const triageRows: TriageRow[] = visible.map(t => {
     const key = `task:${t.id}`;
     const state = inbox.get(key);
