@@ -779,14 +779,17 @@ func RunSplitProtocol(t *testing.T, nl NewSplitLedger) {
 	// past that budget too leave the op remote_unknown, again no create.
 	t.Run("slow_reads_verify_within_their_own_budget", func(t *testing.T) {
 		e := newSplitEnv(t, nl, 2)
-		e.dispatch = 200 * time.Millisecond
+		// The bound below is wall-clock time, so it needs room for a slow
+		// runner: a read held to the window ends near 600ms, one that outlives
+		// it takes 1.2s or more (hk 10057).
+		e.dispatch = 500 * time.Millisecond
 		e.restart(e.ledger)
-		slow := 120 * time.Millisecond // 4 GETs (index, 2 parts, index): 480ms > 200ms
-		e.yt.BeforeReadArticle = func(string) { time.Sleep(slow) }
+		// 4 GETs (index, 2 parts, index): 1.2s > 500ms
+		e.yt.BeforeReadArticle = func(string) { time.Sleep(300 * time.Millisecond) }
 		op := e.prepare()
 		start := time.Now()
 		e.drive()
-		if took := time.Since(start); took > 400*time.Millisecond {
+		if took := time.Since(start); took > time.Second {
 			t.Fatalf("the send took %s: its final read outlived the dispatch window", took)
 		}
 		e.wantState(op, ytwrite.StateRemoteUnknown, ytwrite.ReasonUnverified)
@@ -814,7 +817,7 @@ func RunSplitProtocol(t *testing.T, nl NewSplitLedger) {
 		e2.clock.Advance(time.Hour)
 		e2.drive()
 		e2.wantState(op2, ytwrite.StateRemoteUnknown, ytwrite.ReasonReconcileFailed)
-		e2.yt.BeforeReadArticle = func(string) { time.Sleep(slow) }
+		e2.yt.BeforeReadArticle = func(string) { time.Sleep(120 * time.Millisecond) }
 		e2.clock.Advance(time.Hour)
 		e2.drive()
 		got = e2.wantState(op2, ytwrite.StateApplied, "")
