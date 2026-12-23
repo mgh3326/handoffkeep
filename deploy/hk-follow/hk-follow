@@ -10,7 +10,8 @@
 #                                         Reads the `deploy` tag, re-checks the
 #                                         gate against GitHub (I1, I2: it does
 #                                         not trust whoever moved the tag),
-#                                         rolls both services out through
+#                                         rolls every service in
+#                                         HK_FOLLOW_SERVICES out through
 #                                         shiftgate (I3), never retries a
 #                                         digest it attempted (I4), one run at
 #                                         a time (I5).
@@ -38,7 +39,7 @@ set -euo pipefail
 : "${HK_FOLLOW_REPO:=mgh3326/handoffkeep}"
 : "${HK_FOLLOW_IMAGE:=ghcr.io/mgh3326/handoffkeep}"
 : "${HK_FOLLOW_TAG:=deploy}"
-: "${HK_FOLLOW_SERVICES:=handoffkeep=http://127.0.0.1:8800 handoffkeep-work=http://127.0.0.1:8801}"
+: "${HK_FOLLOW_SERVICES:=handoffkeep=http://127.0.0.1:8800}"
 : "${HK_FOLLOW_STATE_DIR:=/var/lib/hk-follow}"
 : "${HK_FOLLOW_LOCK:=${HK_FOLLOW_STATE_DIR}/lock}"
 : "${HK_FOLLOW_NOTIFY_LANE:=handoffkeep-design}"
