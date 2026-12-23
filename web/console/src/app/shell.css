@@ -161,7 +161,8 @@ small {
   font-family: var(--hk-font-mono);
   font-weight: var(--hk-weight-strong);
 }
-.hk-shell-nav a[aria-current="page"] {
+.hk-shell-nav a[aria-current="page"],
+.hk-shell-more-toggle[data-current] {
   color: var(--hk-text-heading);
   background: var(--hk-surface-selected);
   font-weight: var(--hk-weight-strong);
