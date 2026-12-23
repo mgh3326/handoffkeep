@@ -4,6 +4,7 @@
 .work-heading { display: flex; justify-content: space-between; align-items: center; gap: var(--hk-space-3); }
 .work-heading h1 { font-size: var(--hk-type-page); }
 .work-owner { display: flex; align-items: center; gap: var(--hk-space-1); color: var(--hk-text-secondary); font-size: var(--hk-type-meta); white-space: nowrap; }
+@media (min-width: 768px) { .work-heading { justify-content: flex-start; } .work-owner { margin-left: auto; } }
 .work-tabs { display: flex; overflow-x: auto; margin: var(--hk-space-4) 0; border-bottom: var(--hk-border-width) solid var(--hk-border-subtle); }
 .work-tabs button { flex: 1 0 auto; min-height: var(--hk-touch-height); border: 0; border-bottom: var(--hk-focus-width) solid transparent; background: transparent; color: var(--hk-text-secondary); font: inherit; cursor: pointer; }
 .work-tabs button[aria-pressed="true"] { border-bottom-color: var(--hk-text-primary); color: var(--hk-text-primary); }

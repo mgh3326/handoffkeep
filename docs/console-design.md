@@ -108,8 +108,13 @@ lane. Unseen rows carry a dot and seen rows are dimmed; a truncated list says
 
 ## Work — `/ui/work`
 
-The work list follows execution. The header holds the project `select`; the
-tabs are 내 차례 (default), 진행 중, 대기, 완료 and 전체, each with a live count.
+The work list follows execution. The header holds the project `select` beside
+the title at 768px and wider; the owner note sits at the right edge. The tabs
+are 내 차례 (default), 진행 중, 대기, 완료 and 전체. One poll cycle loads open
+tasks first and displays them immediately, then loads closed tasks; the first
+three counts appear after the open set, and 완료 and 전체 counts appear after
+the closed set. Those two views show `닫힌 작업을 불러오는 중` while their first
+closed read is pending.
 내 차례에는 결정 대기(`awaiting_decision`), 진행 중인 작업의 열린 결정 요청,
 종결되지 않은 `decide` 작업, 그리고 서버가 멈춤으로 표시한 작업만 나온다.
 `backlog`와 `unstarted` 상태만으로는 내 차례에 들어가지 않는다.
@@ -123,6 +128,8 @@ Rows are grouped by chip group in the fixed order 결정 필요 · 분류 대기
 (`role · model · profile · host`), lane, priority (warning at P1) and age. From
 1024px a selected row opens the task record in a side pane; ArrowUp/ArrowDown
 move focus between rows.
+When a task awaits a decision, its status chip keeps the task state's own color,
+icon and label, followed by a separate `결정 필요` chip in the decision group.
 
 ## Work status — `/ui/work-status`
 
