@@ -189,7 +189,9 @@ email-or-service route as noted.
   `truncated` and `rows`, plus the ordinary `backlog` (`count`, `truncated`,
   `rows`) of tasks with no wait. `?section=<key>` keeps rows only for that
   section, leaves the other sections' counts and empties the backlog rows; a
-  key outside the five is `400 invalid_context`. The route is read-only.
+  key outside the five is `400 invalid_context`. A decision row carries
+  `decision_id`, the id its page `/ui/decisions/{id}` opens. The route is
+  read-only.
 - `GET /ui/api/fleet` is a projection of hub `/v1/nodes` `session_snapshot`.
   Each node carries `machine_id`, `state`, `last_ping`, sessions (`pane_id`,
   `workspace_id`, `label`, `status`, `interactive_ready`), `snapshot_status`,
