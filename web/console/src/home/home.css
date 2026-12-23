@@ -56,17 +56,30 @@
   .ha-item[data-action-task]:has(> .hk-translation-indicator) > .ha-row { padding-right: calc(var(--hk-space-20) + var(--hk-space-2)); }
 }
 
-/* Narrow: the title wraps to two lines, the time and the chips sit below it
-   at full width, and the translation button gets a line of its own under the
-   content column (indented past the select and the state icon). */
+/* Narrow: the content is a three-line grid. Line 1 is the title (up to two
+   lines); line 2 is the time, then the summary, with the translation button at
+   its right end; line 3 is the chips at full width. Line 2 is one fixed line
+   high, so the translation button, anchored to the title's bottom edge, sits
+   on line 2 and clears the chips. The indent aligns the original text with the
+   content column past the select and the state icon. */
 @media (max-width: 767px) {
-  .ha-line { height: auto; flex-wrap: wrap; align-items: flex-start; gap: var(--hk-space-1); }
-  .ha-row-title { flex: 1 1 0; overflow: hidden; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: var(--hk-line-row); }
-  .ha-line time { order: 1; flex-basis: 100%; }
-  .ha-detail { flex-wrap: wrap; }
-  .ha-chips { flex: 1 1 100%; max-width: 100%; }
-  .ha-item { --ha-indent: calc(var(--hk-touch-height) + var(--hk-space-2) + var(--hk-space-8) + var(--hk-space-2)); }
+  .ha-item { --ha-indent: calc(var(--hk-touch-height) + var(--hk-space-2) + var(--hk-space-8) + var(--hk-space-2)); anchor-scope: --ha-title; }
   .ha-item > .ha-row { flex: 1 1 calc(100% - var(--hk-touch-height)); }
-  .ha-item > .hk-translation-indicator { flex: none; margin-left: var(--ha-indent); }
+  .ha-content { display: grid; grid-template-rows: auto var(--hk-line-row) auto; grid-template-columns: auto auto minmax(0, 1fr); column-gap: var(--hk-space-1); row-gap: var(--hk-space-half); align-items: start; }
+  .ha-line, .ha-detail { display: contents; }
+  .ha-dot { grid-column: 1; grid-row: 1; margin-top: calc((var(--hk-line-row) - var(--hk-space-2)) / 2); }
+  .ha-line .hk-mono { grid-column: 2; grid-row: 1; line-height: var(--hk-line-row); }
+  .ha-row-title { grid-column: 3; grid-row: 1; anchor-name: --ha-title; overflow: hidden; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: var(--hk-line-row); }
+  .ha-line time { grid-column: 1 / span 2; grid-row: 2; line-height: var(--hk-line-row); }
+  .ha-summary { grid-column: 3; grid-row: 2; line-height: var(--hk-line-row); }
+  .ha-chips { grid-column: 1 / -1; grid-row: 3; max-width: 100%; }
+  .ha-item > .hk-translation-indicator { position: absolute; top: var(--hk-space-3); right: var(--hk-space-2); min-height: 0; height: var(--hk-line-row); padding-block: 0; line-height: var(--hk-line-row); position-anchor: --ha-title; top: calc(anchor(bottom) + var(--hk-space-half)); }
+  /* The box stays on line 2; the tap target is widened to the touch height
+     without moving the box (a pseudo element, not a taller button). */
+  .ha-item > .hk-translation-indicator::after { content: ""; position: absolute; inset: calc((var(--hk-touch-height) - var(--hk-line-row)) / -2) calc(var(--hk-space-2) * -1); }
+  .ha-item[data-action-task] > .hk-translation-indicator { right: var(--hk-space-12); }
+  /* Line 2 stops short of the translation button (its box is 32px wide and
+     starts 8px left of the gap) so the summary never runs under it. */
+  .ha-item:has(> .hk-translation-indicator) .ha-summary { margin-right: var(--hk-space-10); }
   .ha-item > .hk-original-text { margin-left: var(--ha-indent); flex-basis: calc(100% - var(--ha-indent)); }
 }
