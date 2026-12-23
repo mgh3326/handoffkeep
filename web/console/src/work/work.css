@@ -28,7 +28,6 @@
 .work-nav a:hover { text-decoration: underline; }
 @media (max-width: 767px), (hover: none) {
   .work-nav a { display: inline-flex; align-items: center; min-width: var(--hk-touch-height); min-height: var(--hk-touch-height); padding-inline: var(--hk-space-1); }
-  .work-save > button { min-width: var(--hk-touch-height); min-height: var(--hk-touch-height); padding-inline: var(--hk-space-2); }
 }
 .work-section { border-top: var(--hk-border-width) solid var(--hk-border-subtle); padding: var(--hk-space-3) 0; overflow-wrap: anywhere; }
 .work-section h2 { font-size: var(--hk-type-body); }

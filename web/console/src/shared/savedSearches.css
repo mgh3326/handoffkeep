@@ -102,3 +102,11 @@
   color: var(--hk-danger);
   font-size: var(--hk-type-meta);
 }
+
+@media (max-width: 767px), (hover: none) {
+  .work-save > button {
+    min-width: var(--hk-touch-height);
+    min-height: var(--hk-touch-height);
+    padding-inline: var(--hk-space-2);
+  }
+}
