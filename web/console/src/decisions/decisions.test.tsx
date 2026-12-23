@@ -111,12 +111,12 @@ it("D2 puts deadline and no-answer details before options for open and resolved 
     view.unmount();
   }
 });
-it("reserves scroll room after the decision CTA for the mobile sticky bar", async () => {
+it("ends the decision article with the sticky CTA", async () => {
   await start();
-  expect(document.querySelector(".decision-scroll-end")?.getAttribute("aria-hidden")).toBe("true");
-  expect(document.querySelector(".decision-scroll-end")?.className).toContain("decision-scroll-end");
+  const article = document.querySelector(".decision-page")!;
+  expect(article.lastElementChild?.classList.contains("decision-cta")).toBe(true);
 });
-it("puts a submit result badge before the mobile clearance spacer, so the result scrolls into view above it", async () => {
+it("keeps the submit result badge in the decision page without a clearance spacer", async () => {
   fetcher.mockImplementation((_path, init) =>
     init?.method === "POST"
       ? Promise.resolve(response({ result: "stale_revision" }, 409))
@@ -129,8 +129,9 @@ it("puts a submit result badge before the mobile clearance spacer, so the result
     expect(el).not.toBeNull();
     return el as Element;
   });
-  const spacer = document.querySelector(".decision-scroll-end") as Element;
-  expect(badge.compareDocumentPosition(spacer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(document.querySelector(".decision-cta")).not.toBeNull();
+  expect(document.querySelector(".decision-scroll-end")).toBeNull();
+  expect(badge.isConnected).toBe(true);
 });
 it("A2 starts unselected and separates recommendation and default", async () => {
   await start();
