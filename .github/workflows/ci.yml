@@ -46,8 +46,10 @@ on:
 #          below), the -race suite against PostgreSQL, and the release-build
 #          dry run. No macOS runner (hk 9995): the server runs on Linux, no Go
 #          code branches on the OS or CPU, and the darwin binaries are
-#          cross-built on Linux by the build job and the dry run, while a
-#          hosted macOS runner shortage held deploys and releases.
+#          cross-built on Linux by the build job here (pull requests and the
+#          main tier, gated by ci-ok) and by release.yml's build job; the dry
+#          run builds the runner's own target only. A hosted macOS runner
+#          shortage held deploys and releases.
 #          deploy.yml runs this tier on each push to
 #          main (hk 6156: it starts with the main-push run, not after it), and
 #          on dispatch, plus its schema-compat job (the previous release must

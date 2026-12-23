@@ -426,7 +426,7 @@ func mainTierProblems(wf tierWorkflow) []string {
 	return out
 }
 
-// deployTierProblems checks the deploy tier in ci.yml: exactly the three
+// deployTierProblems checks the deploy tier in ci.yml: exactly the two
 // deploy-* jobs, all hosted, the heavy checks among them, and none of them
 // reachable from a pull request.
 func deployTierProblems(wf tierWorkflow) []string {
