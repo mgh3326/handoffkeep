@@ -42,8 +42,8 @@ func TestDeployLagNoticeEventIDAndText(t *testing.T) {
 		t.Fatalf("DeployLagNoticeEventID = %q; want %q", eventID, wantID)
 	}
 
-	text := DeployLagNoticeText("handoffkeep", 5)
-	if text != "배포 지연 경고: handoffkeep 서비스가 main보다 5개 변경사항 뒤처져 있습니다." {
+	text := DeployLagNoticeText("handoffkeep", 5, time.Date(2026, 11, 13, 0, 0, 0, 0, time.UTC), 0)
+	if text != "배포 지연 경고: handoffkeep 서비스가 main보다 5개 변경사항 뒤처져 있습니다. 기준은 2026-11-13 09:00 KST 배포 기록입니다." {
 		t.Fatalf("DeployLagNoticeText = %q", text)
 	}
 }
@@ -353,5 +353,51 @@ func TestEnqueueDeployLagNoticesNeedsOneConnection(t *testing.T) {
 	defer cancel()
 	if _, err := s.EnqueueDeployLagNotices(ctx, time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)); err != nil {
 		t.Fatalf("EnqueueDeployLagNotices on a one-connection pool: %v", err)
+	}
+}
+
+// The operator-desk notice names the boundary date in KST and counts the
+// unreadable records after it. hk-unread's two newer records carry no result,
+// so they are unreadable; hk-valid's newer record is a readable failure, so its
+// notice is the short text.
+func TestDeployLagNoticeReportsUnreadableRecordsDB(t *testing.T) {
+	s := schemaStore(t, "deploy_lag_notice")
+	ctx := t.Context()
+	now := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
+	success := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	for _, name := range []string{"hk-unread", "hk-valid"} {
+		if _, err := s.PutDeployService(ctx, DeployService{Name: name, Repo: "mgh3326/" + name, RecordPrefixes: []string{"deploy/" + name + "/"}, Active: true}); err != nil {
+			t.Fatal(err)
+		}
+		seedDeployDocument(t, s, "deploy/"+name+"/20261101T000000Z", fmt.Sprintf(`{"schema":"deploy-record/v0","service":%q,"result":"success","deployed_at":"2026-11-01T00:00:00Z"}`, name), success)
+		for i := 1; i <= 3; i++ {
+			if _, err := s.pool.Exec(ctx, `INSERT INTO changes(repo, pr_number, state, merged_at, opened_at, created_at, updated_at) VALUES($1, $2, 'merged', $3, $3, $3, $3)`, "mgh3326/"+name, i, success.Add(time.Duration(i)*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	seedDeployDocument(t, s, "deploy/hk-unread/20261102T000000Z", `{"schema":"deploy-record/v0","service":"hk-unread","deployed_at":"2026-11-02T00:00:00Z"}`, success)
+	seedDeployDocument(t, s, "deploy/hk-unread/20261103T000000Z", `{"schema":"deploy-record/v0","service":"hk-unread","deployed_at":"2026-11-03T00:00:00Z"}`, success)
+	seedDeployDocument(t, s, "deploy/hk-valid/20261102T000000Z", `{"schema":"deploy-record/v0","service":"hk-valid","result":"failed","deployed_at":"2026-11-02T00:00:00Z"}`, success)
+
+	n, err := s.EnqueueDeployLagNotices(ctx, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("enqueued = %d, want 2 (both services lag by 3)", n)
+	}
+	want := map[string]string{
+		"hk-unread": "배포 지연 경고: hk-unread 서비스가 main보다 3개 변경사항 뒤처져 있습니다. 기준은 2026-11-01 09:00 KST 배포 기록입니다. 그 뒤 형식이 맞지 않아 읽지 못한 배포 기록이 2건 있어 실제 지연은 더 작을 수 있습니다.",
+		"hk-valid":  "배포 지연 경고: hk-valid 서비스가 main보다 3개 변경사항 뒤처져 있습니다. 기준은 2026-11-01 09:00 KST 배포 기록입니다.",
+	}
+	for name, text := range want {
+		var got string
+		if err := s.pool.QueryRow(ctx, `SELECT text FROM notification_outbox WHERE event_id=$1`, DeployLagNoticeEventID(name, now)).Scan(&got); err != nil {
+			t.Fatalf("%s: query outbox: %v", name, err)
+		}
+		if got != text {
+			t.Fatalf("%s notice = %q, want %q", name, got, text)
+		}
 	}
 }
