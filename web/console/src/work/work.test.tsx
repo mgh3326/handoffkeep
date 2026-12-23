@@ -151,6 +151,164 @@ describe("Work", () => {
     expect(urls.filter(url => url.includes("/board/tasks"))).toHaveLength(1);
     expect(urls.find(url => url.includes("/board/tasks"))).toContain("set=open");
   });
+  it("does not start closed or next-page reads for an obsolete open cycle", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=all");
+    let resolveAOpen!: (response: Response) => void;
+    const requests: URL[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return Promise.resolve(json({ projects: ["a", "b"] }));
+      if (url.pathname.endsWith("/inbox/state")) return Promise.resolve(json({ items: [] }));
+      if (url.pathname.endsWith("/board/tasks")) {
+        requests.push(url);
+        if (url.searchParams.get("project") === "a") return new Promise<Response>(resolve => { resolveAOpen = resolve; });
+        return Promise.resolve(json({ tasks: [{ ...task, id: 202, project: "b" }], states: [], generated_at: "b", truncated: false }));
+      }
+      return Promise.resolve(new Response("", { status: 404 }));
+    }));
+    render(<WorkPage />);
+    fireEvent.change(await screen.findByLabelText("프로젝트"), { target: { value: "b" } });
+    expect(await screen.findByText("Example task")).toBeTruthy();
+    await act(async () => resolveAOpen(json({ tasks: [task], states: [], generated_at: "a", truncated: false })));
+    expect(requests.filter(url => url.searchParams.get("project") === "a").map(url => url.searchParams.get("set"))).toEqual(["open"]);
+  });
+  it("stops an obsolete open page walk before requesting its next page", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=all");
+    let resolveAOpen!: (response: Response) => void;
+    const requests: URL[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return Promise.resolve(json({ projects: ["a", "b"] }));
+      if (url.pathname.endsWith("/inbox/state")) return Promise.resolve(json({ items: [] }));
+      if (url.pathname.endsWith("/board/tasks")) {
+        requests.push(url);
+        if (url.searchParams.get("project") === "a") return new Promise<Response>(resolve => { resolveAOpen = resolve; });
+        return Promise.resolve(json({ tasks: [{ ...task, id: 202, project: "b" }], states: [], generated_at: "b", truncated: false }));
+      }
+      return Promise.resolve(new Response("", { status: 404 }));
+    }));
+    render(<WorkPage />);
+    fireEvent.change(await screen.findByLabelText("프로젝트"), { target: { value: "b" } });
+    expect(await screen.findByText("Example task")).toBeTruthy();
+    await act(async () => resolveAOpen(json({ tasks: [task], states: [], generated_at: "a", truncated: true, next_after_id: 101 })));
+    expect(requests.filter(url => url.searchParams.get("project") === "a").map(url => url.searchParams.get("after_id"))).toEqual([null]);
+  });
+  it("hides a project's old visit until its new open and closed sets arrive", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=all");
+    let aOpenCalls = 0;
+    let resolveReturnOpen!: (response: Response) => void;
+    let resolveReturnClosed!: (response: Response) => void;
+    const requests: URL[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return Promise.resolve(json({ projects: ["a", "b"] }));
+      if (url.pathname.endsWith("/inbox/state")) return Promise.resolve(json({ items: [] }));
+      if (url.pathname.endsWith("/board/tasks")) {
+        requests.push(url);
+        const project = url.searchParams.get("project");
+        const set = url.searchParams.get("set");
+        if (project === "a" && set === "open") {
+          aOpenCalls += 1;
+          if (aOpenCalls === 1) return Promise.resolve(json({ tasks: [{ ...task, title: "old A" }], states: [], generated_at: "old-a", truncated: false }));
+          return new Promise<Response>(resolve => { resolveReturnOpen = resolve; });
+        }
+        if (project === "a") return aOpenCalls === 1
+          ? Promise.resolve(json({ tasks: [{ ...task, id: 102, title: "old A closed", state: "completed" }], states: [], generated_at: "old-a-closed", truncated: false }))
+          : new Promise<Response>(resolve => { resolveReturnClosed = resolve; });
+        return Promise.resolve(json({ tasks: [{ ...task, id: 202, project: "b", title: "B" }], states: [], generated_at: "b", truncated: false }));
+      }
+      return Promise.resolve(new Response("", { status: 404 }));
+    }));
+    render(<WorkPage />);
+    expect(await screen.findByText("old A closed")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("프로젝트"), { target: { value: "b" } });
+    expect(await screen.findByText("B")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("프로젝트"), { target: { value: "a" } });
+    const nav = screen.getByRole("navigation", { name: "작업 보기" });
+    expect(screen.queryByText("old A")).toBeNull();
+    expect(screen.queryByText("old A closed")).toBeNull();
+    expect(within(nav).getByRole("button", { name: "내 차례, 건수 확인 중" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "완료, 건수 확인 중" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "전체, 건수 확인 중" })).toBeTruthy();
+    await act(async () => resolveReturnOpen(json({ tasks: [{ ...task, title: "new A open" }], states: [], generated_at: "new-a", truncated: false })));
+    expect(await screen.findByText("new A open")).toBeTruthy();
+    expect(screen.queryByText("old A closed")).toBeNull();
+    expect(within(nav).getByRole("button", { name: "완료, 건수 확인 중" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "전체, 건수 확인 중" })).toBeTruthy();
+    await act(async () => resolveReturnClosed(json({ tasks: [], states: [], generated_at: "new-a-closed", truncated: false })));
+    expect(await within(nav).findByRole("button", { name: "완료 0" })).toBeTruthy();
+  });
+  it("rechecks inbox state on a failed refresh and once during a normal cycle", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=needs-me");
+    let openCalls = 0;
+    let inboxCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return json({ projects: ["a"] });
+      if (url.pathname.endsWith("/inbox/state")) { inboxCalls += 1; return json({ items: [] }); }
+      if (url.pathname.endsWith("/board/tasks")) {
+        openCalls += 1;
+        return openCalls === 1 ? json({ tasks: [{ ...task, awaiting_decision: true }], states: [], generated_at: "first", truncated: false }) : new Response("", { status: 500 });
+      }
+      return new Response("", { status: 404 });
+    }));
+    render(<WorkPage />);
+    expect(await screen.findByText("Example task")).toBeTruthy();
+    expect(inboxCalls).toBe(1);
+    await act(async () => { window.dispatchEvent(new Event("hk-task-changed")); });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(inboxCalls).toBe(2);
+  });
+  it("waits for each open and closed page before requesting the next one", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=all");
+    const releases: ((response: Response) => void)[] = [];
+    const requests: URL[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return Promise.resolve(json({ projects: ["a"] }));
+      if (url.pathname.endsWith("/inbox/state")) return Promise.resolve(json({ items: [] }));
+      if (url.pathname.endsWith("/board/tasks")) {
+        requests.push(url);
+        return new Promise<Response>(resolve => releases.push(resolve));
+      }
+      return Promise.resolve(new Response("", { status: 404 }));
+    }));
+    render(<WorkPage />);
+    const release = async (index: number, data: unknown) => { await act(async () => { releases[index](json(data)); }); };
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(requests[0].searchParams.get("set")).toBe("open");
+    await release(0, { tasks: [{ ...task, id: 101 }], states: [], generated_at: "open-1", truncated: true, next_after_id: 101 });
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1].searchParams.get("set")).toBe("open");
+    expect(requests[1].searchParams.get("after_id")).toBe("101");
+    await release(1, { tasks: [{ ...task, id: 102 }], states: [], generated_at: "open-2", truncated: false });
+    await waitFor(() => expect(requests).toHaveLength(3));
+    expect(requests[2].searchParams.get("set")).toBe("closed");
+    await release(2, { tasks: [{ ...task, id: 201, state: "completed" }], states: [], generated_at: "closed-1", truncated: true, next_after_id: 201 });
+    await waitFor(() => expect(requests).toHaveLength(4));
+    expect(requests[3].searchParams.get("set")).toBe("closed");
+    expect(requests[3].searchParams.get("after_id")).toBe("201");
+    expect(requests.map(url => [url.searchParams.get("project"), url.searchParams.get("set"), url.searchParams.get("after_id")])).toEqual([["a", "open", null], ["a", "open", "101"], ["a", "closed", null], ["a", "closed", "201"]]);
+    await release(3, { tasks: [{ ...task, id: 202, state: "completed" }], states: [], generated_at: "closed-2", truncated: false });
+  });
+  it("shows no tab counts or empty state while the initial open read is pending", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=needs-me");
+    let resolveOpen!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return Promise.resolve(json({ projects: ["a"] }));
+      if (url.pathname.endsWith("/board/tasks")) return new Promise<Response>(resolve => { resolveOpen = resolve; });
+      if (url.pathname.endsWith("/inbox/state")) return Promise.resolve(json({ items: [] }));
+      return Promise.resolve(new Response("", { status: 404 }));
+    }));
+    render(<WorkPage />);
+    const nav = screen.getByRole("navigation", { name: "작업 보기" });
+    for (const label of ["내 차례", "진행 중", "대기", "완료", "전체"]) {
+      expect(within(nav).getByRole("button", { name: `${label}, 건수 확인 중` })).toBeTruthy();
+    }
+    expect(screen.queryByText("지금 처리할 일 없음")).toBeNull();
+    await act(async () => resolveOpen(json({ tasks: [task], states: [], generated_at: "open", truncated: false })));
+  });
   it("keeps the open row and scopes the closed error to closed views", async () => {
     window.history.replaceState(null, "", "/ui/work?project=a&view=all");
     let rejectClosed!: (error: Error) => void;
