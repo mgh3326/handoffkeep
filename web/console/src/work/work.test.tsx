@@ -676,4 +676,10 @@ describe("TaskRecord defaults, durations and the 변경 line (hk 10131)", () => 
     const link = await screen.findByText("https://github.com/example/repo/pull/9");
     expect(link.parentElement?.textContent).toBe("https://github.com/example/repo/pull/9 · merged");
   });
+
+  it("state dwell lines use the console's age units", async () => {
+    stubRecord({ dwell: [{ state: "developing", seconds: 90000, open: false }] });
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByText("개발 중: 1일 1시간")).toBeTruthy();
+  });
 });
