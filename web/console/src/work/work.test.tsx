@@ -99,11 +99,40 @@ describe("Work", () => {
     expect(within(nav).getByRole("button", { name: "대기 0" })).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "완료, 건수 확인 중" })).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "전체, 건수 확인 중" })).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toBe("닫힌 작업을 불러오는 중");
+    const closedLoading = screen.getByRole("status");
+    expect(closedLoading.textContent).toBe("닫힌 작업을 불러오는 중");
+    expect(closedLoading.compareDocumentPosition(document.querySelector("#work-row-101")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(requested).toEqual(["open", "closed"]);
     await act(async () => resolveClosed(json({ tasks: [{ ...task, id: 102, state: "completed" }], states: [], generated_at: "closed-time", truncated: false })));
     expect(await within(nav).findByRole("button", { name: "완료 1" })).toBeTruthy();
     expect(within(nav).getByRole("button", { name: "전체 2" })).toBeTruthy();
+  });
+  it("counts every tab from the merged rows when one task moved to closed during the cycle", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=all");
+    const openTasks = [
+      { ...task, title: "moved while reading", updated_at: "2026-11-05T01:00:00Z" },
+      { ...task, id: 102, title: "still working" },
+    ];
+    const closedTasks = [
+      { ...task, title: "now completed", state: "completed", updated_at: "2026-11-05T02:00:00Z" },
+      { ...task, id: 103, title: "already completed", state: "completed" },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return json({ projects: ["a"] });
+      if (url.pathname.endsWith("/inbox/state")) return json({ items: [] });
+      if (url.pathname.endsWith("/board/tasks")) return json({ tasks: url.searchParams.get("set") === "open" ? openTasks : closedTasks, states: [], generated_at: "now", truncated: false });
+      return new Response("", { status: 404 });
+    }));
+    render(<WorkPage />);
+    expect(await screen.findByText("now completed")).toBeTruthy();
+    const nav = screen.getByRole("navigation", { name: "작업 보기" });
+    expect(within(nav).getByRole("button", { name: "내 차례 0" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "진행 중 1" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "대기 0" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "완료 2" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "전체 3" })).toBeTruthy();
+    expect(document.querySelectorAll(".work-rows a[id^='work-row-']")).toHaveLength(3);
   });
   it("shows no counts or empty state before open and does not request closed after open failure", async () => {
     window.history.replaceState(null, "", "/ui/work?project=a&view=all");
@@ -243,6 +272,30 @@ describe("Work", () => {
     await act(async () => resolveOldOpen(json({ tasks: [{ ...task, title: "late project a open" }], states: [], generated_at: "a", truncated: false })));
     expect(screen.queryByText("late project a open")).toBeNull();
     expect(screen.getByText("project b row")).toBeTruthy();
+  });
+  it("keeps old open rows and shows the error when a later open read fails", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=all");
+    let openCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return json({ projects: ["a"] });
+      if (url.pathname.endsWith("/inbox/state")) return json({ items: [] });
+      if (url.pathname.endsWith("/board/tasks")) {
+        if (url.searchParams.get("set") === "open") {
+          openCalls += 1;
+          return openCalls === 1 ? json({ tasks: [{ ...task, title: "last good open" }], states: [], generated_at: "first", truncated: false }) : new Response("", { status: 500 });
+        }
+        return json({ tasks: [], states: [], generated_at: "closed", truncated: false });
+      }
+      return new Response("", { status: 404 });
+    }));
+    render(<WorkPage />);
+    expect(await screen.findByText("last good open")).toBeTruthy();
+    await waitFor(() => expect(openCalls).toBe(1));
+    await act(async () => { window.dispatchEvent(new Event("hk-task-changed")); });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByText("last good open")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe("불러오지 못함");
   });
   it("keeps the state chip and adds a decision chip for an awaiting task", async () => {
     window.history.replaceState(null, "", "/ui/work?project=a&view=all");

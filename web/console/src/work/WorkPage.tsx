@@ -150,8 +150,6 @@ export function WorkPage() {
   const openSet = workSets.open?.project === project ? workSets.open : null;
   const closedSet = workSets.closed?.project === project ? workSets.closed : null;
   const board = openSet?.board || null;
-  const openTasks = (openSet?.board.tasks || []).map(t => ({ ...t, priority: overrides[t.id] ?? t.priority }));
-  const openFiltered = openTasks.filter(t => taskMatchesQuery(t, queryFilters));
   const mergedTasks = useMemo(() => {
     const byID = new Map<number, BoardTask>();
     for (const task of closedSet?.board.tasks || []) byID.set(task.id, task);
@@ -234,13 +232,14 @@ export function WorkPage() {
     <TriageUi triage={triage} />
     <nav className="work-tabs" aria-label="작업 보기">{views.map((v, index) => {
       const countReady = index < 3 ? Boolean(openSet) : Boolean(closedSet);
-      const count = (index < 3 ? openFiltered : filtered).filter(t => inView(t, v)).length;
+      const count = filtered.filter(t => inView(t, v)).length;
       return <button key={v} aria-label={countReady ? undefined : `${labels[v]}, 건수 확인 중`} aria-pressed={view === v} onClick={() => update("view", v)}>{labels[v]}{countReady ? ` ${count}` : ""}</button>;
     })}</nav>
     <SavedSearchChips searches={saved} onApply={applySavedQuery} onChange={changeSaved} />
     <details className="work-filter-sheet" open={wide || undefined}><summary><Icon name="funnel" /> 필터</summary><div className="work-filters">{(["lane", "kind", "state"] as const).map(k => <label key={k}>{{lane: "레인", kind: "종류", state: "상태"}[k]} <select value={params.get(k) || ""} onChange={e => update(k, e.target.value)}><option value="">전체</option>{choices(k).map(v => <option key={v} value={v}>{k === "state" ? stateLabel(v) : v}</option>)}</select></label>)}<label>우선순위 ≥ <input type="number" value={priority} onChange={e => update("p", e.target.value)} /></label><label>등급 <select value={grade} onChange={e => update("grade", e.target.value)}><option value="">전체</option>{gradeChoices.map(v => <option key={v} value={v}>{v}</option>)}</select></label><label>티어 <select value={tier} onChange={e => update("tier", e.target.value)}><option value="">전체</option>{tierChoices.map(v => <option key={v} value={v}>{v}</option>)}</select></label><label>정렬 <select value={sort} onChange={e => update("sort", e.target.value === "default" ? "" : e.target.value)}>{sortValues.map(v => <option key={v} value={v}>{sortLabels[v]}</option>)}</select></label></div></details>
     <div>{activeFilters.filter(([, value]) => value).map(([key, value, label]) => <button key={key} onClick={() => update(key, "")} aria-label={`${label} 필터 해제`}>{label}: {filterValueLabel(key, value)} 해제</button>)}</div>
-    {workSets.openError === project && !openSet && <p role="alert">불러오지 못함</p>}{!openSet && workSets.openError !== project && <p>{!project && projects.length === 0 ? "프로젝트 없음" : "불러오는 중"}</p>}{board?.truncated && <p>{tasks.length}+ (truncated)</p>}
+    {workSets.openError === project && <p role="alert">불러오지 못함</p>}{!openSet && workSets.openError !== project && <p>{!project && projects.length === 0 ? "프로젝트 없음" : "불러오는 중"}</p>}{board?.truncated && <p>{tasks.length}+ (truncated)</p>}
+    {view === "shipped" || view === "all" ? (workSets.closedError === project ? <p role="alert">닫힌 작업을 불러오지 못함</p> : !closedSet && openSet && workSets.closedLoading ? <p role="status">닫힌 작업을 불러오는 중</p> : null) : null}
     <div className="work-rows">{CHIP_GROUP_ORDER.map(group => {
       const rows = visible.filter(t => statusGroup(t) === group);
       if (!rows.length) return null;
@@ -251,6 +250,6 @@ export function WorkPage() {
           <span className="work-row-meta"><Chip kind="status" state={t.state} awaiting_decision={t.stalled === true ? t.awaiting_decision : false} stalled={t.stalled === true} label={t.stalled === true ? "멈춤" : undefined} />{t.awaiting_decision && t.stalled !== true && <Chip kind="status" state="awaiting_decision" label="결정 필요" />}{job && <span className="hk-chip work-job" title={[job.role, job.model, job.profile, job.host || "기기 미기록", job.harness, job.effort].filter(Boolean).join(" · ")}>{[job.role, job.model, job.profile, job.host || "기기 미기록"].filter(Boolean).join(" · ")}</span>}<Chip kind="lane" lane={t.lane} /><Chip kind="priority" value={t.priority} urgent={t.priority === 1} /><time dateTime={t.updated_at} title={formatMinuteKST(t.updated_at) || t.updated_at}>{formatAge(board?.generatedAt || "", t.updated_at) || "시각 미상"}</time></span>
         </a><button type="button" className="inbox-select" aria-pressed={triage.selected.has(`task:${t.id}`)} aria-label={`${t.title} 선택`} onClick={() => triage.toggle(`task:${t.id}`)}>{triage.selected.has(`task:${t.id}`) ? "✓" : null}</button><TaskActions compact target={t} onPriority={value => setOverrides(old => ({ ...old, [t.id]: value }))} />{translationAction.applicable(t.title_ko, t.title_ko_stale) && <><TranslationIndicator expanded={originalItems[t.id] ?? showOriginal} onChange={expanded => setOriginalItems(items => ({...items, [t.id]: expanded}))} />{(originalItems[t.id] ?? showOriginal) && <span className="hk-original-text">{t.title}</span>}</>}</div>;
       })}</section>;
-    })}{view === "shipped" || view === "all" ? (workSets.closedError === project ? <p role="alert">닫힌 작업을 불러오지 못함</p> : !closedSet && openSet && workSets.closedLoading ? <p role="status">닫힌 작업을 불러오는 중</p> : null) : null}{openSet && view === "needs-me" && visible.length === 0 && <p>{activeFilters.some(([key, value]) => key !== "sort" && value) ? "조건에 맞는 작업 없음" : "지금 처리할 일 없음"}</p>}</div>
+    })}{openSet && view === "needs-me" && visible.length === 0 && <p>{activeFilters.some(([key, value]) => key !== "sort" && value) ? "조건에 맞는 작업 없음" : "지금 처리할 일 없음"}</p>}</div>
   </section>{wide && selected && /^[1-9][0-9]*$/.test(selected) && <aside className="work-pane"><button onClick={() => update("task", "")}>Close</button><TaskRecord id={Number(selected)} /></aside>}</div>;
 }
