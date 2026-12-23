@@ -363,7 +363,9 @@
   font: var(--hk-weight-normal) var(--hk-type-caption)/var(--hk-leading-caption) var(--hk-font-ui);
 }
 @media (max-width: 767.98px) {
-  .decision-option-key {
+  /* Only a card with media is long enough to need its key pinned; elsewhere
+   * the sticky key would slide over the chips. */
+  .decision-option-card:has(.decision-option-media) .decision-option-key {
     position: sticky;
     top: var(--hk-space-1);
     z-index: 1;
@@ -488,9 +490,13 @@
 .decision-cta .decision-answer {
   flex: 1 1 auto;
 }
-html {
-  /* Keeps an anchored option clear of the answer bar, which is about 160px tall. */
-  scroll-padding-bottom: calc(var(--hk-shell-nav-height) + 160px);
+/* Below 1024px the answer bar is sticky and needs the scroll room; from
+ * 1024px it is static and html keeps the shell's padding (none). */
+@media (max-width: 1023.98px) {
+  html:has(.decision-cta) {
+    /* Keeps an anchored option clear of the answer bar, which is about 160px tall. */
+    scroll-padding-bottom: calc(var(--hk-shell-nav-height) + 160px);
+  }
 }
 @media (min-width: 768px) {
   .decision-list .decision-tab {

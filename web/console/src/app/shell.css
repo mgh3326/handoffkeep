@@ -10,10 +10,6 @@ body {
   min-height: 100%;
   margin: 0;
 }
-html {
-  /* The fixed tab bar must never cover a focused control. */
-  scroll-padding-bottom: calc(var(--hk-row-height) + env(safe-area-inset-bottom, 0px));
-}
 body {
   background: var(--hk-surface-0);
   color: var(--hk-text-primary);
@@ -107,8 +103,12 @@ small {
 :root {
   --hk-shell-nav-height: calc(var(--hk-row-height) + var(--hk-border-width) + env(safe-area-inset-bottom, 0px));
 }
-html {
-  scroll-padding-bottom: var(--hk-shell-nav-height);
+/* The fixed tab bar must never cover a focused control; above 768px the
+ * sidebar carries the entries and html keeps the initial auto padding. */
+@media (max-width: 767.98px) {
+  html {
+    scroll-padding-bottom: var(--hk-shell-nav-height);
+  }
 }
 .hk-shell-main {
   min-width: 0;
@@ -161,11 +161,16 @@ html {
   font-family: var(--hk-font-mono);
   font-weight: var(--hk-weight-strong);
 }
-.hk-shell-nav a[aria-current="page"],
-.hk-shell-more-toggle[data-current] {
+.hk-shell-nav a[aria-current="page"] {
   color: var(--hk-text-heading);
   background: var(--hk-surface-selected);
   font-weight: var(--hk-weight-strong);
+}
+/* An open 더보기 takes the current entry's colors but keeps its font
+ * weight, so the toggle's width does not change when it opens. */
+.hk-shell-more-toggle[aria-expanded="true"] {
+  color: var(--hk-text-heading);
+  background: var(--hk-surface-selected);
 }
 .hk-shell-more-toggle {
   display: flex;
