@@ -127,6 +127,7 @@ function WaitRowItem({ row, focused }: { row: WaitRow; focused: boolean }) {
         {row.request_id ? (
           <Fact label="결정 요청">
             <Mono>{row.request_id}</Mono>
+            {row.decision_id ? <a className="wt-decision-link" href={`/ui/decisions/${row.decision_id}`} aria-label={`${row.request_id} 결정 보기`}>결정 보기</a> : null}
           </Fact>
         ) : null}
       </dl>

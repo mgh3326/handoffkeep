@@ -28,6 +28,7 @@ const waitsPayload: WaitsResponse = {
           next_action: "answer_decision",
           grounds_link: "/ui/tasks/5128",
           request_id: "dr-5128-1",
+          decision_id: 12,
         },
         {
           key: "decision:dr-5129-1",
@@ -184,6 +185,26 @@ describe("WaitsPage", () => {
     expect(asOf.tagName).toBe("TIME");
     expect(asOf.getAttribute("title")).toBe("2026-11-18 03:00 UTC");
     expect(within(needs).getByText("3일 4시간")).toBeTruthy();
+  });
+
+  it("links a decision request id to its decision page with an accessible name", async () => {
+    visit();
+    const link = await screen.findByRole("link", { name: "dr-5128-1 결정 보기" });
+    expect(link.getAttribute("href")).toBe("/ui/decisions/12");
+    expect(link.textContent).toBe("결정 보기");
+    expect(screen.getByRole("link", { name: "Design console waits page" }).getAttribute("href")).toBe("/ui/tasks/5128");
+  });
+
+  it.each([undefined, 0, -2, 1.5, "12"]) ("does not link an invalid decision id %s", async (decisionID) => {
+    const invalid = JSON.parse(JSON.stringify(waitsPayload)) as Record<string, unknown>;
+    const sections = invalid.sections as Array<Record<string, unknown>>;
+    const rows = sections[0].rows as Array<Record<string, unknown>>;
+    if (decisionID === undefined) delete rows[0].decision_id;
+    else rows[0].decision_id = decisionID;
+    serve(invalid);
+    visit();
+    expect((await screen.findAllByText("dr-5128-1")).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("link", { name: /dr-5128-1 결정 보기/ })).toBeNull();
   });
 
   it("shows KST row, answer and backlog times with the UTC instant in title", async () => {

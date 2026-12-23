@@ -84,6 +84,7 @@ function parseRow(raw: unknown, path: string): WaitRow {
     next_action: text(o, "next_action", path),
     grounds_link: optionalText(o, "grounds_link", path),
     request_id: optionalText(o, "request_id", path),
+    decision_id: typeof o.decision_id === "number" && Number.isSafeInteger(o.decision_id) && o.decision_id > 0 ? o.decision_id : undefined,
     answer: parseAnswer(o.answer, `${path}.answer`),
   };
 }

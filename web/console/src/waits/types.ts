@@ -36,6 +36,8 @@ export interface WaitRow {
   /** The task's console page. */
   grounds_link?: string;
   request_id?: string;
+  /** Positive decision id when this wait comes from a decision request. */
+  decision_id?: number;
   answer?: WaitAnswer;
 }
 
