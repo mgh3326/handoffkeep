@@ -262,6 +262,9 @@ function ServiceCard({ svc, now }: { svc: DeployServiceView; now: string }) {
              older success may exist beyond it, so say "unverified", not "none". */
           "조회 범위 안에 성공 배포 기록이 없습니다 — 상한 밖은 미확인"
         : "성공 배포 기록 없음";
+  // Visual order, top to bottom: header, the current and last attempt line,
+  // the included PRs, the lag and cap notices, the merged list, the recent
+  // attempts, and the malformed-record list last.
   return (
     <section className="dp-card" aria-label={`${svc.service} 배포`} data-state={svc.state}>
       <header className="dp-card-head">
@@ -279,12 +282,6 @@ function ServiceCard({ svc, now }: { svc: DeployServiceView; now: string }) {
         {svc.target ? <span className="hk-chip dp-chip-host">{svc.target}</span> : null}
         <span className="hk-mono dp-muted">{svc.repo}</span>
       </header>
-      {svc.lagging ? (
-        <div className="dp-card-lag-banner" role="alert" data-testid={`card-lag-banner-${svc.service}`}>
-          <Icon name="warning" />
-          <span>배포 지연: main보다 {svc.lag_count ?? svc.merged_since.length}개 뒤처짐</span>
-        </div>
-      ) : null}
       <div className="dp-status" data-result={svc.current === null ? "none" : svc.current.result}>
         {svc.current === null ? (
           <span className="dp-muted">{noCurrent}</span>
@@ -294,8 +291,10 @@ function ServiceCard({ svc, now }: { svc: DeployServiceView; now: string }) {
                 space — a record beyond the cap could carry a later
                 deployed_at, so the shown current/latest are in-window results,
                 not fleet truth. */}
-            <span className="dp-muted">{svc.docs_capped ? "현재 판(조회 범위 내)" : "현재 판"}</span>
-            <RefChip value={svc.current.head_sha} what={`${svc.service} 실행 SHA`} gap="SHA 미기록" />
+            <span className="dp-group">
+              <span className="dp-muted">{svc.docs_capped ? "현재 판(조회 범위 내)" : "현재 판"}</span>
+              <RefChip value={svc.current.head_sha} what={`${svc.service} 실행 SHA`} gap="SHA 미기록" />
+            </span>
             {svc.current.deployed_ref !== svc.current.head_sha ? (
               <RefChip value={svc.current.deployed_ref} what={`${svc.service} 현재 판`} gap="ref 없음" />
             ) : null}
@@ -304,8 +303,10 @@ function ServiceCard({ svc, now }: { svc: DeployServiceView; now: string }) {
         )}
         {last !== null ? (
           <>
-            <span className="dp-muted">마지막 시도</span>
-            <ResultChip result={last.result} />
+            <span className="dp-group">
+              <span className="dp-muted">마지막 시도</span>
+              <ResultChip result={last.result} />
+            </span>
             {last.head_sha !== null && last.head_sha !== svc.current?.head_sha ? (
               <RefChip value={last.head_sha} what={`${svc.service} 마지막 시도 SHA`} gap="SHA 미기록" />
             ) : null}
@@ -314,15 +315,21 @@ function ServiceCard({ svc, now }: { svc: DeployServiceView; now: string }) {
         ) : null}
       </div>
       {svc.current !== null ? <IncludedPRs prs={svc.current.included_prs} /> : null}
-      <RecentAttempts svc={svc} now={now} />
+      {svc.lagging ? (
+        <div className="dp-card-lag-banner" role="alert" data-testid={`card-lag-banner-${svc.service}`}>
+          <Icon name="warning" />
+          <span>배포 지연: main보다 {svc.lag_count ?? svc.merged_since.length}개 뒤처짐</span>
+        </div>
+      ) : null}
       {svc.docs_capped ? (
         <p className="dp-warn dp-note">
           <Icon name="warning" />
           기록 조회 상한에 닿았습니다 — 더 오래된 배포 기록이 있을 수 있어 현재 판·최근 시도·머지 목록 모두 조회 범위 안의 결과입니다.
         </p>
       ) : null}
-      <InvalidRecords svc={svc} />
       <MergedList svc={svc} now={now} />
+      <RecentAttempts svc={svc} now={now} />
+      <InvalidRecords svc={svc} />
     </section>
   );
 }

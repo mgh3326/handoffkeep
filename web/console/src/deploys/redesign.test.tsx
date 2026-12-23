@@ -296,3 +296,28 @@ describe("deploy lag banner", () => {
   });
 });
 
+
+describe("card order (hk 10131)", () => {
+  const merged = { task_id: 7, title: "A change", pr: "https://github.com/example/console/pull/9", merged_at: "2026-11-01T10:00:00Z" };
+
+  it("puts the merged list before the recent attempts, after the current and last attempt line", async () => {
+    show([service({ merged_since: [merged], merged_boundary: "deployed_at", recent: [rec()], latest: rec() })]);
+    const card = await screen.findByRole("region", { name: "example-console 배포" });
+    const status = card.querySelector(".dp-status") as HTMLElement;
+    const merges = within(card).getByText(/마지막 배포 이후 머지됨/);
+    const recent = within(card).getByText("최근 시도");
+    // DOM order is visual order: status line, merged list, recent attempts.
+    expect(status.compareDocumentPosition(merges) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(merges.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("a card without a successful record keeps its message and still orders the same way", async () => {
+    show([service({ current: null, record_count: 2, recent: [rec({ result: "failed" })], merged_boundary: "no_current", merged_since: [] })]);
+    const card = await screen.findByRole("region", { name: "example-console 배포" });
+    expect(within(card).getByText("성공 배포 기록 없음")).toBeTruthy();
+    expect(within(card).getByText("성공 배포 기록이 없어 마지막 배포 이후 머지 목록을 계산할 수 없습니다.")).toBeTruthy();
+    const merges = within(card).getByText(/계산할 수 없습니다/);
+    const recent = within(card).getByText("최근 시도");
+    expect(merges.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+});

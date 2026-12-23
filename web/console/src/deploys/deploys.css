@@ -1,5 +1,6 @@
 /* Deploys page (hk 3287): D1 tokens only. Cards stack in one column; the
- * attempt rows wrap on a phone and sit on one line from 768px. */
+ * attempt rows wrap on a phone and sit on one line from 768px. The page
+ * padding is space-4 at every width, as on the other console pages. */
 .dp-root { padding: var(--hk-space-4); min-width: 0; }
 .dp-head { margin: 0 0 var(--hk-space-4); }
 .dp-head h1 { margin: 0; font: var(--hk-weight-strong) var(--hk-type-page)/var(--hk-line-page) var(--hk-font-ui); word-break: keep-all; }
@@ -22,6 +23,10 @@
 .dp-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--hk-space-1) var(--hk-space-2); font-size: var(--hk-type-meta); line-height: var(--hk-line-meta); }
 .dp-svc { margin: 0; font: var(--hk-weight-strong) var(--hk-type-section)/var(--hk-line-section) var(--hk-font-ui); overflow-wrap: anywhere; }
 .dp-status { display: flex; flex-wrap: wrap; align-items: center; gap: var(--hk-space-1) var(--hk-space-2); font-size: var(--hk-type-meta); line-height: var(--hk-line-meta); }
+/* A label with its chip (현재 판 + SHA, 마지막 시도 + result) is one unbreakable
+ * group; the group as a whole may wrap inside .dp-status. */
+.dp-group { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: var(--hk-space-1); white-space: nowrap; }
+.dp-panel time { white-space: nowrap; }
 .dp-prs { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--hk-space-1) var(--hk-space-2); margin: 0; font-size: var(--hk-type-meta); line-height: var(--hk-line-meta); }
 .dp-subhead { margin: var(--hk-space-1) 0 0; color: var(--hk-text-muted); font: var(--hk-weight-medium) var(--hk-type-meta)/var(--hk-line-meta) var(--hk-font-ui); }
 
@@ -57,6 +62,5 @@
 }
 
 @media (min-width: 768px) {
-  .dp-root { padding: var(--hk-space-6); }
   .dp-attempt { min-height: var(--hk-row-dense); }
 }
