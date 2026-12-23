@@ -140,6 +140,9 @@
   /* The 본문 body starts right under its summary: its first heading or
    * paragraph gets no top margin on a phone. Comments (compact) keep theirs. */
   .work-record .work-markdown:not(.work-markdown--compact) .hk-doc-body > :first-child { margin-top: 0; }
+  /* The raw view and the loading fallback render the body as a <pre> directly
+   * under the markdown container; the same reset applies to it. */
+  .work-record .work-markdown:not(.work-markdown--compact) > .hk-doc-raw { margin-top: 0; }
 }
 .work-markdown--compact .hk-doc-body { font-size: var(--hk-type-row); line-height: var(--hk-line-section); }
 .work-markdown--compact .hk-doc-body h1, .work-markdown--compact .hk-doc-body h2, .work-markdown--compact .hk-doc-body h3, .work-markdown--compact .hk-doc-body h4 { margin: var(--hk-space-3) 0 var(--hk-space-1); font-size: var(--hk-type-row); }

@@ -226,13 +226,15 @@ a.wt-row-title:hover {
   color: var(--hk-text-primary);
 }
 
-/* From 1024px the facts sit in fixed columns, so 시작, 경과 and 상태 start at
- * the same x on every row. A fact a row lacks leaves its column empty. The
- * column widths are literals: no token covers them. */
+/* From 1024px the facts sit in columns, so 시작, 경과 and 상태 start at the
+ * same x on every row. A fact a row lacks leaves its column empty. The tracks
+ * are fractions with a zero minimum: they share the row's width and do not grow
+ * with a row's content, so the column starts match on every row at any width
+ * from 1024px (the row is 742px wide there). */
 @media (min-width: 1024px) {
   .wt-facts {
     display: grid;
-    grid-template-columns: 144px 176px 184px 104px 112px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1.2fr) minmax(0, 1.3fr) minmax(0, 0.8fr) minmax(0, 0.9fr) minmax(0, 1.4fr);
     column-gap: var(--hk-space-4);
     row-gap: var(--hk-space-1);
     align-items: baseline;
