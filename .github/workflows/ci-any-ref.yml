@@ -89,6 +89,7 @@ jobs:
           POSTGRES_DB: handoffkeep
         ports: ["127.0.0.1:5432:5432"]
         options: >-
+          --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -U handoffkeep" --health-interval 10s --health-timeout 5s --health-retries 5
     env:
       HANDOFFKEEP_TEST_DB_URL: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep?sslmode=disable
