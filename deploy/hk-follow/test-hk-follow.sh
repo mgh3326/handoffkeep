@@ -20,6 +20,11 @@ D1=sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 D2=sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 D3=sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
 
+# The two-service list the multi-service tick cases set explicitly. The second
+# name is a test fixture, not a deployed service; the default list is one
+# service and is tested on its own (t_default_services_handoffkeep_only).
+TWO_SERVICES="handoffkeep=http://127.0.0.1:8800 handoffkeep-second=http://127.0.0.1:8801"
+
 # --- fixture helpers (run in the case subshell) ----------------------------
 
 key() { printf '%s' "$1" | tr '/?&=' '____'; }
@@ -69,6 +74,9 @@ setup() {
 	: >"$FIX/calls"
 	export FIX
 	export HK_FOLLOW_STATE_DIR="$FIX/state" HK_FOLLOW_LIB=1
+	# Unset, so the script's own default list applies; setup_tick names the
+	# services it needs explicitly.
+	unset HK_FOLLOW_SERVICES
 	# shellcheck source=hk-follow
 	source "$SCRIPT"
 	gh_get() { local f="$FIX/gh/$(key "$1")"; [[ -f "$f" ]] && cp "$f" "$2"; }
@@ -132,7 +140,7 @@ FAKEHK
 	}
 	sg_status() {
 		[[ -f "$FIX/sg_status_error" ]] && return 1
-		cat "$FIX/sg_status" 2>/dev/null || echo '[{"name":"handoffkeep","state":{}},{"name":"handoffkeep-work","state":{}}]'
+		cat "$FIX/sg_status" 2>/dev/null || echo '[{"name":"handoffkeep","state":{}},{"name":"handoffkeep-second","state":{}}]'
 	}
 	sg_rollback() {
 		echo "rollback $1" >>"$FIX/calls"
@@ -160,8 +168,15 @@ FAKEHK
 	HK_FOLLOW_HEALTH_WAIT=4
 }
 
-# A deploy tag on SHA_NEW, its image, and both services on SHA_OLD.
+# setup_tick: the two-service rollout. Most tick cases exercise the second
+# service, so they set the list explicitly.
 setup_tick() {
+	export HK_FOLLOW_SERVICES="$TWO_SERVICES"
+	deploy_fixture
+}
+
+# A deploy tag on SHA_NEW, its image, and both services on SHA_OLD.
+deploy_fixture() {
 	fx_manifest deploy "$(index_json "$SHA_NEW" "$D1" "$D2")"
 	fx_manifest "$SHA_NEW" "$(index_json "" "$D2" "$D1")"
 	fx_health http://127.0.0.1:8800 "$SHA_OLD"
@@ -567,7 +582,7 @@ t_tick_deploys() {
 	local dig
 	dig=$(state_field digest)
 	want "deploy handoffkeep $dig" "$(grep '^deploy handoffkeep ' "$FIX/calls")"
-	want "deploy handoffkeep-work $dig" "$(grep '^deploy handoffkeep-work ' "$FIX/calls")"
+	want "deploy handoffkeep-second $dig" "$(grep '^deploy handoffkeep-second ' "$FIX/calls")"
 	want 1 "$(count "status $SHA_NEW deployed success")"
 	want 2 "$(count '^record deploy/handoffkeep')"
 	want 1 "$(count 'notify .* deployed on oci')"
@@ -588,7 +603,7 @@ t_tick_failed_not_retried() {
 	echo 1 >"$FIX/sg_rc_handoffkeep"
 	tick
 	want "failed shiftgate_handoffkeep_exit_1" "$(state_field verdict) $(state_field reason)"
-	want 0 "$(count 'deploy handoffkeep-work')"
+	want 0 "$(count 'deploy handoffkeep-second')"
 	want 1 "$(count "status $SHA_NEW deployed failure")"
 	want "failed" "$(jq -r .result "$FIX"/records/deploy_handoffkeep_2*)"
 	want 1 "$(count '^record ')"
@@ -604,12 +619,12 @@ t_tick_failed_not_retried() {
 }
 t_tick_second_service_fails() {
 	setup; setup_tick
-	echo 1 >"$FIX/sg_rc_handoffkeep-work"
+	echo 1 >"$FIX/sg_rc_handoffkeep-second"
 	tick
 	want "failed" "$(state_field verdict)"
 	want "success" "$(jq -r .result "$FIX"/records/deploy_handoffkeep_2*)"
-	want "failed 6 shiftgate_handoffkeep-work_exit_1" \
-		"$(jq -r '.result + " " + (.failed_step|tostring) + " " + .failed_step_name' "$FIX"/records/deploy_handoffkeep-work_*)"
+	want "failed 6 shiftgate_handoffkeep-second_exit_1" \
+		"$(jq -r '.result + " " + (.failed_step|tostring) + " " + .failed_step_name' "$FIX"/records/deploy_handoffkeep-second_*)"
 }
 t_tick_healthz_mismatch() {
 	# shiftgate flipped but the new colour serves another revision: roll it
@@ -620,7 +635,7 @@ t_tick_healthz_mismatch() {
 	want "failed healthz_handoffkeep" "$(state_field verdict) $(state_field reason)"
 	want 1 "$(count '^rollback handoffkeep$')"
 	want "$SHA_OLD" "$(healthz_revision http://127.0.0.1:8800)"
-	want 0 "$(count 'deploy handoffkeep-work')"
+	want 0 "$(count 'deploy handoffkeep-second')"
 	want "rolled_back 7 healthz_handoffkeep" "$(jq -r '.result + " " + (.failed_step|tostring) + " " + .failed_step_name' "$FIX"/records/deploy_handoffkeep_2*)"
 }
 t_tick_healthz_mismatch_rollback_fails() {
@@ -645,7 +660,7 @@ t_tick_shiftgate_hold() {
 	setup; setup_tick
 	local dig
 	dig="sha256:$(sha256sum <"$FIX/reg/deploy" | cut -d' ' -f1)"
-	jq -n --arg d "$dig" '[{name:"handoffkeep", state:{hold:{digest:$d, reason:"rolled_back"}}}, {name:"handoffkeep-work", state:{}}]' >"$FIX/sg_status"
+	jq -n --arg d "$dig" '[{name:"handoffkeep", state:{hold:{digest:$d, reason:"rolled_back"}}}, {name:"handoffkeep-second", state:{}}]' >"$FIX/sg_status"
 	tick
 	want "refuse held_handoffkeep" "$(state_field verdict) $(state_field reason)"
 	want 0 "$(count '^deploy ')"
@@ -667,20 +682,20 @@ t_tick_shiftgate_status_unreadable() {
 	want 0 "$(count '^deploy ')"
 	# shiftgate names a service whose state.json failed to load, omits
 	# state and carries the error (review on #349, round 3).
-	echo '[{"name":"handoffkeep","backend":"hk","errors":["state: open /var/lib/shiftgate/handoffkeep/state.json: permission denied"]},{"name":"handoffkeep-work","state":{}}]' >"$FIX/sg_status"
+	echo '[{"name":"handoffkeep","backend":"hk","errors":["state: open /var/lib/shiftgate/handoffkeep/state.json: permission denied"]},{"name":"handoffkeep-second","state":{}}]' >"$FIX/sg_status"
 	tick
 	want "wait shiftgate_status" "$(state_field verdict) $(state_field reason)"
 	want 0 "$(count '^deploy ')"
 	# No state and no errors (a service shiftgate has never deployed).
-	echo '[{"name":"handoffkeep","backend":"hk"},{"name":"handoffkeep-work","state":{}}]' >"$FIX/sg_status"
+	echo '[{"name":"handoffkeep","backend":"hk"},{"name":"handoffkeep-second","state":{}}]' >"$FIX/sg_status"
 	tick
 	want "wait shiftgate_status" "$(state_field verdict) $(state_field reason)"
 	want 0 "$(count '^deploy ')"
 	# A state present but with an errors entry, or a hold without a digest.
-	echo '[{"name":"handoffkeep","state":{},"errors":["haproxy: dial unix: no such file"]},{"name":"handoffkeep-work","state":{}}]' >"$FIX/sg_status"
+	echo '[{"name":"handoffkeep","state":{},"errors":["haproxy: dial unix: no such file"]},{"name":"handoffkeep-second","state":{}}]' >"$FIX/sg_status"
 	tick
 	want "wait shiftgate_status" "$(state_field verdict) $(state_field reason)"
-	echo '[{"name":"handoffkeep","state":{"hold":{"reason":"rolled_back"}}},{"name":"handoffkeep-work","state":{}}]' >"$FIX/sg_status"
+	echo '[{"name":"handoffkeep","state":{"hold":{"reason":"rolled_back"}}},{"name":"handoffkeep-second","state":{}}]' >"$FIX/sg_status"
 	tick
 	want "wait shiftgate_status" "$(state_field verdict) $(state_field reason)"
 	want 0 "$(count '^deploy ')"
@@ -689,7 +704,7 @@ t_tick_shiftgate_status_unreadable() {
 	want "deployed" "$(state_field verdict)"
 }
 t_tick_gates_every_baseline() {
-	# handoffkeep on OLD, handoffkeep-work on an older A: a migration in
+	# handoffkeep on OLD, handoffkeep-second on an older A: a migration in
 	# A...NEW holds the rollout even though OLD...NEW has none.
 	setup; setup_tick
 	local A=4444444444444444444444444444444444444444
@@ -700,7 +715,7 @@ t_tick_gates_every_baseline() {
 	want 0 "$(count '^deploy ')"
 }
 t_tick_never_downgrades_a_service() {
-	# handoffkeep-work already serves a newer D: NEW would roll it back.
+	# handoffkeep-second already serves a newer D: NEW would roll it back.
 	setup; setup_tick
 	local D=5555555555555555555555555555555555555555
 	fx_health http://127.0.0.1:8801 "$D"
@@ -717,7 +732,7 @@ t_tick_per_service_previous() {
 	tick
 	want "deployed" "$(state_field verdict)"
 	want "$SHA_OLD" "$(jq -r .previous_ref "$FIX"/records/deploy_handoffkeep_2*)"
-	want "$A [\"https://github.com/mgh3326/handoffkeep/pull/7\"]" "$(jq -r '.previous_ref + " " + (.included_prs|tojson)' "$FIX"/records/deploy_handoffkeep-work_*)"
+	want "$A [\"https://github.com/mgh3326/handoffkeep/pull/7\"]" "$(jq -r '.previous_ref + " " + (.included_prs|tojson)' "$FIX"/records/deploy_handoffkeep-second_*)"
 }
 t_tick_interrupted() {
 	setup; setup_tick
@@ -749,9 +764,9 @@ t_tick_interrupted_then_tag_moved() {
 	want 1 "$(count "status $SHA_OTHER deployed failure rollout interrupted")"
 	[[ -f "$FIX/records/deploy_handoffkeep_20261112T010203Z" ]]
 	want 1 "$(count 'notify .*333333333333 rollout interrupted')"
-	want "failed 6 interrupted" "$(jq -r '.result + " " + (.failed_step|tostring) + " " + .failed_step_name' "$FIX"/records/deploy_handoffkeep-work_20261112T010203Z)"
+	want "failed 6 interrupted" "$(jq -r '.result + " " + (.failed_step|tostring) + " " + .failed_step_name' "$FIX"/records/deploy_handoffkeep-second_20261112T010203Z)"
 	want "deployed $SHA_NEW" "$(state_field verdict) $(state_field sha)"
-	want 1 "$(count 'deploy handoffkeep-work ')"
+	want 1 "$(count 'deploy handoffkeep-second ')"
 }
 t_tick_tag_not_bound() {
 	# The tag says SHA_NEW but carries other images.
@@ -817,7 +832,7 @@ t_tick_one_service_current() {
 	tick
 	want "deployed" "$(state_field verdict)"
 	want 0 "$(count 'deploy handoffkeep ')"
-	want 1 "$(count 'deploy handoffkeep-work ')"
+	want 1 "$(count 'deploy handoffkeep-second ')"
 }
 t_tick_baseline_unknown() {
 	setup; setup_tick
@@ -1349,6 +1364,19 @@ t_promote_readback() {
 	registry_tag() { echo "tag $1" >>"$FIX/calls"; }
 	fails promote "$SHA_NEW"
 	want 1 "$(count 'deploy-refused:tag_readback')"
+}
+
+t_default_services_handoffkeep_only() {
+	# The default list is handoffkeep alone: only it is deployed and recorded,
+	# and a shiftgate status that lists no other service is accepted.
+	setup; deploy_fixture
+	echo '[{"name":"handoffkeep","state":{}}]' >"$FIX/sg_status"
+	tick
+	want "deployed" "$(state_field verdict)"
+	want 1 "$(count '^deploy handoffkeep ')"
+	want 0 "$(count 'handoffkeep-second')"
+	want 1 "$(count '^record deploy/handoffkeep/')"
+	want 1 "$(count "status $SHA_NEW deployed success deployed on oci: handoffkeep$")"
 }
 
 for t in $(declare -F | awk '{print $3}' | grep '^t_'); do
