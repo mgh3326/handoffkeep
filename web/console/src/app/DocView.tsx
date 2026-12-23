@@ -90,7 +90,7 @@ function FullDocView({ docKey }: { docKey: string }) {
     return () => {
       cancelled = true;
     };
-  }, [docKey]);
+  }, [docKey, attempt]);
   useEffect(() => {
     let cancelled = false;
     setState({ status: "loading" });
