@@ -23,7 +23,7 @@ export type BoardData = {
 };
 
 // Walks the after_id cursor until the server reports the set complete.
-export async function fetchBoardTasks(project?: string, set?: "open" | "closed"): Promise<BoardData> {
+export async function fetchBoardTasks(project?: string, set?: "open" | "closed", isCurrent: () => boolean = () => true): Promise<BoardData> {
   const tasks: BoardTask[] = [];
   let states: string[] = [];
   let generatedAt = "";
@@ -51,6 +51,7 @@ export async function fetchBoardTasks(project?: string, set?: "open" | "closed")
     states = page.states;
     generatedAt = page.generated_at;
     tasks.push(...page.tasks);
+    if (!isCurrent()) return { tasks, states, truncated: page.truncated, generatedAt };
     if (!page.truncated) {
       return { tasks, states, truncated: false, generatedAt };
     }
