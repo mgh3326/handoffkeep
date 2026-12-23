@@ -179,6 +179,11 @@ func waitsCaseDecisionAndPendingAnswer(t *testing.T, s *Store) {
 	if !ok || row.Source != "derived:decision_request" || row.OnKind != WaitOnOperator || row.NextAction != "answer_decision" || row.RequestID != ref {
 		t.Fatalf("decision row=%+v found=%t", row, ok)
 	}
+	// The id opens the decision's console page: it reads back the same request.
+	record, found, err := s.GetDecisionRecord(t.Context(), row.DecisionID, now)
+	if err != nil || !found || record.SourceRef != ref {
+		t.Fatalf("decision_id=%d record=%+v found=%t err=%v", row.DecisionID, record, found, err)
+	}
 	if row.Answer != nil {
 		t.Fatalf("an unanswered request carries an answer: %+v", row.Answer)
 	}

@@ -320,6 +320,7 @@ type WaitRow struct {
 	NextAction  string      `json:"next_action"`
 	GroundsLink string      `json:"grounds_link,omitempty"`
 	RequestID   string      `json:"request_id,omitempty"`
+	DecisionID  int64       `json:"decision_id,omitempty"` // the id /ui/decisions/{id} opens; decision rows only
 	Answer      *WaitAnswer `json:"answer,omitempty"`
 }
 
@@ -457,14 +458,14 @@ func taskGroundsLink(id int64) string {
 // The latest answer recorded against a request is attached when it is a
 // pending_confirmation with no later denial.
 func readDecisionWaits(ctx context.Context, tx transaction) ([]WaitRow, error) {
-	rows, err := tx.Query(ctx, `SELECT d.source_ref, COALESCE(d.task_id,0), COALESCE(t.lane,d.lane), COALESCE(t.title,d.question), COALESCE(t.project,''), COALESCE(t.state,''), d.question, d.created_at
+	rows, err := tx.Query(ctx, `SELECT d.id, d.source_ref, COALESCE(d.task_id,0), COALESCE(t.lane,d.lane), COALESCE(t.title,d.question), COALESCE(t.project,''), COALESCE(t.state,''), d.question, d.created_at
 		FROM decision_requests d LEFT JOIN tasks t ON t.id=d.task_id WHERE d.status='open' ORDER BY d.created_at, d.id`)
 	if err != nil {
 		return nil, err
 	}
 	out, err := collectRows(rows, func(r row) (WaitRow, error) {
 		var w WaitRow
-		if err := r.Scan(&w.RequestID, &w.TaskID, &w.Lane, &w.Title, &w.Project, &w.State, &w.Reason, &w.Since); err != nil {
+		if err := r.Scan(&w.DecisionID, &w.RequestID, &w.TaskID, &w.Lane, &w.Title, &w.Project, &w.State, &w.Reason, &w.Since); err != nil {
 			return WaitRow{}, err
 		}
 		w.Key = "decision:" + w.RequestID
