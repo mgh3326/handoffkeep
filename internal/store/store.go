@@ -3319,13 +3319,25 @@ func (s *Store) ListTasksPage(ctx context.Context, lane, state, parentLane strin
 	return s.ListTasksFiltered(ctx, TaskQuery{Lane: lane, State: state, ParentLane: parentLane, Project: project, Area: area, AfterID: &afterID, Limit: limit})
 }
 
+// Task set filter values for TaskQuery.Set: the board's open/closed
+// partition. "" on the field is no filter.
+const (
+	TaskSetOpen   = "open"
+	TaskSetClosed = "closed"
+)
+
 // TaskQuery is a task list filter. A nil AfterID keeps the queue's priority
 // order; a set one pages by id. Stalled keeps only stalled tasks.
 type TaskQuery struct {
 	Lane, State, ParentLane string
 	Project, Area           *string
 	Stalled                 bool
-	AfterID                 *int64
+	// Set is the board's open/closed partition: TaskSetClosed keeps a settled
+	// state that does not await a decision, TaskSetOpen every other task, so
+	// each task lands in exactly one set. "" applies no set filter; any other
+	// value is an invalid task query.
+	Set     string
+	AfterID *int64
 	// ChangeID keeps the tasks linked to that change, ordered by id.
 	ChangeID *int64
 	// UpdatedSince and AfterUpdatedAt select the (updated_at,id) keyset the
@@ -3336,9 +3348,15 @@ type TaskQuery struct {
 	Limit          int
 }
 
+// validTaskSet accepts the TaskQuery.Set values: "", TaskSetOpen and
+// TaskSetClosed.
+func validTaskSet(set string) bool {
+	return set == "" || set == TaskSetOpen || set == TaskSetClosed
+}
+
 // ListTasksFiltered lists tasks matching q and marks stalled rows.
 func (s *Store) ListTasksFiltered(ctx context.Context, tq TaskQuery) ([]Task, error) {
-	if !validTaskQuery(tq.Lane, tq.State, tq.ParentLane, tq.Project) || (tq.AfterID != nil && *tq.AfterID < 0) {
+	if !validTaskQuery(tq.Lane, tq.State, tq.ParentLane, tq.Project) || (tq.AfterID != nil && *tq.AfterID < 0) || !validTaskSet(tq.Set) {
 		return nil, errors.New("invalid task query")
 	}
 	if err := checkTaskAreaFilter(tq.Area); err != nil {
@@ -3382,6 +3400,13 @@ func (s *Store) ListTasksFiltered(ctx context.Context, tq TaskQuery) ([]Task, er
 			q += stateClauseCore(tq.State, &args)
 		} else {
 			q += stateClause(tq.State, &args)
+		}
+	}
+	if tq.Set != "" {
+		if tq.Set == TaskSetClosed {
+			q += " AND " + taskSetClosedSQL
+		} else {
+			q += " AND NOT (" + taskSetClosedSQL + ")"
 		}
 	}
 	if tq.Project != nil {

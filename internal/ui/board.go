@@ -312,6 +312,7 @@ func (h *Handler) boardTasks(w http.ResponseWriter, r *http.Request) {
 	project = strings.TrimSpace(q.Get("project"))
 	state := strings.TrimSpace(q.Get("state"))
 	parentLane := strings.TrimSpace(q.Get("parent_lane"))
+	set, setOK := boardTaskSet(q["set"])
 	var afterID int64
 	if raw := strings.TrimSpace(q.Get("after_id")); raw != "" {
 		parsed, err := strconv.ParseInt(raw, 10, 64)
@@ -334,12 +335,12 @@ func (h *Handler) boardTasks(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid_context")
 		return
 	}
-	if (lane != "" && !boardNameRE.MatchString(lane)) || (parentLane != "" && !boardNameRE.MatchString(parentLane)) || (state != "" && !boardStates[state]) {
+	if (lane != "" && !boardNameRE.MatchString(lane)) || (parentLane != "" && !boardNameRE.MatchString(parentLane)) || (state != "" && !boardStates[state]) || !setOK {
 		http.Error(w, "invalid board query", http.StatusBadRequest)
 		return
 	}
 	if h.ytTasks != nil {
-		h.boardTasksYouTrack(w, r, timing, lane, state, parentLane, project, afterID, limit)
+		h.boardTasksYouTrack(w, r, timing, lane, state, parentLane, project, set, afterID, limit)
 		return
 	}
 	var projectFilter *string
@@ -349,7 +350,7 @@ func (h *Handler) boardTasks(w http.ResponseWriter, r *http.Request) {
 	// One extra row distinguishes "page is full" from "result set is complete".
 	timing.tasksRan = true
 	stepStart := timing.stepStart()
-	tasks, err := h.store.ListTasksPage(r.Context(), lane, state, parentLane, projectFilter, nil, afterID, limit+1)
+	tasks, err := h.store.ListTasksFiltered(r.Context(), store.TaskQuery{Lane: lane, State: state, ParentLane: parentLane, Project: projectFilter, Set: set, AfterID: &afterID, Limit: limit + 1})
 	timing.tasks = timing.stepSince(stepStart)
 	if err != nil {
 		http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
@@ -362,15 +363,49 @@ func (h *Handler) boardTasks(w http.ResponseWriter, r *http.Request) {
 	h.writeBoardTasks(w, r, timing, tasks, truncated, project, nil)
 }
 
+// boardTaskSet reads the set parameter's values: empty ones count as absent,
+// open and closed select the board's partition, and a repeated different
+// value is invalid like the handler's other query values.
+func boardTaskSet(values []string) (string, bool) {
+	set := ""
+	for _, raw := range values {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			continue
+		}
+		if set != "" && v != set {
+			return "", false
+		}
+		set = v
+	}
+	return set, set == "" || set == store.TaskSetOpen || set == store.TaskSetClosed
+}
+
+// boardTaskInSet reports whether a joined board task belongs to set: closed
+// is a settled state that does not await a decision, open is every other
+// task. It reads the state the response shows and the hk row's
+// awaiting_decision, so the YouTrack path agrees with the hk one.
+func boardTaskInSet(task store.Task, set string) bool {
+	closed := store.IsSettledState(task.State) && !task.AwaitingDecision
+	switch set {
+	case store.TaskSetClosed:
+		return closed
+	case store.TaskSetOpen:
+		return !closed
+	}
+	return true
+}
+
 // boardTaskChunk is how many YouTrack tasks one hk read joins; TasksByIDs
 // takes at most 1000 ids.
 const boardTaskChunk = 500
 
 // boardTasksYouTrack pages the YouTrack task issues in task id order with the
 // same filters and cursor as the hk read. Lane, state and project filter on
-// YouTrack's values; parent_lane is hk's. An issue whose task hk does not know
-// is left out: its hk-only fields cannot be joined.
-func (h *Handler) boardTasksYouTrack(w http.ResponseWriter, r *http.Request, timing *boardTasksTiming, lane, state, parentLane, project string, afterID int64, limit int) {
+// YouTrack's values; parent_lane is hk's, and set is decided on the joined
+// row. An issue whose task hk does not know is left out: its hk-only fields
+// cannot be joined.
+func (h *Handler) boardTasksYouTrack(w http.ResponseWriter, r *http.Request, timing *boardTasksTiming, lane, state, parentLane, project, set string, afterID int64, limit int) {
 	stepStart := timing.stepStart()
 	snap, err := h.ytTasks.snapshot(r.Context())
 	timing.yt = timing.stepSince(stepStart)
@@ -411,7 +446,11 @@ func (h *Handler) boardTasksYouTrack(w http.ResponseWriter, r *http.Request, tim
 			if !ok || (parentLane != "" && row.ParentLane != parentLane) {
 				continue
 			}
-			tasks = append(tasks, withYouTrackFields(row, t))
+			joined := withYouTrackFields(row, t)
+			if !boardTaskInSet(joined, set) {
+				continue
+			}
+			tasks = append(tasks, joined)
 			issues[t.TaskID] = t
 			if len(tasks) > limit {
 				break

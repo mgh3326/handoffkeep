@@ -82,6 +82,11 @@ func IsClaimableState(state string) bool {
 // settledStatesSQL is IsSettledState as a SQL list.
 const settledStatesSQL = `'merged','deployed','completed','dropped','duplicate'`
 
+// taskSetClosedSQL is the closed half of the board's set filter as a SQL
+// predicate: a settled state that does not await a decision. set=open is its
+// exact complement, so every task lands in exactly one set.
+const taskSetClosedSQL = `state IN (` + settledStatesSQL + `) AND NOT awaiting_decision`
+
 // startedStatesSQL is the started category as a SQL list.
 const startedStatesSQL = `'researching','developing','reviewing'`
 

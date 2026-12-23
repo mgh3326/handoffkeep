@@ -137,9 +137,11 @@ All `GET` responses are `no-store` JSON. Each route is an email-only or
 email-or-service route as noted.
 
 - `GET /ui/api/board/tasks` lists tasks with `lane`, `state`, `parent_lane`,
-  exclusive `after_id`, and `limit` (default 200, max 500) parameters in stable
-  id order. `truncated` and `next_after_id` continue the page; the browser walks
-  pages to the end and there is no total task limit.
+  `set` (`open` or `closed`; closed is a settled state that does not await a
+  decision, open is every other task), exclusive `after_id`, and `limit`
+  (default 200, max 500) parameters in stable id order. `truncated` and
+  `next_after_id` continue the page; the browser walks pages to the end and
+  there is no total task limit.
 - `GET /ui/api/board/tasks/<id>` returns the task with refs, the append-only
   transition history, per-state dwell segments, and participant segments aggregated from `bench_reps` with an
   exact `task_ref=hk:task/<id>` match. Empty telemetry is `not_collected`;
