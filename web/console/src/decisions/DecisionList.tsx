@@ -1,5 +1,5 @@
 import { TranslationIndicator, translationAction, useShowOriginal } from "../shared/translation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "../shared/Icon";
 import { StateIcon } from "../shared/StateIcon";
 import { readStored, writeStored } from "../shared/storage";
@@ -65,6 +65,7 @@ export function DecisionList() {
     () => matchMedia("(min-width: 1024px)").matches,
   );
   const [seen, setSeen] = useState(readSeen);
+  const currentTabRef = useRef<HTMLAnchorElement>(null);
   const [ordered, setOrdered] = useState<DecisionRecord[]>([]);
   const [refresh, setRefresh] = useState(0);
   const load = useCallback(() => loadList(tab), [tab, refresh]);
@@ -137,7 +138,20 @@ export function DecisionList() {
     });
     setSeen(next);
     writeStored(seenKey, JSON.stringify(next));
+    // The button unmounts with the last unmarked row, so focus lands on the
+    // current tab link instead of falling to the page.
+    currentTabRef.current?.focus();
   };
+  const hasNew = ordered.some((x) => seen[String(x.id)] === undefined);
+  const hasChanged = ordered.some((x) => {
+    const marked = seen[String(x.id)];
+    return marked !== undefined && marked !== x.revision;
+  });
+  const markAllButton = hasNew || hasChanged ? (
+    <button type="button" className="hk-button" onClick={markSeen}>
+      모두 확인
+    </button>
+  ) : null;
   let divider = false;
   const now = data?.generated_at ?? "";
   const counts = data?.counts;
@@ -153,6 +167,7 @@ export function DecisionList() {
               return (
                 <a
                   key={x.id}
+                  ref={x.id === tab ? currentTabRef : undefined}
                   href={`/ui/decisions?tab=${x.id}`}
                   className="decision-tab"
                   data-tab={x.id}
@@ -173,9 +188,6 @@ export function DecisionList() {
               );
             })}
           </nav>
-          <button type="button" className="hk-button" onClick={markSeen}>
-            모두 확인
-          </button>
         </div>
         {failed && !loaded && (
           <p role="alert" className="decision-note">
@@ -206,6 +218,9 @@ export function DecisionList() {
             </a>
           </div>
         )}
+        {!hasNew && markAllButton && (
+          <div className="decision-seen-row">{markAllButton}</div>
+        )}
         {ordered.map((x) => {
           const isNew = seen[String(x.id)] === undefined;
           const firstNew = isNew && !divider;
@@ -215,7 +230,12 @@ export function DecisionList() {
           const remaining = state === "open" && x.due_at ? formatRemaining(now, x.due_at) : null;
           return (
             <div key={x.id}>
-              {firstNew && <p className="decision-divider">새 항목</p>}
+              {firstNew && (
+                <p className="decision-divider">
+                  <span>새 항목</span>
+                  {markAllButton}
+                </p>
+              )}
               <div className="decision-translation-row">
               <a
                 href={`/ui/decisions/${x.id}?tab=${tab}`}
@@ -267,11 +287,15 @@ export function DecisionList() {
           );
         })}
       </section>
-      {wide && selected && (
+      {wide && selected ? (
         <aside className="decision-panel">
           <DecisionPage key={selected} id={selected} />
         </aside>
-      )}
+      ) : wide && loaded && !failed && ordered.length > 0 ? (
+        <aside className="decision-panel">
+          <p className="decision-panel-hint">왼쪽에서 결정을 고르면 여기에 열립니다.</p>
+        </aside>
+      ) : null}
     </div>
   );
 }

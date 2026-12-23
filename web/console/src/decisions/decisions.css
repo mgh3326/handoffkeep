@@ -86,8 +86,12 @@
   background: var(--hk-badge-fill);
   color: var(--hk-text-secondary);
 }
-.decision-toolbar .hk-button {
-  flex: none;
+/* 모두 확인 sits at the right end of the 새 항목 divider when a new row
+ * exists, else alone right-aligned above the first row. */
+.decision-seen-row {
+  display: flex;
+  justify-content: flex-end;
+  margin: 0 var(--hk-space-3) var(--hk-space-2);
 }
 
 /* ---- List: rows ---------------------------------------------------------- */
@@ -163,6 +167,10 @@
   white-space: nowrap;
 }
 .decision-divider {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hk-space-2);
   margin: var(--hk-space-4) var(--hk-space-3) var(--hk-space-1);
   color: var(--hk-text-muted);
   font: var(--hk-weight-medium) var(--hk-type-meta) / var(--hk-line-meta) var(--hk-font-ui);
@@ -355,7 +363,9 @@
   font: var(--hk-weight-normal) var(--hk-type-caption)/var(--hk-leading-caption) var(--hk-font-ui);
 }
 @media (max-width: 767.98px) {
-  .decision-option-key {
+  /* Only a card with media is long enough to need its key pinned; elsewhere
+   * the sticky key would slide over the chips. */
+  .decision-option-card:has(.decision-option-media) .decision-option-key {
     position: sticky;
     top: var(--hk-space-1);
     z-index: 1;
@@ -480,13 +490,16 @@
 .decision-cta .decision-answer {
   flex: 1 1 auto;
 }
-html {
-  /* Keeps an anchored option clear of the answer bar, which is about 160px tall. */
-  scroll-padding-bottom: calc(var(--hk-shell-nav-height) + 160px);
+/* Below 1024px the answer bar is sticky and needs the scroll room; from
+ * 1024px it is static and html keeps the shell's padding (none). */
+@media (max-width: 1023.98px) {
+  html:has(.decision-cta) {
+    /* Keeps an anchored option clear of the answer bar, which is about 160px tall. */
+    scroll-padding-bottom: calc(var(--hk-shell-nav-height) + 160px);
+  }
 }
 @media (min-width: 768px) {
-  .decision-list .decision-tab,
-  .decision-toolbar .hk-button {
+  .decision-list .decision-tab {
     min-height: var(--hk-control-height);
   }
   .decision-cta .decision-answer {
@@ -509,6 +522,13 @@ html {
   .decision-panel {
     min-width: 0;
     border-left: var(--hk-border-width) solid var(--hk-border-subtle);
+  }
+  .decision-panel-hint {
+    margin: 0;
+    padding: var(--hk-space-4);
+    color: var(--hk-text-muted);
+    font-size: var(--hk-type-meta);
+    line-height: var(--hk-line-meta);
   }
   .decision-cta {
     position: static;

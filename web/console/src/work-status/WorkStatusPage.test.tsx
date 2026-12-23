@@ -230,6 +230,55 @@ function serve(body: unknown, status = 200) {
   );
 }
 
+// jsdom has no matchMedia; the page reads "(max-width: 767.98px)" for its
+// phone layout. The stub answers every query with one switchable value and
+// records the change listeners so a test can flip the viewport.
+function stubViewportNarrow(initial: boolean) {
+  let matches = initial;
+  const listeners = new Set<() => void>();
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    get matches() {
+      return matches;
+    },
+    media: query,
+    onchange: null,
+    addListener() {},
+    removeListener() {},
+    addEventListener: (_type: string, listener: () => void) => listeners.add(listener),
+    removeEventListener: (_type: string, listener: () => void) => listeners.delete(listener),
+    dispatchEvent: () => false,
+  }));
+  return {
+    setNarrow(value: boolean) {
+      matches = value;
+      listeners.forEach((listener) => listener());
+    },
+  };
+}
+
+const NARROW_ORDER = [
+  null,
+  "요약 지표",
+  "진행 중인 작업 목록",
+  "실행 요청 대기열",
+  "이동 현황 (최근 7일 및 오늘)",
+  "프로젝트별 작업 건수",
+  "대기 목록",
+];
+const WIDE_ORDER = [
+  null,
+  "요약 지표",
+  "이동 현황 (최근 7일 및 오늘)",
+  "프로젝트별 작업 건수",
+  "진행 중인 작업 목록",
+  "실행 요청 대기열",
+  "대기 목록",
+];
+
+function sectionOrder(root: Element): (string | null)[] {
+  return Array.from(root.children).map((el) => el.getAttribute("aria-label"));
+}
+
 describe("WorkStatusPage", () => {
   beforeEach(() => {
     stubApi();
@@ -679,5 +728,107 @@ describe("WorkStatusPage", () => {
     expect(alert.textContent).toContain("대기 목록을 불러오지 못했습니다");
     expect(screen.queryByText(/작업 현황 데이터를 불러오지 못했습니다/)).toBeNull();
     expect(screen.getByRole("region", { name: "진행 중인 작업 목록" })).toBeTruthy();
+  });
+
+  it("leads with the live sections and puts 전체 열린 작업 second on a narrow viewport", async () => {
+    stubViewportNarrow(true);
+    const { container } = render(<WorkStatusPage />);
+    const root = container.querySelector(".ws-root")!;
+    await within(root as HTMLElement).findByRole("region", { name: "대기 목록" });
+    expect(sectionOrder(root)).toEqual(NARROW_ORDER);
+
+    const table = root.querySelector(".ws-table")!;
+    const heads = Array.from(table.querySelectorAll("thead th")).map((c) => c.textContent);
+    expect(heads).toEqual([
+      "프로젝트",
+      "전체 열린 작업",
+      "대기",
+      "진행 중",
+      "검토 중",
+      "배포 대기",
+      "기록 없음",
+      "배포 이전",
+      "번들",
+    ]);
+    const hkRow = Array.from(table.querySelectorAll("tbody tr")).find((r) =>
+      r.textContent?.includes("handoffkeep"),
+    )!;
+    expect(Array.from(hkRow.querySelectorAll("td")).map((c) => c.textContent)).toEqual([
+      "handoffkeep",
+      "3",
+      "1",
+      "1",
+      "0",
+      "1",
+      "0",
+      "0",
+      "1",
+    ]);
+    const footRow = table.querySelector("tfoot tr")!;
+    expect(Array.from(footRow.querySelectorAll("td")).map((c) => c.textContent)).toEqual([
+      "합계",
+      "6",
+      "3",
+      "1",
+      "1",
+      "1",
+      "0",
+      "0",
+      "1",
+    ]);
+  });
+
+  it("keeps today's section order and column layout on a wide viewport", async () => {
+    stubViewportNarrow(false);
+    const { container } = render(<WorkStatusPage />);
+    const root = container.querySelector(".ws-root")!;
+    await within(root as HTMLElement).findByRole("region", { name: "대기 목록" });
+    expect(sectionOrder(root)).toEqual(WIDE_ORDER);
+    const heads = Array.from(root.querySelectorAll(".ws-table thead th")).map((c) => c.textContent);
+    expect(heads[7]).toBe("전체 열린 작업");
+    expect(heads).toHaveLength(9);
+  });
+
+  it("keeps today's order and columns when matchMedia is missing", async () => {
+    const { container } = render(<WorkStatusPage />);
+    const root = container.querySelector(".ws-root")!;
+    await within(root as HTMLElement).findByRole("region", { name: "대기 목록" });
+    expect(sectionOrder(root)).toEqual(WIDE_ORDER);
+    const heads = Array.from(root.querySelectorAll(".ws-table thead th")).map((c) => c.textContent);
+    expect(heads[7]).toBe("전체 열린 작업");
+  });
+
+  it("switches the section order on a viewport change without refetching or losing the filter", async () => {
+    const viewport = stubViewportNarrow(true);
+    const fetcher = stubApi();
+    const { container } = render(<WorkStatusPage />);
+    const root = container.querySelector(".ws-root")!;
+    const backlog = await within(root as HTMLElement).findByRole("region", { name: "대기 목록" });
+    await within(backlog).findByText("Backlog item 1");
+    const select = screen.getByLabelText("프로젝트 필터:") as HTMLSelectElement;
+    const panewireValue = Array.from(select.options).find((o) => o.textContent === "panewire (1)")!.value;
+    fireEvent.change(select, { target: { value: panewireValue } });
+    expect(await within(backlog).findByText("Panewire backlog item")).toBeTruthy();
+    const callsBefore = fetcher.mock.calls.length;
+    expect(sectionOrder(root)).toEqual(NARROW_ORDER);
+
+    act(() => viewport.setNarrow(false));
+    await waitFor(() => expect(sectionOrder(root)).toEqual(WIDE_ORDER));
+    expect(select.value).toBe(panewireValue);
+    expect(within(backlog).getByText("Panewire backlog item")).toBeTruthy();
+    expect(within(backlog).queryByText("Backlog item 1")).toBeNull();
+    expect(fetcher.mock.calls.length).toBe(callsBefore);
+  });
+
+  it("marks only priority 1 backlog rows urgent", async () => {
+    render(<WorkStatusPage />);
+    const backlog = await screen.findByRole("region", { name: "대기 목록" });
+    const urgentRow = (await within(backlog).findByText("Backlog item 1")).closest(".ws-item")!;
+    expect(urgentRow.querySelector(".hk-chip--priority-urgent")).toBeTruthy();
+    const plainRow = within(backlog).getByText("Panewire backlog item").closest(".ws-item")!;
+    expect(plainRow.querySelector(".hk-chip--priority")).toBeTruthy();
+    expect(plainRow.querySelector(".hk-chip--priority-urgent")).toBeNull();
+    const lowRow = within(backlog).getByText("Unassigned backlog item").closest(".ws-item")!;
+    expect(lowRow.querySelector(".hk-chip--priority-urgent")).toBeNull();
   });
 });

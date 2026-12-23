@@ -45,6 +45,7 @@
 .wt-counts {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--hk-space-2) var(--hk-space-4);
   margin: 0;
   font-size: var(--hk-type-meta);
