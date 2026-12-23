@@ -139,9 +139,9 @@ describe("Work", () => {
     const job = { job_id: "job", role: "worker", state: "spawned", host: "host", family: "openai", profile: "p", model: "m", harness: null, effort: null, skills: [], skills_supported: true, claimed_at: null, spawned_at: "2026-11-05T01:00:00Z", ready_at: "2026-11-05T01:30:00Z", ended_at: null, end_reason: null, diff_stat: null, report_doc: "", run: { what: "모델 m", why: "선택 이유 기록 없음", others: [], result: "상태 실행 중", selection_recorded: false } };
     vi.stubGlobal("fetch", vi.fn(async () => json({ ...detail, task: { ...task, started_at: "2026-11-05T01:00:00Z" }, jobs: [job] })));
     render(<TaskRecord id={101} />);
-    expect(await screen.findByText("대기: 1h 0m")).toBeTruthy();
-    expect(screen.getByText("작업: 진행 중 3h 0m")).toBeTruthy();
-    expect(screen.getByText(/spawned → ready 0h 30m/)).toBeTruthy();
+    expect(await screen.findByText("대기: 1시간")).toBeTruthy();
+    expect(screen.getByText("작업: 진행 중 3시간")).toBeTruthy();
+    expect(screen.getByText(/시작 → 준비 30분/)).toBeTruthy();
   });
   it("W9 displays skills and unsupported harnesses", async () => {
     const job = { job_id: "job", role: "worker", state: "ended", host: "host", family: "openai", profile: "p", model: "m", harness: null, effort: null, skills: [{name:"alpha",calls:2},{name:"beta",calls:3}], skills_supported: true, claimed_at: null, spawned_at: null, ready_at: null, ended_at: null, end_reason: null, diff_stat: null, report_doc: "", run: { what: "모델 m", why: "선택 이유 기록 없음", others: [], result: "상태 실행 중", selection_recorded: false } };
@@ -619,5 +619,67 @@ describe("TaskRecord sections", () => {
     expect(within(timeline).getByText("새 댓글")).toBeTruthy();
     expect(screen.queryByText("댓글-05")).toBeNull();
     expect(within(timeline).getByRole("button", { name: "이전 6개 보기" })).toBeTruthy();
+  });
+});
+
+describe("TaskRecord defaults, durations and the 변경 line (hk 10131)", () => {
+  it("a section with count 0 starts closed, while 타임라인 with 0 items starts open", async () => {
+    stubRecord({});
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByRole("heading", { name: "출처" })).toBeTruthy();
+    expect(detailsFor("출처").open).toBe(false);
+    expect(detailsFor("문서").open).toBe(false);
+    expect(detailsFor("변경").open).toBe(false);
+    expect(detailsFor("작업 실행").open).toBe(false);
+    expect(detailsFor("타임라인").open).toBe(true);
+  });
+
+  it("an attachment section that is loading or failed starts open", async () => {
+    let rejectAttachments!: (error: Error) => void;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/attachments")) return new Promise<Response>((_, reject) => { rejectAttachments = reject; });
+      if (url.endsWith("/comments")) return Promise.resolve(json({ comments: [], truncated: false }));
+      return Promise.resolve(json(detail));
+    }));
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByText("첨부 불러오는 중…")).toBeTruthy();
+    expect(detailsFor("첨부").open).toBe(true);
+    await act(async () => { rejectAttachments(new Error("offline")); });
+    expect(await screen.findByText("첨부를 불러오지 못했습니다.")).toBeTruthy();
+    expect(detailsFor("첨부").open).toBe(true);
+  });
+
+  it("a stored choice and a hash link each open a closed section with 0 items", async () => {
+    writeStored(STORAGE_KEYS.taskSections, JSON.stringify({ "문서": true }));
+    window.history.replaceState(null, "", "/ui/tasks/101#task-sec-2");
+    stubRecord({});
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByRole("heading", { name: "출처" })).toBeTruthy();
+    await waitFor(() => expect(detailsFor("출처").open).toBe(true));
+    expect(detailsFor("문서").open).toBe(true);
+    expect(detailsFor("변경").open).toBe(false);
+  });
+
+  it("shows a duration in the console's age units and an unknown one as a dash", async () => {
+    const done = { ...makeJob(0), spawned_at: "2026-11-05T00:00:00Z", ready_at: "2026-11-06T06:15:00Z", ended_at: null };
+    const unknown = { ...makeJob(1), spawned_at: null, ready_at: null, ended_at: null };
+    stubRecord({ jobs: [done, unknown] });
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByText("job-0: 시작 → 준비 1일 6시간 · 준비 → 종료 —")).toBeTruthy();
+    expect(screen.getByText("job-1: 시작 → 준비 — · 준비 → 종료 —")).toBeTruthy();
+  });
+
+  it("the 변경 line joins only the values a change has", async () => {
+    stubRecord({ changes: [{ id: 1, pr: "https://github.com/example/repo/pull/9", state: "merged", reviews: null, tasks: null }] });
+    render(<TaskRecord id={101} />);
+    const link = await screen.findByText("https://github.com/example/repo/pull/9");
+    expect(link.parentElement?.textContent).toBe("https://github.com/example/repo/pull/9 · merged");
+  });
+
+  it("state dwell lines use the console's age units", async () => {
+    stubRecord({ dwell: [{ state: "developing", seconds: 90000, open: false }] });
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByText("개발 중: 1일 1시간")).toBeTruthy();
   });
 });

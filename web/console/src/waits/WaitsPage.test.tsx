@@ -172,7 +172,8 @@ describe("WaitsPage", () => {
     expect(within(needs).getByText("2건")).toBeTruthy();
     const failed = screen.getByRole("region", { name: "시작에 실패해 멈춘 것" });
     expect(within(failed).getByText("0건")).toBeTruthy();
-    expect(within(failed).getByText("없음")).toBeTruthy();
+    expect(within(failed).queryByText("없음")).toBeNull();
+    expect(failed.querySelector(".wt-list, .wt-note, .wt-empty")).toBeNull();
     const waiting = screen.getByRole("region", { name: "다른 작업·레인·PR·배포를 기다리는 것" });
     expect(within(waiting).getByText("5건")).toBeTruthy();
     expect(within(waiting).getByText(/목록이 잘렸습니다/)).toBeTruthy();
@@ -358,6 +359,37 @@ describe("WaitsPage", () => {
     visit("?item=decision:missing");
     expect(await screen.findByText(/찾을 수 없습니다/)).toBeTruthy();
     expect(screen.getByText("Design console waits page").closest("li")?.getAttribute("data-focus")).toBeNull();
+  });
+
+  it("every jump link's target exists on the page", async () => {
+    visit();
+    const counts = await screen.findByRole("navigation", { name: "구획별 건수" });
+    const links = within(counts).getAllByRole("link");
+    expect(links.length).toBe(5);
+    for (const link of links) {
+      const target = link.getAttribute("href")?.slice(1);
+      expect(target).toBeTruthy();
+      expect(document.getElementById(target ?? "")).not.toBeNull();
+    }
+  });
+
+  it("a truncated section with count 0 keeps its note instead of starting empty", async () => {
+    const truncated = JSON.parse(JSON.stringify(waitsPayload)) as WaitsResponse;
+    truncated.sections[1] = { key: "failed_start", count: 0, truncated: true, rows: [] };
+    serve(truncated);
+    visit();
+    const failed = await screen.findByRole("region", { name: "시작에 실패해 멈춘 것" });
+    expect(within(failed).getByText(/목록이 잘렸습니다/)).toBeTruthy();
+  });
+
+  it("puts the reason first among the facts of a row", async () => {
+    visit();
+    const needs = await screen.findByRole("region", { name: "운영자의 답변을 기다리는 것" });
+    const firstRow = needs.querySelector(".wt-row") as HTMLElement;
+    const facts = Array.from(firstRow.querySelectorAll(".wt-facts > .wt-fact"));
+    expect(facts[0].classList.contains("wt-fact--reason")).toBe(true);
+    expect(facts[0].querySelector("dt")?.textContent).toBe("사유");
+    expect(facts[0].querySelector("dd")?.textContent).toBe("Which storage option should the waits page read?");
   });
 
   it("a malformed payload shows the error path and renders no section", async () => {

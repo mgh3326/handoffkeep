@@ -444,7 +444,7 @@
  * squeezing three columns; cards already collapse via auto-fit grids. */
 @media (max-width: 767.98px) {
   .fs-root {
-    padding: var(--hk-space-3);
+    padding: var(--hk-space-4);
     gap: var(--hk-space-5);
   }
 
