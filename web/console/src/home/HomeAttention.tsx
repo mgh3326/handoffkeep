@@ -155,7 +155,7 @@ function Row({ item, now, selected, toggle }: { item: Item; now: string; selecte
         <span className="ha-detail"><span className="ha-summary">{summary}</span><span className="ha-chips">{chips}{item.woken ? <Chip kind="status" state="triage" label="다시 알림" /> : null}</span></span>
       </span>
     </a>
-    <button type="button" className="inbox-select" aria-pressed={selected} aria-label={`${title} 선택`} onClick={() => toggle(item.key)}>✓</button>
+    <button type="button" className="inbox-select" aria-pressed={selected} aria-label={`${title} 선택`} onClick={() => toggle(item.key)}>{selected ? "✓" : null}</button>
     {item.kind === "task" && <HomeTaskAction id={item.value.id} />}
     {hasTranslation && <TranslationIndicator expanded={showOriginal} onChange={setOverride} />}{hasTranslation && showOriginal && <span className="hk-original-text">{original}</span>}
   </li>;

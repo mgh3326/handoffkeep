@@ -295,9 +295,40 @@
 }
 
 /* Touch has no hover, so the row checkbox is always shown there — the same
-   rule the per-row action menu follows (actions.css). */
+   rule the per-row action menu follows (actions.css). On touch it takes its
+   own first column in the row (order keeps the DOM order for keys and
+   screen readers): a 44px hit area with a 20px box drawn centred in it, so it
+   never covers the state icon, a title or a chip. */
 @media (max-width: 767px), (hover: none) {
   .inbox-select {
     visibility: visible;
+    position: relative;
+    top: auto;
+    left: auto;
+    transform: none;
+    order: -1;
+    flex: none;
+    width: var(--hk-touch-height);
+    height: var(--hk-touch-height);
+    border: 0;
+    background: transparent;
+    isolation: isolate;
+  }
+  .inbox-select::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: calc((var(--hk-touch-height) - var(--hk-space-5)) / 2);
+    border: var(--hk-border-width) solid var(--hk-border-control);
+    border-radius: var(--hk-radius-control);
+    background: var(--hk-surface-0);
+  }
+  .inbox-select[aria-pressed="true"] {
+    background: transparent;
+    color: var(--hk-action-fg);
+  }
+  .inbox-select[aria-pressed="true"]::before {
+    border-color: var(--hk-action-bg);
+    background: var(--hk-action-bg);
   }
 }
