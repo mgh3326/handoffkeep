@@ -23,8 +23,8 @@ import (
 //	        mutant suites and bundle freshness. Target under 10 minutes. Its
 //	        aggregate is ci-ok.
 //	deploy  suite=deploy only, off a pull request: deploy-linux (-race with
-//	        PostgreSQL), deploy-macos (-race without a database) and
-//	        deploy-release (the release-build dry run). deploy.yml starts it
+//	        PostgreSQL) and deploy-release (the release-build dry run). No
+//	        macOS job (hk 9995). deploy.yml starts it
 //	        from a green main run and publishes deploy-ok.
 //
 // These checks keep the PR tier light, keep PR code off self-hosted runners
@@ -447,8 +447,8 @@ func deployTierProblems(wf tierWorkflow) []string {
 		}
 	}
 	sort.Strings(names)
-	if !slices.Equal(names, []string{"deploy-linux", "deploy-macos", "deploy-release"}) {
-		return append(out, fmt.Sprintf("deploy tier must be exactly [deploy-linux deploy-macos deploy-release], got %v", names))
+	if !slices.Equal(names, []string{"deploy-linux", "deploy-release"}) {
+		return append(out, fmt.Sprintf("deploy tier must be exactly [deploy-linux deploy-release], got %v", names))
 	}
 
 	linux := wf.Jobs["deploy-linux"]
@@ -471,20 +471,6 @@ func deployTierProblems(wf tierWorkflow) []string {
 		if !strings.Contains(race, want) {
 			add("deploy-linux must run the -race suite against PostgreSQL in shards (missing %q, hk 6156)", want)
 		}
-	}
-
-	macos := wf.Jobs["deploy-macos"]
-	if unwrap(macos.If) != deployGuard {
-		add("deploy-macos if is %q, want %q", macos.If, deployGuard)
-	}
-	if ro := runsOnText(macos.RunsOn); !strings.Contains(ro, "macos-") {
-		add("deploy-macos runs-on is %q, want a macOS runner", ro)
-	}
-	if !hasRace(macos) {
-		add("deploy-macos must run -race")
-	}
-	if _, ok := macos.Env["HANDOFFKEEP_TEST_NO_DB"]; !ok {
-		add("deploy-macos must skip DB-backed tests (no service containers on macOS)")
 	}
 
 	rel := wf.Jobs["deploy-release"]
@@ -924,7 +910,7 @@ func TestCITierMatrix(t *testing.T) {
 	mainJobsList := []string{"main-migration", "main-packages", "main-quota-mutants", "main-release-dryrun", "main-reopen-mutants", "main-store-1", "main-store-2"}
 	mainTier := append(append([]string{}, light...), mainJobsList...)
 	mainTest := append(append([]string{}, testOnly...), mainJobsList...)
-	deploy := []string{"deploy-linux", "deploy-macos", "deploy-release"}
+	deploy := []string{"deploy-linux", "deploy-release"}
 	for _, c := range []struct {
 		name, event, suite string
 		want               []string
@@ -1142,7 +1128,7 @@ func TestCITierJobInventory(t *testing.T) {
 		file string
 		want []string
 	}{
-		{"ci.yml", []string{"auto-tag-test", "build", "ci-ok", "deploy-linux", "deploy-macos", "deploy-release", "main-migration", "main-packages", "main-quota-mutants", "main-release-dryrun", "main-reopen-mutants", "main-store-1", "main-store-2", "mysql-store", "mysql-store-shard", "pr-store-db", "test", "vitest"}},
+		{"ci.yml", []string{"auto-tag-test", "build", "ci-ok", "deploy-linux", "deploy-release", "main-migration", "main-packages", "main-quota-mutants", "main-release-dryrun", "main-reopen-mutants", "main-store-1", "main-store-2", "mysql-store", "mysql-store-shard", "pr-store-db", "test", "vitest"}},
 		{"deploy.yml", []string{"ci", "promote", "schema-compat", "status", "target"}},
 	} {
 		var wf tierWorkflow
@@ -1204,8 +1190,6 @@ func TestCITierMutantsTurnRed(t *testing.T) {
 		{"main-store-1-unguarded", "    if: ${{ " + mainGuard + " }}\n    name: 'main: store shard 1'", "    if: ${{ contains(fromJSON('[\"all\",\"test\"]'), inputs.suite || 'all') }}\n    name: 'main: store shard 1'"},
 		{"deploy-linux-unguarded", "    if: ${{ " + deployGuard + " }}\n    name: 'deploy: race + postgres (shard ${{ matrix.shard }} of 4)'", "    if: ${{ contains(fromJSON('[\"all\",\"test\"]'), inputs.suite || 'all') }}\n    name: 'deploy: race + postgres (shard ${{ matrix.shard }} of 4)'"},
 		{"deploy-linux-race-removed", `go test -v -race -timeout 30m "${pkglist[@]}"`, `go test -v -timeout 30m "${pkglist[@]}"`},
-		{"deploy-macos-on-linux", "'deploy: macos'\n    runs-on: macos-latest", "'deploy: macos'\n    runs-on: ubuntu-latest"},
-		{"deploy-macos-no-db-switch", "      HANDOFFKEEP_TEST_NO_DB: \"1\"\n    steps:\n      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0\n        with:\n          ref: ${{ inputs.ref }}\n      # The local action comes from the workflow revision", "    steps:\n      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0\n        with:\n          ref: ${{ inputs.ref }}\n      # The local action comes from the workflow revision"},
 		{"deploy-release-dropped", "      - run: bash scripts/test-build-release.sh", "      - run: true"},
 		// The main tier keeps the release build during the transition. Two
 		// distinct anchors: ci.yml has it in both main-release-dryrun and deploy-release.

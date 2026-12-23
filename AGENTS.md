@@ -43,7 +43,7 @@ light jobs plus the parallel main jobs (`main-store-1`,
 PostgreSQL **without** `-race`, the migration/startup smoke, the reopen/quota
 mutants and bundle freshness, targeting 10 minutes; its aggregate is `ci-ok`.
 The deploy tier (`deploy.yml`, `suite=deploy`) runs `-race` with PostgreSQL
-(`deploy-linux`), the `-race` suite without a database on macOS, the
+(`deploy-linux`), the
 release-build dry run, and the previous-release schema check (the target
 migrates, the previous release must still serve). Since hk 6156
 `deploy.yml` starts on each push to main, beside the
@@ -249,7 +249,7 @@ at run time; a failure event ends in `_failed`; ids use the column name
   `testdb.Conn(t)`, or `testdb.Schema(t, prefix)` / `testdb.SchemaPool(t,
   prefix)`. Never read `HANDOFFKEEP_TEST_DB_URL` directly. Without it a test
   skips locally and fails in CI, except in a CI job that sets
-  `HANDOFFKEEP_TEST_NO_DB=1` (the PR tier and macOS).
+  `HANDOFFKEEP_TEST_NO_DB=1` (the PR tier).
 - A MySQL test carries `//go:build mysql` and gets its own database from
   `testdb.MySQLDatabase(t)`.
 - Tests that count whole tables, truncate, seed fixed keys or run migration
