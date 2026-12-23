@@ -155,6 +155,13 @@ func TestBoardTasksSetYouTrackPath(t *testing.T) {
 	_, ids, _ = boardSetGet(t, f.h, "/ui/api/board/tasks?set=closed")
 	wantBoardIDs(t, ids, closed...)
 
+	// set combines with project by AND; every fixture issue is in the
+	// handoffkeep project.
+	_, ids, _ = boardSetGet(t, f.h, "/ui/api/board/tasks?set=open&project=handoffkeep")
+	wantBoardIDs(t, ids, open...)
+	_, ids, _ = boardSetGet(t, f.h, "/ui/api/board/tasks?set=open&project=experiment")
+	wantBoardIDs(t, ids)
+
 	// Paging follows the filtered set.
 	_, ids, page = boardSetGet(t, f.h, "/ui/api/board/tasks?set=open&limit=2")
 	wantBoardIDs(t, ids, dev.ID, mergedAwaiting.ID)

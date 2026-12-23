@@ -114,6 +114,20 @@ func caseTaskSetFilter(t *testing.T, s *Store) {
 		}
 	}
 
+	// "" is no filter, exactly like an unset Set.
+	explicit, err := s.ListTasksFiltered(ctx, TaskQuery{Set: "", Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(explicit) != len(all) {
+		t.Fatalf("Set empty = %d tasks, want %d", len(explicit), len(all))
+	}
+	for i := range explicit {
+		if explicit[i].ID != all[i].ID {
+			t.Fatalf("Set empty order differs from unfiltered at %d", i)
+		}
+	}
+
 	// Any other Set value is an invalid task query.
 	for _, bad := range []string{"done", "Open", "open "} {
 		if _, err := s.ListTasksFiltered(ctx, TaskQuery{Set: bad}); err == nil {
