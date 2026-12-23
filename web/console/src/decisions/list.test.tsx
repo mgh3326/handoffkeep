@@ -409,8 +409,12 @@ it("10049 모두 확인 sits alone right-aligned above the first row when only a
 it("10049 a press writes the same seen map, removes the button and focuses the current tab", async () => {
   render(<DecisionList />);
   await screen.findByRole("link", { name: /#42 Ship/ });
+  const focus = vi.spyOn(HTMLElement.prototype, "focus");
   fireEvent.click(screen.getByRole("button", { name: "모두 확인" }));
   expect(JSON.parse(localStorage.getItem("hk-console:decisions-seen") ?? "{}")).toEqual({ "42": 0 });
+  // The button can sit far down the list, so the page must stay where it is.
+  expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
+  focus.mockRestore();
   await waitFor(() => expect(screen.queryByRole("button", { name: "모두 확인" })).toBeNull());
   expect(document.activeElement).toBe(document.querySelector(".decision-tab[aria-current='page']"));
 });

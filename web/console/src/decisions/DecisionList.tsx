@@ -139,8 +139,9 @@ export function DecisionList() {
     setSeen(next);
     writeStored(seenKey, JSON.stringify(next));
     // The button unmounts with the last unmarked row, so focus lands on the
-    // current tab link instead of falling to the page.
-    currentTabRef.current?.focus();
+    // current tab link instead of falling to the page. The button may sit far
+    // down the list, so the focus must not scroll the reader back to the top.
+    currentTabRef.current?.focus({ preventScroll: true });
   };
   const hasNew = ordered.some((x) => seen[String(x.id)] === undefined);
   const hasChanged = ordered.some((x) => {
