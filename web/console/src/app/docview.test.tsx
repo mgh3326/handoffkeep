@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import DocView from "./DocView";
 
 const valid = {
@@ -41,7 +41,7 @@ describe("DocView", () => {
     answer(200, { ...valid, format: "unsupported", reason: "json", body: '{"a":1}' });
     render(<DocView docKey={valid.key} />);
     expect(await screen.findByText('{"a":1}')).toBeTruthy();
-    expect(screen.getByText(/JSON document/)).toBeTruthy();
+    expect(screen.getByText(/JSON 문서를 텍스트로 표시합니다/)).toBeTruthy();
   });
 
   it.each(["body", "key", "kind", "format", "updated_at", "sha256"])(
@@ -51,7 +51,7 @@ describe("DocView", () => {
       delete bad[field];
       answer(200, bad);
       render(<DocView docKey={valid.key} />);
-      expect((await screen.findByRole("alert")).textContent).toMatch(/Could not load/);
+      expect((await screen.findByRole("alert")).textContent).toMatch(/문서를 불러오지 못했습니다/);
       expect(screen.queryByRole("article")).toBeNull();
     },
   );
@@ -59,18 +59,48 @@ describe("DocView", () => {
   it("a payload with a mistyped field is malformed", async () => {
     answer(200, { ...valid, body: 7 });
     render(<DocView docKey={valid.key} />);
-    expect((await screen.findByRole("alert")).textContent).toMatch(/Could not load/);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/문서를 불러오지 못했습니다/);
   });
 
-  it("404 shows 'document not found'", async () => {
+  it("404 shows the Korean not found message", async () => {
     answer(404);
     render(<DocView docKey={valid.key} />);
-    expect((await screen.findByRole("alert")).textContent).toMatch(/document not found/i);
+    expect((await screen.findByRole("alert")).textContent).toBe("문서를 찾을 수 없습니다.");
   });
 
   it("any other failure shows the error line", async () => {
     answer(500);
     render(<DocView docKey={valid.key} />);
-    expect((await screen.findByRole("alert")).textContent).toMatch(/Could not load this document/);
+    expect((await screen.findByRole("alert")).textContent).toContain("문서를 불러오지 못했습니다.");
+  });
+
+  it("shows the KST date across midnight and keeps the UTC time in the title", async () => {
+    answer(200, { ...valid, updated_at: "2026-11-05T16:30:00Z" });
+    render(<DocView docKey={valid.key} />);
+    await screen.findByRole("heading", { name: "Heading" });
+    const metadata = screen.getByText((_content, element) => element?.tagName === "P" && element.textContent?.startsWith("decision · 수정") === true);
+    expect(metadata.textContent).toBe("decision · 수정 2026-11-06 01:30 KST");
+    expect(metadata.getAttribute("title")).toBe("2026-11-05 16:30 UTC");
+  });
+
+  it("retries a failed document read", async () => {
+    let docCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (!String(input).includes("/ui/api/board/doc?")) return new Response("{}", { status: 200 });
+      return ++docCalls === 1 ? new Response("{}", { status: 503 }) : new Response(JSON.stringify(valid));
+    }));
+    render(<DocView docKey={valid.key} />);
+    fireEvent.click(await screen.findByRole("button", { name: "다시 시도" }));
+    expect(await screen.findByRole("heading", { name: "Heading" })).toBeTruthy();
+    expect(docCalls).toBe(2);
+  });
+
+  it("shows a Korean loading message while the first read is pending", async () => {
+    let finish: ((response: Response) => void) | undefined;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(resolve => { finish = resolve; })));
+    render(<DocView docKey={valid.key} />);
+    expect(screen.getByRole("status").textContent).toBe("문서를 불러오는 중…");
+    await act(async () => { finish?.(new Response(JSON.stringify(valid))); });
+    expect(await screen.findByRole("heading", { name: "Heading" })).toBeTruthy();
   });
 });

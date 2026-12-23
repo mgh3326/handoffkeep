@@ -56,6 +56,16 @@
   text-decoration: none;
 }
 
+@media (max-width: 767px), (hover: none) {
+  .wt-jump-link {
+    display: inline-flex;
+    align-items: center;
+    min-width: var(--hk-touch-height);
+    min-height: var(--hk-touch-height);
+    padding-inline: var(--hk-space-1);
+  }
+}
+
 .wt-jump-link:hover {
   text-decoration: underline;
 }

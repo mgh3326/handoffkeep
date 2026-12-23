@@ -188,6 +188,10 @@
   cursor: pointer;
 }
 
+@media (max-width: 767px), (hover: none) {
+  .fs-switch { min-width: var(--hk-touch-height); min-height: var(--hk-touch-height); padding-inline: var(--hk-space-1); }
+}
+
 .fs-switch:disabled {
   color: var(--hk-text-disabled);
   cursor: progress;

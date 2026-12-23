@@ -203,7 +203,7 @@ function Body({ data, workStatus, triage, items, queryActive, unsupported }: { d
   // stays whatever the query matches.
   const lagBanner = lagging.length > 0 ? (
     <div className="ha-lag-banner" role="alert" data-testid="home-lag-banner">
-      <IconFrame><path d="M12 2L1 21h22L12 2zm0 3.5L20.3 19H3.7L12 5.5zM11 10v4h2v-4h-2zm0 6v2h2v-2h-2z" /></IconFrame>
+      <Icon name="warning" />
       <span>
         배포 지연: {lagging.map((s) => `${s.service}(main보다 ${s.lag_count}개 뒤처짐)`).join(", ")} · <a href="/ui/deploys">배포 관리</a>
       </span>
@@ -226,7 +226,7 @@ export function HomeAttention() {
   const [refresh, setRefresh] = useState(0);
   const [query, setQuery] = useState("");
   const load = useCallback(() => loadAttention(), [refresh]);
-  const { data, failed } = usePoll(load, 60_000);
+  const { data, failed, loading } = usePoll(load, 60_000);
   const { data: workStatus } = usePoll(loadWorkStatusSummary, 60_000);
   const reload = useCallback(() => { invalidateAttention(); setRefresh(value => value + 1); }, []);
   useEffect(() => { const onChange = () => reload(); window.addEventListener("hk-task-changed", onChange); return () => window.removeEventListener("hk-task-changed", onChange); }, [reload]);
@@ -243,7 +243,7 @@ export function HomeAttention() {
   const unsupported = HOME_UNSUPPORTED.some(key => parsedQuery.filters[key] !== "");
   const rows = useMemo(() => [...items.action, ...items.fyi].map(triageRow), [items]);
   const triage = useInboxTriage(rows, reload);
-  return <div className="ha-root"><h1 className="ha-title">나를 기다리는 일</h1><QueryBar value={query} onChange={setQuery} errors={query.trim() === "" ? [] : parsedQuery.errors} context={queryContext} /><TriageUi triage={triage} />{failed ? <p className="ha-error" role="alert">목록을 불러오지 못했습니다{data ? " · 마지막으로 불러온 데이터를 표시합니다" : ""}.</p> : null}{data ? <Body data={data} workStatus={workStatus} triage={triage} items={items} queryActive={query.trim() !== ""} unsupported={unsupported} /> : failed ? null : <p role="status">불러오는 중…</p>}</div>;
+  return <div className="ha-root"><h1 className="ha-title">나를 기다리는 일</h1><QueryBar value={query} onChange={setQuery} errors={query.trim() === "" ? [] : parsedQuery.errors} context={queryContext} /><TriageUi triage={triage} />{failed ? <p className="ha-error" role="alert">목록을 불러오지 못했습니다{data ? " · 마지막으로 불러온 데이터를 표시합니다" : ""} · 1분마다 자동으로 다시 시도합니다.<button type="button" disabled={loading} onClick={reload}>다시 시도</button></p> : null}{data ? <Body data={data} workStatus={workStatus} triage={triage} items={items} queryActive={query.trim() !== ""} unsupported={unsupported} /> : failed ? null : <p role="status">불러오는 중…</p>}</div>;
 }
 
 /** Moves the browser-local seen list into the server once, then leaves the

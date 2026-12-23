@@ -108,6 +108,40 @@ it("renders action and reference sections with newest and overdue ordering", asy
   expect(within(fyi).getByRole("link").getAttribute("href")).toBe("/ui/tasks/77");
   expect(within(action).getByText("+1개 더 있음")).toBeTruthy();
 });
+it("offers an immediate retry after the first attention read fails", async () => {
+  let calls = 0;
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    if (String(input).includes("/ui/api/work-status")) return new Response(JSON.stringify(defaultWorkStatus));
+    calls++;
+    if (calls === 1) return new Response("{}", { status: 503 });
+    return new Response(JSON.stringify(payload()));
+  }));
+  render(<HomeAttention />);
+  const retry = await screen.findByRole("button", { name: "다시 시도" });
+  expect(retry.closest("[role=alert]")?.textContent).toContain("1분마다 자동으로 다시 시도합니다.");
+  fireEvent.click(retry);
+  expect(await screen.findByText("Ship the console?")).toBeTruthy();
+  expect(calls).toBe(2);
+});
+it("ignores a second retry press while the read is in flight", async () => {
+  let calls = 0;
+  let finish: ((response: Response) => void) | undefined;
+  vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+    if (String(input).includes("/ui/api/work-status")) return Promise.resolve(new Response(JSON.stringify(defaultWorkStatus)));
+    calls++;
+    if (calls === 1) return Promise.resolve(new Response("{}", { status: 503 }));
+    return new Promise<Response>(resolve => { finish = resolve; });
+  }));
+  render(<HomeAttention />);
+  const retry = await screen.findByRole("button", { name: "다시 시도" });
+  fireEvent.click(retry);
+  expect(retry.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(retry);
+  expect(calls).toBe(2);
+  await act(async () => { finish?.(new Response(JSON.stringify(payload()))); });
+  expect(await screen.findByText("Ship the console?")).toBeTruthy();
+  expect(calls).toBe(2);
+});
 it("shows a two-line inbox row with kind, identifier, summary, chips and relative time", async () => {
   serve(payload()); render(<HomeAttention />);
   const summary = await screen.findByText("Ship the console?");
