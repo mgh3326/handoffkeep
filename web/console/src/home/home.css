@@ -76,10 +76,11 @@
   .ha-item > .hk-translation-indicator { position: absolute; top: var(--hk-space-3); right: var(--hk-space-2); min-height: 0; height: var(--hk-line-row); padding-block: 0; line-height: var(--hk-line-row); position-anchor: --ha-title; top: calc(anchor(bottom) + var(--hk-space-half)); }
   /* The box stays on line 2; the tap target is widened to the touch height
      without moving the box (a pseudo element, not a taller button). */
-  .ha-item > .hk-translation-indicator::after { content: ""; position: absolute; inset: calc((var(--hk-touch-height) - var(--hk-line-row)) / -2) calc(var(--hk-space-2) * -1); }
+  .ha-item > .hk-translation-indicator::after { content: ""; position: absolute; top: 0; right: calc(var(--hk-space-2) * -1); left: calc(var(--hk-space-2) * -1); height: var(--hk-touch-height); }
   .ha-item[data-action-task] > .hk-translation-indicator { right: var(--hk-space-12); }
   /* Line 2 stops short of the translation button (its box is 32px wide and
      starts 8px left of the gap) so the summary never runs under it. */
   .ha-item:has(> .hk-translation-indicator) .ha-summary { margin-right: var(--hk-space-10); }
+  .ha-item:has(> .hk-translation-indicator) .ha-chips { margin-right: var(--hk-space-10); }
   .ha-item > .hk-original-text { margin-left: var(--ha-indent); flex-basis: calc(100% - var(--ha-indent)); }
 }
