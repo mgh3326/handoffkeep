@@ -214,6 +214,60 @@ a.wt-row-title:hover {
   overflow-wrap: anywhere;
 }
 
+/* The reason is the sentence a reader needs most: first, full width, at the
+ * row size. */
+.wt-fact--reason {
+  flex-basis: 100%;
+}
+
+.wt-fact--reason dd {
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
+  color: var(--hk-text-primary);
+}
+
+/* From 1024px the facts sit in fixed columns, so 시작, 경과 and 상태 start at
+ * the same x on every row. A fact a row lacks leaves its column empty. The
+ * column widths are literals: no token covers them. */
+@media (min-width: 1024px) {
+  .wt-facts {
+    display: grid;
+    grid-template-columns: 144px 176px 184px 104px 112px minmax(0, 1fr);
+    column-gap: var(--hk-space-4);
+    row-gap: var(--hk-space-1);
+    align-items: baseline;
+  }
+
+  .wt-fact--reason,
+  .wt-fact--request {
+    grid-column: 1 / -1;
+  }
+
+  .wt-fact--lane {
+    grid-column: 1;
+  }
+
+  .wt-fact--on {
+    grid-column: 2;
+  }
+
+  .wt-fact--since {
+    grid-column: 3;
+  }
+
+  .wt-fact--age {
+    grid-column: 4;
+  }
+
+  .wt-fact--state {
+    grid-column: 5;
+  }
+
+  .wt-fact--project {
+    grid-column: 6;
+  }
+}
+
 .wt-decision-link {
   color: var(--hk-text-primary);
   text-decoration: underline;

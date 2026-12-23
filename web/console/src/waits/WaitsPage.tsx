@@ -74,9 +74,9 @@ function formatTime(iso: string): string {
   return formatMinuteKST(iso) ?? iso;
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+function Fact({ label, className, children }: { label: string; className: string; children: ReactNode }) {
   return (
-    <div className="wt-fact">
+    <div className={`wt-fact ${className}`}>
       <dt>{label}</dt>
       <dd>{children}</dd>
     </div>
@@ -101,13 +101,14 @@ function WaitRowItem({ row, focused }: { row: WaitRow; focused: boolean }) {
         {row.task_id > 0 ? <Mono>#{row.task_id}</Mono> : null}
       </div>
       <dl className="wt-facts">
+        <Fact label="사유" className="wt-fact--reason">{row.reason}</Fact>
         {row.lane ? (
-          <Fact label="레인">
+          <Fact label="레인" className="wt-fact--lane">
             <Chip kind="lane" lane={row.lane} />
           </Fact>
         ) : null}
         {row.on_kind ? (
-          <Fact label="대기 대상">
+          <Fact label="대기 대상" className="wt-fact--on">
             {onKindLabel(row.on_kind)}
             {row.on_ref ? (
               <>
@@ -117,15 +118,14 @@ function WaitRowItem({ row, focused }: { row: WaitRow; focused: boolean }) {
             ) : null}
           </Fact>
         ) : null}
-        <Fact label="사유">{row.reason}</Fact>
-        <Fact label="시작">
+        <Fact label="시작" className="wt-fact--since">
           <time dateTime={row.since} title={formatMinuteUTC(row.since) ?? row.since}>{formatTime(row.since)}</time>
         </Fact>
-        <Fact label="경과">{formatAge(row.age_seconds)}</Fact>
-        <Fact label="상태">{stateLabel(row.state)}</Fact>
-        {row.project ? <Fact label="프로젝트">{row.project}</Fact> : null}
+        <Fact label="경과" className="wt-fact--age">{formatAge(row.age_seconds)}</Fact>
+        <Fact label="상태" className="wt-fact--state">{stateLabel(row.state)}</Fact>
+        {row.project ? <Fact label="프로젝트" className="wt-fact--project">{row.project}</Fact> : null}
         {row.request_id ? (
-          <Fact label="결정 요청">
+          <Fact label="결정 요청" className="wt-fact--request">
             <Mono>{row.request_id}</Mono>
             {row.decision_id ? <a className="wt-decision-link" href={`/ui/decisions/${row.decision_id}`} aria-label={`${row.request_id} 결정 보기`}>결정 보기</a> : null}
           </Fact>
@@ -143,6 +143,12 @@ function WaitRowItem({ row, focused }: { row: WaitRow; focused: boolean }) {
   );
 }
 
+// A section with a count of 0 (and no truncation) shows only its title line
+// and count: no "없음" line below it.
+function isEmptySection(count: number, truncated: boolean, rowCount: number): boolean {
+  return count === 0 && !truncated && rowCount === 0;
+}
+
 function SectionBlock({
   section,
   focusKey,
@@ -155,7 +161,8 @@ function SectionBlock({
   onSettledOpenChange: (open: boolean) => void;
 }) {
   const id = `waits-${section.key}`;
-  const body = (
+  const empty = isEmptySection(section.count, section.truncated, section.rows.length);
+  const body = empty ? null : (
     <>
       {section.truncated ? (
         <p className="wt-note wt-note--warn">
@@ -224,7 +231,7 @@ function BacklogBlock({ data }: { data: WaitsResponse }) {
         </p>
       ) : null}
       {backlog.rows.length === 0 ? (
-        <p className="wt-empty">없음</p>
+        isEmptySection(backlog.count, backlog.truncated, backlog.rows.length) ? null : <p className="wt-empty">없음</p>
       ) : (
         <ul className="wt-list">
           {backlog.rows.map((row) => (
