@@ -4,6 +4,7 @@ import { fetchBoardTasks, fetchTaskDetail } from "../shared/boardApi";
 import type { BoardTask } from "../shared/boardTypes";
 import { STORAGE_KEYS, writeStored } from "../shared/storage";
 import { TaskRecord } from "./TaskRecord";
+import { WorkPage } from "./WorkPage";
 import { inView } from "./views";
 import { navKey } from "../app/routes";
 
@@ -18,6 +19,7 @@ const csrfMeta = (value = "fixture") => {
   document.head.append(meta);
 };
 beforeEach(() => {
+  vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
   writeStored(STORAGE_KEYS.taskSections, "{}");
 });
 afterEach(() => {
@@ -61,7 +63,203 @@ describe("Work", () => {
     expect(cursors).toContain(5000);
     expect(Math.max(...cursors)).toBe(5000);
   });
+  it("W4 sends the set on every board page and keeps the project and cursor", async () => {
+    const urls: URL[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      urls.push(url);
+      const cursor = Number(url.searchParams.get("after_id") || 0);
+      return json({ tasks: cursor ? [] : [task], states: [], generated_at: "now", truncated: cursor === 0, next_after_id: cursor ? 0 : 101 });
+    }));
+    await fetchBoardTasks("a", "closed");
+    expect(urls.map(url => [url.searchParams.get("project"), url.searchParams.get("set"), url.searchParams.get("after_id")])).toEqual([["a", "closed", null], ["a", "closed", "101"]]);
+  });
   it("W5 includes unknown states in All", () => { expect(inView({ ...task, state: "future_state" }, "all")).toBe(true); });
+  it("shows the open set and its counts before closed finishes, then fills in all counts", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=all");
+    let resolveClosed!: (response: Response) => void;
+    const requested: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return Promise.resolve(json({ projects: ["a"], owners: [] }));
+      if (url.pathname.endsWith("/inbox/state")) return Promise.resolve(json({ items: [] }));
+      if (url.pathname.endsWith("/board/tasks")) {
+        const set = url.searchParams.get("set") || "";
+        requested.push(set);
+        if (set === "open") return Promise.resolve(json({ tasks: [task], states: [], generated_at: "open-time", truncated: false }));
+        return new Promise<Response>(resolve => { resolveClosed = resolve; });
+      }
+      return Promise.resolve(new Response("", { status: 404 }));
+    }));
+    render(<WorkPage />);
+    expect(await screen.findByText("Example task")).toBeTruthy();
+    const nav = screen.getByRole("navigation", { name: "작업 보기" });
+    expect(within(nav).getByRole("button", { name: "내 차례 0" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "진행 중 1" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "대기 0" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "완료, 건수 확인 중" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "전체, 건수 확인 중" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("닫힌 작업을 불러오는 중");
+    expect(requested).toEqual(["open", "closed"]);
+    await act(async () => resolveClosed(json({ tasks: [{ ...task, id: 102, state: "completed" }], states: [], generated_at: "closed-time", truncated: false })));
+    expect(await within(nav).findByRole("button", { name: "완료 1" })).toBeTruthy();
+    expect(within(nav).getByRole("button", { name: "전체 2" })).toBeTruthy();
+  });
+  it("shows no counts or empty state before open and does not request closed after open failure", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=all");
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      urls.push(url.toString());
+      if (url.pathname.endsWith("/projects")) return json({ projects: ["a"] });
+      return new Response("", { status: 500 });
+    }));
+    render(<WorkPage />);
+    const nav = screen.getByRole("navigation", { name: "작업 보기" });
+    expect(within(nav).getByRole("button", { name: "내 차례, 건수 확인 중" })).toBeTruthy();
+    expect(screen.queryByText("지금 처리할 일 없음")).toBeNull();
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(urls.filter(url => url.includes("/board/tasks"))).toHaveLength(1);
+    expect(urls.find(url => url.includes("/board/tasks"))).toContain("set=open");
+  });
+  it("keeps the open row and scopes the closed error to closed views", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=all");
+    let rejectClosed!: (error: Error) => void;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return json({ projects: ["a"] });
+      if (url.pathname.endsWith("/inbox/state")) return json({ items: [] });
+      if (url.pathname.endsWith("/board/tasks")) return url.searchParams.get("set") === "open" ? json({ tasks: [task], states: [], generated_at: "now", truncated: false }) : new Promise<Response>((_, reject) => { rejectClosed = reject; });
+      return new Response("", { status: 404 });
+    }));
+    render(<WorkPage />);
+    expect(await screen.findByText("Example task")).toBeTruthy();
+    await act(async () => rejectClosed(new Error("offline")));
+    expect(screen.getByRole("alert")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "완료, 건수 확인 중" }));
+    expect(screen.getByRole("alert").textContent).toBe("닫힌 작업을 불러오지 못함");
+    fireEvent.click(screen.getByRole("button", { name: "진행 중 1" }));
+    expect(screen.queryByText("닫힌 작업을 불러오지 못함")).toBeNull();
+    expect(screen.getByText("Example task")).toBeTruthy();
+  });
+  it("merges duplicate ids by updated time and lets closed win ties within one cycle", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=all");
+    const openNewer = { ...task, title: "open newer", updated_at: "2026-11-05T03:00:00Z" };
+    const closedOlder = { ...task, title: "closed older", updated_at: "2026-11-05T02:00:00Z", state: "completed" };
+    const openOlder = { ...task, id: 102, title: "open older", updated_at: "2026-11-05T01:00:00Z" };
+    const closedNewer = { ...task, id: 102, title: "closed newer", updated_at: "2026-11-05T04:00:00Z", state: "completed" };
+    const openTie = { ...task, id: 103, title: "open tie", updated_at: "2026-11-05T02:00:00Z" };
+    const closedTie = { ...task, id: 103, title: "closed tie", updated_at: openTie.updated_at, state: "completed" };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return json({ projects: ["a"] });
+      if (url.pathname.endsWith("/inbox/state")) return json({ items: [] });
+      if (url.pathname.endsWith("/board/tasks")) return json({ tasks: url.searchParams.get("set") === "open" ? [openNewer, openOlder, openTie] : [closedOlder, closedNewer, closedTie], states: [], generated_at: "now", truncated: false });
+      return new Response("", { status: 404 });
+    }));
+    render(<WorkPage />);
+    expect(await screen.findByText("open newer")).toBeTruthy();
+    expect(screen.getByText("closed newer")).toBeTruthy();
+    expect(screen.getByText("closed tie")).toBeTruthy();
+    expect(screen.queryByText("closed older")).toBeNull();
+    expect(screen.queryByText("open older")).toBeNull();
+    expect(screen.queryByText("open tie")).toBeNull();
+    expect(document.querySelectorAll("#work-row-101")).toHaveLength(1);
+    expect(document.querySelectorAll("#work-row-102")).toHaveLength(1);
+    expect(document.querySelectorAll("#work-row-103")).toHaveLength(1);
+  });
+  it("lets the new open set replace a duplicate from the previous cycle's closed set", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=all");
+    let openCalls = 0;
+    let resolveSecondClosed!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return Promise.resolve(json({ projects: ["a"] }));
+      if (url.pathname.endsWith("/inbox/state")) return Promise.resolve(json({ items: [] }));
+      if (url.pathname.endsWith("/board/tasks")) {
+        if (url.searchParams.get("set") === "open") {
+          openCalls += 1;
+          const title = openCalls === 1 ? "first open" : "new open";
+          const updated_at = openCalls === 1 ? "2026-11-05T04:00:00Z" : "2026-11-05T03:00:00Z";
+          return Promise.resolve(json({ tasks: [{ ...task, title, updated_at }], states: [], generated_at: `open-${openCalls}`, truncated: false }));
+        }
+        if (openCalls === 1) return Promise.resolve(json({ tasks: [{ ...task, title: "old closed", state: "completed", updated_at: "2026-11-05T05:00:00Z" }], states: [], generated_at: "closed-1", truncated: false }));
+        return new Promise<Response>(resolve => { resolveSecondClosed = resolve; });
+      }
+      return Promise.resolve(new Response("", { status: 404 }));
+    }));
+    render(<WorkPage />);
+    expect(await screen.findByText("old closed")).toBeTruthy();
+    await act(async () => { window.dispatchEvent(new Event("hk-task-changed")); });
+    expect(await screen.findByText("new open")).toBeTruthy();
+    expect(screen.queryByText("old closed")).toBeNull();
+    await act(async () => resolveSecondClosed(json({ tasks: [{ ...task, title: "second closed", state: "completed", updated_at: "2026-11-05T02:00:00Z" }], states: [], generated_at: "closed-2", truncated: false })));
+    expect(screen.getByText("new open")).toBeTruthy();
+    expect(screen.queryByText("second closed")).toBeNull();
+  });
+  it("ignores a closed response that arrives after switching projects", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=all");
+    let resolveOldClosed!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return Promise.resolve(json({ projects: ["a", "b"] }));
+      if (url.pathname.endsWith("/inbox/state")) return Promise.resolve(json({ items: [] }));
+      if (url.pathname.endsWith("/board/tasks")) {
+        const project = url.searchParams.get("project");
+        const set = url.searchParams.get("set");
+        if (project === "a" && set === "open") return Promise.resolve(json({ tasks: [{ ...task, title: "project a open" }], states: [], generated_at: "a", truncated: false }));
+        if (project === "a") return new Promise<Response>(resolve => { resolveOldClosed = resolve; });
+        return Promise.resolve(json({ tasks: [{ ...task, id: 202, project: "b", title: "project b row" }], states: [], generated_at: "b", truncated: false }));
+      }
+      return Promise.resolve(new Response("", { status: 404 }));
+    }));
+    render(<WorkPage />);
+    expect(await screen.findByText("project a open")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("프로젝트"), { target: { value: "b" } });
+    expect(await screen.findByText("project b row")).toBeTruthy();
+    await act(async () => resolveOldClosed(json({ tasks: [{ ...task, id: 201, title: "late project a closed", state: "completed" }], states: [], generated_at: "a-closed", truncated: false })));
+    expect(screen.queryByText("project a open")).toBeNull();
+    expect(screen.queryByText("late project a closed")).toBeNull();
+    expect(screen.getByText("project b row")).toBeTruthy();
+  });
+  it("ignores an open response that arrives after switching projects", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=all");
+    let resolveOldOpen!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return Promise.resolve(json({ projects: ["a", "b"] }));
+      if (url.pathname.endsWith("/inbox/state")) return Promise.resolve(json({ items: [] }));
+      if (url.pathname.endsWith("/board/tasks")) {
+        const project = url.searchParams.get("project");
+        const set = url.searchParams.get("set");
+        if (project === "a" && set === "open") return new Promise<Response>(resolve => { resolveOldOpen = resolve; });
+        return Promise.resolve(json({ tasks: [{ ...task, id: 202, project: "b", title: "project b row" }], states: [], generated_at: "b", truncated: false }));
+      }
+      return Promise.resolve(new Response("", { status: 404 }));
+    }));
+    render(<WorkPage />);
+    fireEvent.change(await screen.findByLabelText("프로젝트"), { target: { value: "b" } });
+    expect(await screen.findByText("project b row")).toBeTruthy();
+    await act(async () => resolveOldOpen(json({ tasks: [{ ...task, title: "late project a open" }], states: [], generated_at: "a", truncated: false })));
+    expect(screen.queryByText("late project a open")).toBeNull();
+    expect(screen.getByText("project b row")).toBeTruthy();
+  });
+  it("keeps the state chip and adds a decision chip for an awaiting task", async () => {
+    window.history.replaceState(null, "", "/ui/work?project=a&view=all");
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "https://hk.test");
+      if (url.pathname.endsWith("/projects")) return json({ projects: ["a"] });
+      if (url.pathname.endsWith("/inbox/state")) return json({ items: [] });
+      if (url.pathname.endsWith("/board/tasks")) return json({ tasks: [{ ...task, awaiting_decision: true }], states: [], generated_at: "now", truncated: false });
+      return new Response("", { status: 404 });
+    }));
+    render(<WorkPage />);
+    expect(await screen.findByText("Example task")).toBeTruthy();
+    const row = document.querySelector("#work-row-101")!;
+    expect(row.querySelector('[data-chip="status"][data-group="working"]')?.textContent).toContain("개발 중");
+    expect(row.querySelector('[data-chip="status"][data-group="decision"]')?.textContent).toContain("결정 필요");
+    expect(screen.getByRole("heading", { name: "결정 필요 · 1" })).toBeTruthy();
+  });
   it("W6 displays closure evidence and never calls a merged change completion", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ ...detail, task: { ...task, refs: { closure: { type: "satisfied", evidence: "result link" } } }, changes: [{ id: 1, pr: "https://example.com/pr/1", state: "merged", reviews: [], tasks: [] }] })));
     render(<TaskRecord id={101} />);
