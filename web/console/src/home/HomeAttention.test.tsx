@@ -275,6 +275,22 @@ it("preserves inbox selection and read state for a translated decision", async (
   expect(await within(row).findByText("Ship the console?")).toBeTruthy();
 });
 
+it("draws the check mark only on a selected row", async () => {
+  serve(payload({ decisions: { count: 1, overdue: 0, items: [{ ...request, read: true, overdue: false, question_ko: "배포할까요?" }] }, tasks: { count: 0, awaiting_decision: 0, stalled: 0, items: [] }, deploys: { count: 0, events_capped: false, items: [] } }));
+  render(<HomeAttention />);
+  const row = (await screen.findByText("배포할까요?")).closest("li");
+  if (!row) throw new Error("missing row");
+  const select = within(row).getByRole("button", { name: "배포할까요? 선택", hidden: true });
+  expect(select.getAttribute("aria-pressed")).toBe("false");
+  expect(select.textContent).toBe("");
+  fireEvent.click(select);
+  expect(select.getAttribute("aria-pressed")).toBe("true");
+  expect(select.textContent).toBe("✓");
+  fireEvent.click(select);
+  expect(select.getAttribute("aria-pressed")).toBe("false");
+  expect(select.textContent).toBe("");
+});
+
 it("links to work status page from open task summary count", async () => {
   serve(payload(), { ...defaultWorkStatus, summary: { ...defaultWorkStatus.summary, total_open: 42 } });
   render(<HomeAttention />);

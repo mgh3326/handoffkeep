@@ -48,6 +48,18 @@
 .work-translation-row > .task-actions { top: var(--hk-space-2); transform: none; }
 .work-row-title small { color: var(--hk-text-muted); }
 
+/* Narrow: the select takes a first column, the title wraps to two lines (the
+   id stays on its first line, the meta sits below) and the row gets block
+   padding. Wide keeps one-line titles and today's density. */
+@media (max-width: 767px) {
+  .work-rows .action-row { display: flex; flex-wrap: wrap; align-items: center; }
+  .work-rows .action-row > a { flex: 1 1 0; }
+  .work-rows a { padding-block: var(--hk-space-2); }
+  .work-row-title { align-items: flex-start; }
+  .work-row-title > span:last-child { overflow: hidden; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .work-translation-row > .hk-original-text { flex-basis: 100%; }
+}
+
 .work-job-run { margin-bottom: var(--hk-space-3); }
 .work-job-run h3 { margin: 0 0 var(--hk-space-1); font-size: var(--hk-type-meta); color: var(--hk-text-secondary); font-weight: 500; }
 .work-job-run dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--hk-space-1) var(--hk-space-3); margin: 0; }

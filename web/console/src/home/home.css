@@ -39,10 +39,34 @@
 
 .ha-item { display: flex; align-items: center; flex-wrap: wrap; }
 .ha-item .ha-row { flex: 1; min-width: 0; }
-.ha-item > .hk-translation-indicator { flex: none; margin-right: var(--hk-space-2); }
+.ha-item > .ha-row { padding-right: var(--hk-space-2); }
+/* The ⋯ slot is reserved once: on the link of a task row, the only kind with ⋯. */
+.ha-item[data-action-task] > .ha-row { padding-right: var(--hk-space-12); }
 .ha-item > .hk-original-text { flex-basis: 100%; margin-left: var(--hk-space-8); }
 .ha-row-title small { color: var(--hk-text-muted); }
 
-.ha-item[data-action-task] > .hk-translation-indicator { margin-right: var(--hk-space-12); }
-
 .ha-item > .task-actions { top: var(--hk-space-3); transform: none; }
+
+/* Wide: the translation button sits at the row's end, clear of the ⋯ slot,
+   and the link reserves the room it takes. */
+@media (min-width: 768px) {
+  .ha-item > .hk-translation-indicator { position: absolute; top: 50%; right: var(--hk-space-2); transform: translateY(-50%); }
+  .ha-item[data-action-task] > .hk-translation-indicator { right: var(--hk-space-12); }
+  .ha-item:has(> .hk-translation-indicator) > .ha-row { padding-right: var(--hk-space-12); }
+  .ha-item[data-action-task]:has(> .hk-translation-indicator) > .ha-row { padding-right: calc(var(--hk-space-20) + var(--hk-space-2)); }
+}
+
+/* Narrow: the title wraps to two lines, the time and the chips sit below it
+   at full width, and the translation button gets a line of its own under the
+   content column (indented past the select and the state icon). */
+@media (max-width: 767px) {
+  .ha-line { height: auto; flex-wrap: wrap; align-items: flex-start; gap: var(--hk-space-1); }
+  .ha-row-title { flex: 1 1 0; overflow: hidden; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: var(--hk-line-row); }
+  .ha-line time { order: 1; flex-basis: 100%; }
+  .ha-detail { flex-wrap: wrap; }
+  .ha-chips { flex: 1 1 100%; max-width: 100%; }
+  .ha-item { --ha-indent: calc(var(--hk-touch-height) + var(--hk-space-2) + var(--hk-space-8) + var(--hk-space-2)); }
+  .ha-item > .ha-row { flex: 1 1 calc(100% - var(--hk-touch-height)); }
+  .ha-item > .hk-translation-indicator { flex: none; margin-left: var(--ha-indent); }
+  .ha-item > .hk-original-text { margin-left: var(--ha-indent); flex-basis: calc(100% - var(--ha-indent)); }
+}
