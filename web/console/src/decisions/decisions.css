@@ -494,12 +494,12 @@ html {
   }
 }
 @media (max-width: 767.98px) {
-  .decision-page {
-    margin-bottom: calc(var(--hk-space-6) * -1);
-  }
   .decision-tabs {
     padding-inline-end: var(--hk-space-6);
     mask-image: linear-gradient(to right, var(--hk-void) calc(100% - var(--hk-space-6)), transparent);
+  }
+  .decision-page {
+    margin-bottom: calc(var(--hk-space-6) * -1);
   }
 }
 @media (min-width: 1024px) {
