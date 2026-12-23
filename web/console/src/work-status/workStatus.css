@@ -61,7 +61,7 @@
 }
 
 .ws-card--highlight .ws-card-value {
-  color: var(--hk-action-bg);
+  color: var(--hk-chip-decision-fg);
 }
 
 .ws-section {
@@ -118,11 +118,11 @@
 }
 
 .ws-movement-created {
-  color: var(--hk-coral);
+  color: var(--hk-danger);
 }
 
 .ws-movement-closed {
-  color: var(--hk-green);
+  color: var(--hk-success);
 }
 
 .ws-movement-net {
@@ -283,4 +283,36 @@
 
 /* Job chip: a running job is green; a finished one (completed, lost, escalated) is muted. */
 .ws-job:not(.ws-job--live) { color: var(--hk-text-muted); }
-.ws-job--live { color: var(--hk-green); }
+.ws-job--live { color: var(--hk-success); }
+
+@media (max-width: 767px) {
+  .ws-item {
+    flex-wrap: wrap;
+  }
+
+  .ws-item-link {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+  }
+
+  .ws-item-title {
+    flex: 1 1 100%;
+    white-space: normal;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
+  }
+
+  .ws-item-meta {
+    flex: 1 1 100%;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .ws-item > .spawn-block {
+    flex: 1 1 100%;
+    grid-template-columns: max-content minmax(160px, 1fr);
+  }
+}
