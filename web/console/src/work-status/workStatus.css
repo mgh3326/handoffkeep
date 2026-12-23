@@ -33,6 +33,13 @@
   gap: var(--hk-space-3);
 }
 
+@media (min-width: 1024px) {
+  /* Eight cards in two full rows of four. */
+  .ws-summary-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 .ws-card {
   background: var(--hk-surface-1);
   border: var(--hk-border-width) solid var(--hk-border-subtle);
