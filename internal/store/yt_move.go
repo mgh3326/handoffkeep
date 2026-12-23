@@ -220,11 +220,13 @@ func ytBindingNowTx(ctx context.Context, tx transaction, taskID int64) (b ytBind
 // rejected, or "" when none is pending. The caller holds the task's lane lock,
 // so the answer is the one the lane's next op sees.
 func ytPendingMoveTx(ctx context.Context, tx transaction, taskID int64, issueID string) (string, error) {
+	// MySQL's JSON text is utf8mb4_bin; without the COLLATE the coalesce with a
+	// literal in the connection's collation is Error 1267 (hk 9906).
 	var project string
 	err := tx.QueryRow(ctx, sqlFor(tx, `SELECT coalesce((SELECT payload->>'project_id' FROM yt_write_ops
 		WHERE kind=$1 AND entity_kind='task' AND entity_id=$2 AND yt_target_id=$3 AND state NOT IN ('applied','rejected')
 		ORDER BY id DESC LIMIT 1),'')`,
-		`SELECT coalesce((SELECT JSON_UNQUOTE(JSON_EXTRACT(payload,'$.project_id')) FROM yt_write_ops
+		`SELECT coalesce((SELECT JSON_UNQUOTE(JSON_EXTRACT(payload,'$.project_id')) COLLATE utf8mb4_0900_bin FROM yt_write_ops
 		WHERE kind=? AND entity_kind='task' AND entity_id=? AND yt_target_id=? AND state NOT IN ('applied','rejected')
 		ORDER BY id DESC LIMIT 1),'')`), ytwrite.KindIssueMove, strconv.FormatInt(taskID, 10), issueID).Scan(&project)
 	return project, err
