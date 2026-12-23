@@ -43,9 +43,12 @@ on:
 #          dispatch checks out an arbitrary ref and only reviewed, merged code
 #          may reach our machines.
 #   T-DEPLOY suite=deploy only, off a pull request: deploy-linux (sharded, see
-#          below) and deploy-macos, the -race suite against
-#          PostgreSQL and the -race suite without a database on macOS, and the
-#          release-build dry run. deploy.yml runs this tier on each push to
+#          below), the -race suite against PostgreSQL, and the release-build
+#          dry run. No macOS runner (hk 9995): the server runs on Linux, no Go
+#          code branches on the OS or CPU, and the darwin binaries are
+#          cross-built on Linux by the build job and the dry run, while a
+#          hosted macOS runner shortage held deploys and releases.
+#          deploy.yml runs this tier on each push to
 #          main (hk 6156: it starts with the main-push run, not after it), and
 #          on dispatch, plus its schema-compat job (the previous release must
 #          still serve on the target schema, hk 3511), and publishes the
@@ -788,41 +791,6 @@ jobs:
           RUN_REGEX=$(bash shard-scripts/scripts/store-test-shard.sh "$SHARD" "$SHARDS")
           go test -v -race -timeout 30m ./internal/store -run "$RUN_REGEX"
 
-  deploy-macos:
-    # T-DEPLOY (hk 3440): the CLI ships darwin binaries, so the -race suite
-    # also runs on macOS. No service containers there; DB-backed tests skip
-    # and already ran in deploy-linux. Hosted only, like deploy-linux.
-    if: ${{ github.event_name != 'pull_request' && inputs.suite == 'deploy' }}
-    name: 'deploy: macos'
-    runs-on: macos-latest
-    timeout-minutes: 45
-    env:
-      HANDOFFKEEP_TEST_NO_DB: "1"
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          ref: ${{ inputs.ref }}
-      # The local action comes from the workflow revision, not the ref under
-      # test: ci-any-ref and dispatches can name a commit that predates
-      # .github/actions/setup-go-cached (hk 3629). Sparse keeps the side
-      # tree to the action alone, so repo-wide checks never see it.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: workflow
-          sparse-checkout: .github/actions/setup-go-cached
-      - uses: ./workflow/.github/actions/setup-go-cached
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with: {node-version-file: web/console/.nvmrc, cache: npm, cache-dependency-path: web/console/package-lock.json}
-      - run: npm ci
-        working-directory: web/console
-      - run: npm run build
-        working-directory: web/console
-      - run: git diff --exit-code -- internal/ui/static/console
-      - run: test -z "$(git status --porcelain --untracked-files=all -- internal/ui/static/console)"
-      - name: go test -race (no PostgreSQL)
-        run: go test -race -timeout 30m ./...
-
   deploy-release:
     # T-DEPLOY (hk 3440): the release-build dry run. The tag build and its
     # checksums are what a host installs, so its refusal and stamping checks
@@ -859,7 +827,7 @@ jobs:
     # the needs context although the jobs API says cancelled (run
     # 42061203904: a deploy job abandoned, hk 3155).
     name: ${{ inputs.packages != '' && 'ci-ok (test, packages)' || ((inputs.suite || 'all') == 'all' && 'ci-ok' || format('ci-ok ({0})', inputs.suite)) }}
-    needs: [test, pr-store-db, mysql-store-shard, vitest, build, auto-tag-test, main-store-1, main-store-2, main-packages, main-migration, main-reopen-mutants, main-quota-mutants, main-release-dryrun, deploy-linux, deploy-macos, deploy-release]
+    needs: [test, pr-store-db, mysql-store-shard, vitest, build, auto-tag-test, main-store-1, main-store-2, main-packages, main-migration, main-reopen-mutants, main-quota-mutants, main-release-dryrun, deploy-linux, deploy-release]
     if: ${{ always() && (contains(needs.*.result, 'failure') || !(contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'abandoned'))) }}
     runs-on: ubuntu-latest
     steps:
@@ -882,7 +850,6 @@ jobs:
           MAIN_QUOTA_MUTANTS: ${{ needs.main-quota-mutants.result }}
           MAIN_RELEASE_DRYRUN: ${{ needs.main-release-dryrun.result }}
           DEPLOY_LINUX: ${{ needs.deploy-linux.result }}
-          DEPLOY_MACOS: ${{ needs.deploy-macos.result }}
           DEPLOY_RELEASE: ${{ needs.deploy-release.result }}
         # A selected job must succeed; an unselected one must report skipped.
         run: |
@@ -902,11 +869,10 @@ jobs:
           # main and PR jobs must all report skipped.
           deploywanted=no; [ "$deploy" = yes ] && [ "$post" = yes ] && deploywanted=yes
           require "$deploywanted" deploy-linux "$DEPLOY_LINUX"
-          require "$deploywanted" deploy-macos "$DEPLOY_MACOS"
           require "$deploywanted" deploy-release "$DEPLOY_RELEASE"
           main=no; [ "$post" = yes ] && [ "$deploy" = no ] && main=yes
           # auto-tag-test is a light PR/main job; it never runs in the deploy
-          # tier, which is exactly the three deploy-* jobs.
+          # tier, which is exactly the two deploy-* jobs.
           at=yes; [ "$deploy" = yes ] && at=no
           require "$at" auto-tag-test "$AUTO_TAG"
           require "$(in_suite test)" test "$TEST"

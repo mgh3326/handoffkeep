@@ -31,7 +31,7 @@ func greenEnv(suite string, overrides ...string) map[string]string {
 		"MAIN_STORE_1": "success", "MAIN_STORE_2": "success", "MAIN_PACKAGES": "success",
 		"MAIN_MIGRATION": "success", "MAIN_REOPEN_MUTANTS": "success", "MAIN_QUOTA_MUTANTS": "success",
 		"MAIN_RELEASE_DRYRUN": "success",
-		"DEPLOY_LINUX":        "skipped", "DEPLOY_MACOS": "skipped", "DEPLOY_RELEASE": "skipped",
+		"DEPLOY_LINUX":        "skipped", "DEPLOY_RELEASE": "skipped",
 	}
 	if suite != "all" && suite != "test" {
 		env["MYSQL_STORE"] = "skipped"
@@ -49,7 +49,7 @@ func greenEnv(suite string, overrides ...string) map[string]string {
 		env["MAIN_REOPEN_MUTANTS"] = "skipped"
 		env["MAIN_QUOTA_MUTANTS"] = "skipped"
 		env["MAIN_RELEASE_DRYRUN"] = "skipped"
-		env["DEPLOY_LINUX"], env["DEPLOY_MACOS"], env["DEPLOY_RELEASE"] = "success", "success", "success"
+		env["DEPLOY_LINUX"], env["DEPLOY_RELEASE"] = "success", "success"
 	}
 	for i := 0; i+1 < len(overrides); i += 2 {
 		env[overrides[i]] = overrides[i+1]
@@ -58,14 +58,14 @@ func greenEnv(suite string, overrides ...string) map[string]string {
 }
 
 var ciOkCases = []ciOkCase{
-	// The ci-ok (test) step env of run 42061203904: macOS never got a runner.
+	// The ci-ok (test) step env of run 42061203904: a deploy job never got a runner.
 	// On the deploy tier the same abandonment happens to a deploy-* job.
-	{name: "deploy-tier-abandoned-macos-skips", env: greenEnv("deploy", "DEPLOY_MACOS", "abandoned"), skipped: true},
+	{name: "deploy-tier-abandoned-linux-skips", env: greenEnv("deploy", "DEPLOY_LINUX", "abandoned"), skipped: true},
 	{name: "suite-test-green-passes", env: greenEnv("test")},
 	{name: "suite-all-green-passes", env: greenEnv("all")},
 	{name: "suite-deploy-green-passes", env: greenEnv("deploy")},
 	{name: "suite-deploy-failed-linux-fails", env: greenEnv("deploy", "DEPLOY_LINUX", "failure"), exit: 1, output: "deploy-linux did not succeed: failure"},
-	{name: "suite-deploy-dropped-macos-fails", env: greenEnv("deploy", "DEPLOY_MACOS", "skipped"), exit: 1, output: "deploy-macos did not succeed: skipped"},
+	{name: "suite-deploy-dropped-linux-fails", env: greenEnv("deploy", "DEPLOY_LINUX", "skipped"), exit: 1, output: "deploy-linux did not succeed: skipped"},
 	{name: "suite-deploy-dropped-release-fails", env: greenEnv("deploy", "DEPLOY_RELEASE", "skipped"), exit: 1, output: "deploy-release did not succeed: skipped"},
 	// A main-tier job in a deploy run means the tier guards disagree.
 	{name: "deploy-suite-main-job-ran-fails", env: greenEnv("deploy", "MAIN_STORE_1", "success"), exit: 1, output: "main-store-1 ran outside its suite or tier: success"},
@@ -85,7 +85,7 @@ var ciOkCases = []ciOkCase{
 var ciOkNeeds = []string{
 	"TEST", "PR_STORE_DB", "MYSQL_STORE", "VITEST", "BUILD", "AUTO_TAG",
 	"MAIN_STORE_1", "MAIN_STORE_2", "MAIN_PACKAGES", "MAIN_MIGRATION", "MAIN_REOPEN_MUTANTS", "MAIN_QUOTA_MUTANTS", "MAIN_RELEASE_DRYRUN",
-	"DEPLOY_LINUX", "DEPLOY_MACOS", "DEPLOY_RELEASE",
+	"DEPLOY_LINUX", "DEPLOY_RELEASE",
 }
 
 // ciOkJob returns ci-ok's if: expression (without ${{ }}) and its script.

@@ -358,8 +358,10 @@ func TestFullGoSuitesProvisionConsole(t *testing.T) {
 			}
 		}
 	}
-	if suites < 2 {
-		t.Fatal("expected CI and release full Go suites")
+	// ci.yml's test job is the only literal ./... run since the macOS job went
+	// (hk 9995); the sharded jobs name their packages. Zero means the scan broke.
+	if suites < 1 {
+		t.Fatal("expected at least one full Go suite")
 	}
 }
 

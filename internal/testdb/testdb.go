@@ -4,7 +4,7 @@
 // the skip policy is the same everywhere: without HANDOFFKEEP_TEST_DB_URL a
 // local run skips the test, while a CI run (CI or GITHUB_ACTIONS set) fails
 // it, so a misconfigured CI job cannot pass by skipping. A CI job that runs
-// without PostgreSQL on purpose (the PR tier and the macOS job, see
+// without PostgreSQL on purpose (the PR tier, see
 // .github/workflows/ci.yml) says so with HANDOFFKEEP_TEST_NO_DB=1 and skips.
 package testdb
 
