@@ -421,7 +421,8 @@ func (s *Store) ReadWorkStatus(ctx context.Context, now time.Time) (*WorkStatus,
 // the snapshot wraps.
 func (s *Store) readLastDeploysSnapshot(ctx context.Context, tx transaction) (map[string]time.Time, error) {
 	if s.dialect == mysqlDialect {
-		return readLastSuccessfulDeploysMySQL(ctx, tx)
+		scan, err := readDeployScanMySQL(ctx, tx)
+		return scan.boundary, err
 	}
 	return readProjectLastSuccessfulDeploysTx(ctx, tx.(pgTransaction).tx)
 }
@@ -582,42 +583,34 @@ func (s *Store) ReadWorkStatusOverlay(ctx context.Context, ids []int64) (WorkSta
 // readProjectLastSuccessfulDeploysTx scans active deploy services and records
 // to find the most recent successful deploy timestamp per project.
 func readProjectLastSuccessfulDeploysTx(ctx context.Context, tx pgx.Tx) (map[string]time.Time, error) {
-	return readProjectLastSuccessfulDeploys(ctx, tx)
-}
-
-func readProjectLastSuccessfulDeploys(ctx context.Context, tx pgx.Tx) (map[string]time.Time, error) {
-	result := make(map[string]time.Time)
-
-	// Fetch active deploy services
-	sRows, err := tx.Query(ctx, `SELECT name, repo, record_prefixes FROM deploy_services WHERE active = true ORDER BY name`)
+	scan, err := readDeployScanTx(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	type svcEntry struct {
-		name     string
-		repo     string
-		prefixes []string
+	return scan.boundary, nil
+}
+
+// readDeployScanTx is the one PostgreSQL pass over the deploy records: the
+// newest successful deploy per active service, and the records under its
+// prefixes that no configured name reads (see lastDeployScan).
+func readDeployScanTx(ctx context.Context, tx pgx.Tx) (lastDeployScan, error) {
+	// Fetch active deploy services
+	sRows, err := tx.Query(ctx, `SELECT name, repo, record_prefixes FROM deploy_services WHERE active = true ORDER BY name`)
+	if err != nil {
+		return lastDeployScan{}, err
 	}
-	var services []svcEntry
+	var services []deployScanService
 	for sRows.Next() {
-		var s svcEntry
+		var s deployScanService
 		if err := sRows.Scan(&s.name, &s.repo, &s.prefixes); err != nil {
 			sRows.Close()
-			return nil, err
+			return lastDeployScan{}, err
 		}
 		services = append(services, s)
 	}
 	sRows.Close()
 	if err := sRows.Err(); err != nil {
-		return nil, err
-	}
-
-	// A service's own name is its canonical key. A repo base name that equals
-	// another active service's name must not overwrite that service's boundary:
-	// DeployLagStatus and EnqueueDeployLagNotices read the map by service name.
-	serviceNames := make(map[string]bool, len(services))
-	for _, svc := range services {
-		serviceNames[svc.name] = true
+		return lastDeployScan{}, err
 	}
 
 	// One statement reads the newest page under every configured prefix, and a
@@ -642,29 +635,55 @@ func readProjectLastSuccessfulDeploys(ctx context.Context, tx pgx.Tx) (map[strin
 	}
 	byPrefix, err := scanPrefixesLastSuccessDeployTx(ctx, tx, scans)
 	if err != nil {
-		return nil, err
+		return lastDeployScan{}, err
 	}
+	return assembleDeployScan(services, byPrefix), nil
+}
 
+// deployScanService is one active deploy service as the last-success scan
+// reads it: its canonical name, its repo and its record prefixes.
+type deployScanService struct {
+	name     string
+	repo     string
+	prefixes []string
+}
+
+// assembleDeployScan turns the per-prefix pages into the scan. A service's
+// boundary is the newest success across its prefixes, and its unreadable
+// records are those under all of them. A repo base name is an alias for the
+// service's boundary unless another active service owns that name: the lag
+// measure reads the map by service name, so an alias never replaces one.
+func assembleDeployScan(services []deployScanService, byPrefix map[string]deployPage) lastDeployScan {
+	out := lastDeployScan{
+		boundary:   make(map[string]time.Time, len(services)),
+		unreadable: make(map[string][]time.Time, len(services)),
+	}
+	serviceNames := make(map[string]bool, len(services))
+	for _, svc := range services {
+		serviceNames[svc.name] = true
+	}
 	for _, svc := range services {
 		var newestSuccess *time.Time
 		for _, prefix := range svc.prefixes {
-			if t := byPrefix[prefix]; t != nil && (newestSuccess == nil || t.After(*newestSuccess)) {
+			page := byPrefix[prefix]
+			out.unreadable[svc.name] = append(out.unreadable[svc.name], page.unreadable...)
+			if t := page.newest; t != nil && (newestSuccess == nil || t.After(*newestSuccess)) {
 				newestSuccess = t
 			}
 		}
-		if newestSuccess != nil {
-			result[svc.name] = *newestSuccess
-			// Map repo base name as well (e.g. mgh3326/panewire -> panewire)
-			if idx := strings.LastIndex(svc.repo, "/"); idx >= 0 && idx+1 < len(svc.repo) {
-				repoBase := svc.repo[idx+1:]
-				if !serviceNames[repoBase] {
-					result[repoBase] = *newestSuccess
-				}
+		if newestSuccess == nil {
+			continue
+		}
+		out.boundary[svc.name] = *newestSuccess
+		// Map repo base name as well (e.g. mgh3326/panewire -> panewire)
+		if idx := strings.LastIndex(svc.repo, "/"); idx >= 0 && idx+1 < len(svc.repo) {
+			repoBase := svc.repo[idx+1:]
+			if !serviceNames[repoBase] {
+				out.boundary[repoBase] = *newestSuccess
 			}
 		}
 	}
-
-	return result, nil
+	return out
 }
 
 // lastSuccessPageSize is how many documents one page of the last-success scan
@@ -681,15 +700,17 @@ type lastSuccessPrefix struct {
 	services []string
 }
 
-// scanPrefixesLastSuccessDeployTx returns the newest successful deploy under
-// each prefix, reading one page per prefix per statement. It reads
-// newest-key-first and stops at the first page that holds a success, so a long
-// run of newer failed or invalid records cannot hide the last success: a
-// service is reported as never deployed only when its whole prefix has no
-// success. Only a prefix whose page held no success and came back full costs
-// another statement, so a request reads every prefix in one statement.
-func scanPrefixesLastSuccessDeployTx(ctx context.Context, tx pgx.Tx, prefixes []lastSuccessPrefix) (map[string]*time.Time, error) {
-	found := make(map[string]*time.Time, len(prefixes))
+// scanPrefixesLastSuccessDeployTx reads each prefix newest key first, up to and
+// including the page that holds its newest success, and returns what it read
+// per prefix: that success and the instants of the unreadable records on the
+// pages read. Every record newer than the success page is read, so the count
+// after the final boundary is complete. A run of newer failed or invalid records
+// cannot hide the last success: a service is reported as never deployed only
+// when its whole prefix has no success. Only a prefix whose page held no success
+// and came back full costs another statement, so a request reads every prefix in
+// one statement.
+func scanPrefixesLastSuccessDeployTx(ctx context.Context, tx pgx.Tx, prefixes []lastSuccessPrefix) (map[string]deployPage, error) {
+	found := make(map[string]deployPage, len(prefixes))
 	services := make(map[string][]string, len(prefixes))
 	var order []string
 	for _, p := range prefixes {
@@ -707,8 +728,14 @@ func scanPrefixesLastSuccessDeployTx(ctx context.Context, tx pgx.Tx, prefixes []
 		}
 		var deeper []string
 		for _, prefix := range pending {
-			if newest := newestSuccessDeploy(docs[prefix], services[prefix]); newest != nil {
-				found[prefix] = newest
+			page := readDeployPage(docs[prefix], services[prefix])
+			acc := found[prefix]
+			acc.unreadable = append(acc.unreadable, page.unreadable...)
+			if page.newest != nil {
+				acc.newest = page.newest
+			}
+			found[prefix] = acc
+			if acc.newest != nil {
 				continue
 			}
 			// A page shorter than lastSuccessPageSize is the whole prefix.
@@ -783,12 +810,21 @@ func scanPrefixesLastSuccessPageTx(ctx context.Context, tx pgx.Tx, prefixes []st
 	return docs, lastKey, rows.Err()
 }
 
-// newestSuccessDeploy returns the newest deploy instant among the successes on
-// one page. A record is read with the first of the prefix's service names it
-// classifies cleanly under; one without a deployed_at is measured by its key
-// time, else its creation time.
-func newestSuccessDeploy(docs []StoredDeployRecord, services []string) *time.Time {
-	var newest *time.Time
+// deployPage is what the last-success scan read under one prefix: the newest
+// successful deploy on the pages read, and the instant of each record under the
+// prefix that no configured name of the prefix classifies cleanly.
+type deployPage struct {
+	newest     *time.Time
+	unreadable []time.Time
+}
+
+// readDeployPage decides what each record of one page is. It is the one place
+// both dialects ask, so PostgreSQL and MySQL agree. A record reads with the first
+// of the service names it classifies cleanly under. A record that no name reads
+// cleanly is unreadable and counts with its instant. A valid success gives the
+// newest deploy instant. A valid record with another result is neither.
+func readDeployPage(docs []StoredDeployRecord, services []string) deployPage {
+	var page deployPage
 	for _, doc := range docs {
 		var rec *DeployRecord
 		var deployedAt *time.Time
@@ -799,24 +835,33 @@ func newestSuccessDeploy(docs []StoredDeployRecord, services []string) *time.Tim
 				break
 			}
 		}
-		if len(reasons) > 0 || rec == nil || rec.Result != "success" {
+		if len(reasons) > 0 || rec == nil {
+			page.unreadable = append(page.unreadable, deployRecordInstant(doc))
+			continue
+		}
+		if rec.Result != "success" {
 			continue
 		}
 		t := deployedAt
 		if t == nil {
-			if kt, ok := DeployRecordKeyTime(doc.Key); ok {
-				t = &kt
-			} else {
-				createdAt := doc.CreatedAt
-				t = &createdAt
-			}
+			at := deployRecordInstant(doc)
+			t = &at
 		}
-		if newest == nil || t.After(*newest) {
+		if page.newest == nil || t.After(*page.newest) {
 			at := *t
-			newest = &at
+			page.newest = &at
 		}
 	}
-	return newest
+	return page
+}
+
+// deployRecordInstant orders a record by its key's timestamp when it has one,
+// else by its creation time.
+func deployRecordInstant(doc StoredDeployRecord) time.Time {
+	if kt, ok := DeployRecordKeyTime(doc.Key); ok {
+		return kt
+	}
+	return doc.CreatedAt
 }
 
 // workStatusRowsSQLMySQL is the work status row query for MySQL: `to` is

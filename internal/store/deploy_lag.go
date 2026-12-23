@@ -33,9 +33,45 @@ func DeployLagNoticeEventID(service string, at time.Time) string {
 	return fmt.Sprintf("deploy-lag-%s-%s", service, at.UTC().Format("2006-01-02"))
 }
 
-// DeployLagNoticeText returns Korean copy for the notification sent to operator-desk.
-func DeployLagNoticeText(service string, lagCount int) string {
-	return fmt.Sprintf("배포 지연 경고: %s 서비스가 main보다 %d개 변경사항 뒤처져 있습니다.", service, lagCount)
+// DeployLagNoticeText returns Korean copy for the notification sent to
+// operator-desk. boundary is the service's last successful deploy, the instant
+// the lag counts from. unreadable counts the records after that boundary that
+// no service name reads; the sentence about them is added only when it is
+// above 0. KST is the fixed +09:00 offset, not a tz database zone.
+func DeployLagNoticeText(service string, lagCount int, boundary time.Time, unreadable int) string {
+	text := fmt.Sprintf("배포 지연 경고: %s 서비스가 main보다 %d개 변경사항 뒤처져 있습니다. 기준은 %s KST 배포 기록입니다.",
+		service, lagCount, boundary.UTC().Add(9*time.Hour).Format("2006-01-02 15:04"))
+	if unreadable > 0 {
+		text += fmt.Sprintf(" 그 뒤 형식이 맞지 않아 읽지 못한 배포 기록이 %d건 있어 실제 지연은 더 작을 수 있습니다.", unreadable)
+	}
+	return text
+}
+
+// lastDeployScan is what one pass over the deploy records reads. boundary is
+// each service's newest successful deploy (the lag's base, also keyed by the
+// repo base name when that is an alias). unreadable holds, per service name,
+// the instant of every record under its prefixes that no configured name
+// classifies cleanly; it is filtered against the final boundary only after the
+// whole scan, by unreadableAfter.
+type lastDeployScan struct {
+	boundary   map[string]time.Time
+	unreadable map[string][]time.Time
+}
+
+// unreadableAfter counts the service's unreadable records strictly after its
+// boundary. A service with no boundary has none counted.
+func (sc lastDeployScan) unreadableAfter(service string) int {
+	at, ok := sc.boundary[service]
+	if !ok {
+		return 0
+	}
+	n := 0
+	for _, instant := range sc.unreadable[service] {
+		if instant.After(at) {
+			n++
+		}
+	}
+	return n
 }
 
 // CountMergedChangesSince returns the number of merged changes for a repo whose
@@ -176,7 +212,7 @@ func (s *Store) EnqueueDeployLagNotices(ctx context.Context, now time.Time) (int
 		if err != nil {
 			return err
 		}
-		lastDeploys, err := readProjectLastSuccessfulDeploysTx(ctx, tx)
+		scan, err := readDeployScanTx(ctx, tx)
 		if err != nil {
 			return err
 		}
@@ -185,7 +221,7 @@ func (s *Store) EnqueueDeployLagNotices(ctx context.Context, now time.Time) (int
 			if !svc.Active {
 				continue
 			}
-			since, ok := lastDeploys[svc.Name]
+			since, ok := scan.boundary[svc.Name]
 			st, err := deployLagStatusTx(ctx, pgTransaction{tx}, svc, since, ok)
 			if err != nil {
 				return err
@@ -194,7 +230,7 @@ func (s *Store) EnqueueDeployLagNotices(ctx context.Context, now time.Time) (int
 				continue
 			}
 			eventID := DeployLagNoticeEventID(svc.Name, now)
-			text := DeployLagNoticeText(svc.Name, st.LagCount)
+			text := DeployLagNoticeText(svc.Name, st.LagCount, since, scan.unreadableAfter(svc.Name))
 			inserted, err := insertNotificationOutboxOnce(ctx, pgTransaction{tx}, OutboxKindDeployLag, "operator-desk", eventID, text, now)
 			if err != nil {
 				return err

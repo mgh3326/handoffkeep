@@ -46,7 +46,7 @@ func (s *Store) deployLagStatusesMySQL(ctx context.Context, svcs []DeployService
 	}
 	defer release()
 	defer tx.Rollback(ctx)
-	lastDeploys, err := readLastSuccessfulDeploysMySQL(ctx, tx)
+	scan, err := readDeployScanMySQL(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +54,7 @@ func (s *Store) deployLagStatusesMySQL(ctx context.Context, svcs []DeployService
 		if _, dup := out[svc.Name]; dup {
 			continue
 		}
-		since, ok := lastDeploys[svc.Name]
+		since, ok := scan.boundary[svc.Name]
 		st, err := lagStatusMySQL(ctx, tx, svc, since, ok)
 		if err != nil {
 			return nil, err
@@ -79,7 +79,7 @@ func (s *Store) enqueueDeployLagNoticesMySQL(ctx context.Context, now time.Time)
 	if err != nil {
 		return 0, err
 	}
-	lastDeploys, err := readLastSuccessfulDeploysMySQL(ctx, tx)
+	scan, err := readDeployScanMySQL(ctx, tx)
 	if err != nil {
 		return 0, err
 	}
@@ -88,7 +88,7 @@ func (s *Store) enqueueDeployLagNoticesMySQL(ctx context.Context, now time.Time)
 		if !svc.Active {
 			continue
 		}
-		since, ok := lastDeploys[svc.Name]
+		since, ok := scan.boundary[svc.Name]
 		st, err := lagStatusMySQL(ctx, tx, svc, since, ok)
 		if err != nil {
 			return 0, err
@@ -96,7 +96,7 @@ func (s *Store) enqueueDeployLagNoticesMySQL(ctx context.Context, now time.Time)
 		if !st.Lagging {
 			continue
 		}
-		inserted, err := insertNotificationOutboxOnce(ctx, tx, OutboxKindDeployLag, "operator-desk", DeployLagNoticeEventID(svc.Name, now), DeployLagNoticeText(svc.Name, st.LagCount), now)
+		inserted, err := insertNotificationOutboxOnce(ctx, tx, OutboxKindDeployLag, "operator-desk", DeployLagNoticeEventID(svc.Name, now), DeployLagNoticeText(svc.Name, st.LagCount, since, scan.unreadableAfter(svc.Name)), now)
 		if err != nil {
 			return 0, err
 		}
@@ -107,27 +107,23 @@ func (s *Store) enqueueDeployLagNoticesMySQL(ctx context.Context, now time.Time)
 	return enqueued, tx.Commit(ctx)
 }
 
-// readLastSuccessfulDeploysMySQL is readProjectLastSuccessfulDeploys for
-// MySQL: the newest successful deploy per active service, keyed by service
-// name and by repo base name when no other service owns that name. Each prefix
-// pages newest-key-first until a page holds a success or the prefix runs out.
-func readLastSuccessfulDeploysMySQL(ctx context.Context, tx transaction) (map[string]time.Time, error) {
+// readDeployScanMySQL is readDeployScanTx for MySQL: the same boundaries and
+// unreadable records, read prefix by prefix. Each prefix pages newest-key-first
+// until a page holds a success or the prefix runs out.
+func readDeployScanMySQL(ctx context.Context, tx transaction) (lastDeployScan, error) {
 	all, err := listDeployServicesMySQL(ctx, tx)
 	if err != nil {
-		return nil, err
+		return lastDeployScan{}, err
 	}
-	var services []DeployService
-	serviceNames := map[string]bool{}
+	var services []deployScanService
 	for _, svc := range all {
 		if svc.Active {
-			services = append(services, svc)
-			serviceNames[svc.Name] = true
+			services = append(services, deployScanService{name: svc.Name, repo: svc.Repo, prefixes: svc.RecordPrefixes})
 		}
 	}
-	result := map[string]time.Time{}
-	byPrefix := map[string]*time.Time{}
+	byPrefix := map[string]deployPage{}
 	for _, svc := range services {
-		for _, prefix := range svc.RecordPrefixes {
+		for _, prefix := range svc.prefixes {
 			if _, done := byPrefix[prefix]; done {
 				continue
 			}
@@ -135,39 +131,26 @@ func readLastSuccessfulDeploysMySQL(ctx context.Context, tx transaction) (map[st
 			if i := strings.LastIndex(alias, "/"); i >= 0 {
 				alias = alias[i+1:]
 			}
-			names := []string{svc.Name}
-			if alias != svc.Name {
+			names := []string{svc.name}
+			if alias != svc.name {
 				names = append(names, alias)
 			}
-			newest, err := lastSuccessUnderPrefixMySQL(ctx, tx, prefix, names)
+			page, err := lastSuccessUnderPrefixMySQL(ctx, tx, prefix, names)
 			if err != nil {
-				return nil, err
+				return lastDeployScan{}, err
 			}
-			byPrefix[prefix] = newest
+			byPrefix[prefix] = page
 		}
 	}
-	for _, svc := range services {
-		var newest *time.Time
-		for _, prefix := range svc.RecordPrefixes {
-			if t := byPrefix[prefix]; t != nil && (newest == nil || t.After(*newest)) {
-				newest = t
-			}
-		}
-		if newest == nil {
-			continue
-		}
-		result[svc.Name] = *newest
-		if idx := strings.LastIndex(svc.Repo, "/"); idx >= 0 && idx+1 < len(svc.Repo) {
-			if base := svc.Repo[idx+1:]; !serviceNames[base] {
-				result[base] = *newest
-			}
-		}
-	}
-	return result, nil
+	return assembleDeployScan(services, byPrefix), nil
 }
 
-func lastSuccessUnderPrefixMySQL(ctx context.Context, tx transaction, prefix string, names []string) (*time.Time, error) {
+// lastSuccessUnderPrefixMySQL pages one prefix newest key first, through the
+// page that holds its newest success, and returns what it read: that success and
+// the unreadable records on the pages read.
+func lastSuccessUnderPrefixMySQL(ctx context.Context, tx transaction, prefix string, names []string) (deployPage, error) {
 	lo, hi := keyPrefixBounds(prefix)
+	var read deployPage
 	after := ""
 	for {
 		rs, err := tx.Query(ctx, `SELECT d.`+"`key`"+`,d.sha256,d.created_at,p.record,p.decoded,`+deployRecordBodyFallbackMySQL+
@@ -175,7 +158,7 @@ func lastSuccessUnderPrefixMySQL(ctx context.Context, tx transaction, prefix str
 			WHERE d.`+"`key`"+`>=? AND d.`+"`key`"+`<? AND (?='' OR d.`+"`key`"+`<?) ORDER BY d.`+"`key`"+` DESC LIMIT ?`,
 			lo, hi, after, after, lastSuccessPageSize)
 		if err != nil {
-			return nil, err
+			return deployPage{}, err
 		}
 		var docs []StoredDeployRecord
 		for rs.Next() {
@@ -185,7 +168,7 @@ func lastSuccessUnderPrefixMySQL(ctx context.Context, tx transaction, prefix str
 			var body *string
 			if err = rs.Scan(&doc.Key, &doc.SHA256, &doc.CreatedAt, &raw, &decoded, &body); err != nil {
 				rs.Close()
-				return nil, err
+				return deployPage{}, err
 			}
 			if body != nil {
 				doc = parseStoredDeployRecord(doc.Key, doc.SHA256, *body, doc.CreatedAt)
@@ -197,13 +180,16 @@ func lastSuccessUnderPrefixMySQL(ctx context.Context, tx transaction, prefix str
 		err = rs.Err()
 		rs.Close()
 		if err != nil {
-			return nil, err
+			return deployPage{}, err
 		}
-		if newest := newestSuccessDeploy(docs, names); newest != nil {
-			return newest, nil
+		page := readDeployPage(docs, names)
+		read.unreadable = append(read.unreadable, page.unreadable...)
+		if page.newest != nil {
+			read.newest = page.newest
+			return read, nil
 		}
 		if len(docs) < lastSuccessPageSize {
-			return nil, nil
+			return read, nil
 		}
 		after = docs[len(docs)-1].Key
 	}
