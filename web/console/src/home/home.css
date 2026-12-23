@@ -50,7 +50,7 @@
 /* Wide: the translation button sits at the row's end, clear of the ⋯ slot,
    and the link reserves the room it takes. */
 @media (min-width: 768px) {
-  .ha-item > .hk-translation-indicator { position: absolute; top: 50%; right: var(--hk-space-2); transform: translateY(-50%); }
+  .ha-item > .hk-translation-indicator { position: absolute; top: var(--hk-space-2); right: var(--hk-space-2); }
   .ha-item[data-action-task] > .hk-translation-indicator { right: var(--hk-space-12); }
   .ha-item:has(> .hk-translation-indicator) > .ha-row { padding-right: var(--hk-space-12); }
   .ha-item[data-action-task]:has(> .hk-translation-indicator) > .ha-row { padding-right: calc(var(--hk-space-20) + var(--hk-space-2)); }
