@@ -311,6 +311,14 @@
     flex-wrap: wrap;
   }
 
+  .ws-item-meta .ws-job {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
   .ws-item > .spawn-block {
     flex: 1 1 100%;
     grid-template-columns: max-content minmax(160px, 1fr);
