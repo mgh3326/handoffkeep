@@ -580,8 +580,6 @@ export function DecisionPage({ id }: { id: string }) {
         />
       )}
       {result && <ResultBadge result={result} raw={rawResult} />}
-      {/* Last in the article: the result badge sits in the scrollable content above this clearance. */}
-      <div className="decision-scroll-end" aria-hidden="true" />
     </article>
   );
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import DocView from "./DocView";
 
 const DOC_KEY = "tbls/oci/mysql/brewdial/doc";
@@ -88,6 +88,31 @@ describe("DocView schema.json beside a tbls doc", () => {
     });
     render(<DocView docKey={DOC_KEY} />);
     expect((await screen.findByRole("note")).textContent).toMatch(/schema.json을 확인하지 못했습니다/);
+  });
+
+  it("retries the sibling schema with the document and clears the old schema error", async () => {
+    fullView();
+    let docCalls = 0;
+    let schemaCalls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const parsed = new URL(url, "http://console.test");
+      if (parsed.pathname !== "/ui/api/board/doc") return new Response(JSON.stringify({ attachments: [], truncated: false }));
+      const key = parsed.searchParams.get("key") ?? "";
+      if (key === DOC_KEY && ++docCalls === 1) return new Response("{}", { status: 500 });
+      if (key === SCHEMA_KEY && ++schemaCalls === 1) return new Response("{}", { status: 500 });
+      const sha256 = key === DOC_KEY ? SHA_A : SHA_B;
+      return new Response(JSON.stringify(payload(key, sha256, key === SCHEMA_KEY ? { format: "unsupported", reason: "json", body: "{}" } : {})));
+    }));
+    render(<DocView docKey={DOC_KEY} />);
+    fireEvent.click(await screen.findByRole("button", { name: "다시 시도" }));
+    expect(await screen.findByRole("heading", { name: "Heading" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: SCHEMA_KEY }).getAttribute("href")).toBe(`/ui/doc/${SCHEMA_KEY}`);
+    expect(screen.getByText(/버전이 다릅니다/)).toBeTruthy();
+    expect(screen.getByText(SHA_A)).toBeTruthy();
+    expect(screen.getByText(SHA_B)).toBeTruthy();
+    expect(screen.queryByText(/schema.json을 확인하지 못했습니다/)).toBeNull();
+    expect(docCalls).toBe(2);
+    expect(schemaCalls).toBe(2);
   });
 
   it("does not look for a sibling on a document whose key does not end in /doc", async () => {

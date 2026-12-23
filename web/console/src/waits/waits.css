@@ -214,6 +214,22 @@ a.wt-row-title:hover {
   overflow-wrap: anywhere;
 }
 
+.wt-decision-link {
+  color: var(--hk-text-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (max-width: 767px), (hover: none) {
+  .wt-decision-link {
+    display: inline-flex;
+    align-items: center;
+    min-width: var(--hk-touch-height);
+    min-height: var(--hk-touch-height);
+    padding-inline: var(--hk-space-1);
+  }
+}
+
 .wt-answer {
   display: flex;
   flex-direction: column;
