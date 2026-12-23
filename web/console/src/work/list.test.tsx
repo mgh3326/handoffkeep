@@ -121,7 +121,11 @@ it("W14 uses the shared poller without overlapping requests", async () => {
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   const before = fetcher.mock.calls.length;
   await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
-  expect(fetcher.mock.calls.length).toBe(before + 1);
+  const refreshedCalls = fetcher.mock.calls.slice(before).map(([path]) => String(path));
+  const refreshedSets = refreshedCalls.filter(path => path.includes("/board/tasks")).map(path => new URL(path, "https://hk.test").searchParams.get("set"));
+  expect(refreshedSets).toEqual(["open", "closed"]);
+  expect(refreshedCalls.filter(path => path.includes("/inbox/state"))).toHaveLength(1);
+  expect(fetcher.mock.calls.length).toBe(before + 3);
   vi.useRealTimers();
 });
 
