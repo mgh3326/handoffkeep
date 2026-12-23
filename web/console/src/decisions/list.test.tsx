@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { DecisionList } from "./DecisionList";
 const item = {
   id: 42,
@@ -369,4 +369,74 @@ it("D4 a zero count is neutral, a non-zero one keeps its tab color", async () =>
   expect(nav.querySelector("[data-tab='overdue'] .decision-tab-count")?.getAttribute("data-zero")).toBe("true");
   expect(nav.querySelector("[data-tab='open'] .decision-tab-count")?.getAttribute("data-zero")).toBeNull();
   expect(rule('.decision-tab .decision-tab-count[data-zero="true"]')).toContain("var(--hk-badge-fill)");
+});
+
+// ---- hk 10049: 모두 확인 placement and the empty panel --------------------
+
+it("10049 모두 확인 sits at the right end of the 새 항목 divider when a row is new", async () => {
+  render(<DecisionList />);
+  const divider = (await screen.findByText("새 항목")).closest(".decision-divider")!;
+  const button = within(divider as HTMLElement).getByRole("button", { name: "모두 확인" });
+  expect(divider.textContent).toContain("새 항목");
+  expect(button).toBeTruthy();
+});
+
+it("10049 no 모두 확인 when every row is seen at its revision, and none on an empty list", async () => {
+  localStorage.setItem("hk-console:decisions-seen", JSON.stringify({ "42": 0 }));
+  const view = render(<DecisionList />);
+  await screen.findByRole("link", { name: /#42 Ship/ });
+  expect(screen.queryByRole("button", { name: "모두 확인" })).toBeNull();
+  view.unmount();
+  rows = [];
+  render(<DecisionList />);
+  await screen.findByText("기한이 지난 결정이 없어요");
+  expect(screen.queryByRole("button", { name: "모두 확인" })).toBeNull();
+});
+
+it("10049 모두 확인 sits alone right-aligned above the first row when only a revision changed", async () => {
+  localStorage.setItem("hk-console:decisions-seen", JSON.stringify({ "42": 0 }));
+  rows = [{ ...item, revision: 1 }];
+  render(<DecisionList />);
+  const row = await screen.findByRole("link", { name: /#42 Ship/ });
+  expect(await screen.findByText("새 revision")).toBeTruthy();
+  expect(screen.queryByText("새 항목")).toBeNull();
+  const button = screen.getByRole("button", { name: "모두 확인" });
+  const seenRow = button.closest(".decision-seen-row")!;
+  expect(seenRow).toBeTruthy();
+  expect(seenRow.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("10049 a press writes the same seen map, removes the button and focuses the current tab", async () => {
+  render(<DecisionList />);
+  await screen.findByRole("link", { name: /#42 Ship/ });
+  fireEvent.click(screen.getByRole("button", { name: "모두 확인" }));
+  expect(JSON.parse(localStorage.getItem("hk-console:decisions-seen") ?? "{}")).toEqual({ "42": 0 });
+  await waitFor(() => expect(screen.queryByRole("button", { name: "모두 확인" })).toBeNull());
+  expect(document.activeElement).toBe(document.querySelector(".decision-tab[aria-current='page']"));
+});
+
+it("10049 from 1024px the panel shows one muted line until a decision is chosen", async () => {
+  render(<DecisionList />);
+  await screen.findByRole("link", { name: /#42 Ship/ });
+  expect(screen.getByText("왼쪽에서 결정을 고르면 여기에 열립니다.")).toBeTruthy();
+});
+
+it("10049 the panel line hides with a selection, an empty list or a failed read", async () => {
+  const hint = "왼쪽에서 결정을 고르면 여기에 열립니다.";
+  sessionStorage.setItem("hk-decisions:selected", "42");
+  const selected = render(<DecisionList />);
+  await screen.findByRole("heading", { name: "Ship?" });
+  expect(screen.queryByText(hint)).toBeNull();
+  selected.unmount();
+  sessionStorage.clear();
+  rows = [];
+  const empty = render(<DecisionList />);
+  await screen.findByText("기한이 지난 결정이 없어요");
+  expect(screen.queryByText(hint)).toBeNull();
+  empty.unmount();
+  rows = [item];
+  vi.mocked(fetch).mockRejectedValue(new Error("offline"));
+  render(<DecisionList />);
+  await screen.findByText("불러오지 못함");
+  expect(screen.queryByText(hint)).toBeNull();
 });
