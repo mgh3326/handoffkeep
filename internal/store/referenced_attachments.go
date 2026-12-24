@@ -21,6 +21,24 @@ const (
 	referencedGroupLimit = 100
 )
 
+// OwnAttachmentLimit caps the files a task's or a document's own list returns,
+// newest first. The console's own list and the referenced-file exclusion both
+// read it through OwnAttachments, so the two cannot drift apart.
+const OwnAttachmentLimit = 100
+
+// OwnAttachments returns the first OwnAttachmentLimit files of one holder, in
+// ListAttachments' order, and whether the holder has more.
+func (s *Store) OwnAttachments(ctx context.Context, refKind, refID string) ([]Attachment, bool, error) {
+	rows, err := s.ListAttachments(ctx, refKind, refID, OwnAttachmentLimit+1)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(rows) > OwnAttachmentLimit {
+		return rows[:OwnAttachmentLimit], true, nil
+	}
+	return rows, false, nil
+}
+
 // ReferencedAttachment is one file a request points at. Cited is true when the
 // request's body names its content address.
 type ReferencedAttachment struct {
@@ -105,19 +123,25 @@ func (s *Store) ReferencedAttachments(ctx context.Context, request Task) (Refere
 	shas, more := citedSHAs(body, referencedSHALimit)
 	out.Truncated = out.Truncated || more
 
+	// The files the request's own list returns are on its page, so the groups
+	// leave out exactly those, cited or not. Any other file the request holds is
+	// read as if the request held none of it: its holder is dropped here.
+	own, _, err := s.OwnAttachments(ctx, "task", strconv.FormatInt(request.ID, 10))
+	if err != nil {
+		return out, err
+	}
+	ownSHAs := make([]string, len(own))
+	for i, a := range own {
+		ownSHAs[i] = a.SHA256
+	}
 	cited, holders, err := s.citedHolders(ctx, shas)
 	if err != nil {
 		return out, err
 	}
-	// A cited file the request holds itself is already on its page.
-	var excluded []string
-	cited = slices.DeleteFunc(cited, func(a Attachment) bool {
-		if !slices.Contains(holders[a.SHA256], request.ID) {
-			return false
-		}
-		excluded = append(excluded, a.SHA256)
-		return true
-	})
+	for sha, ids := range holders {
+		holders[sha] = slices.DeleteFunc(ids, func(id int64) bool { return id == request.ID })
+	}
+	cited = slices.DeleteFunc(cited, func(a Attachment) bool { return slices.Contains(ownSHAs, a.SHA256) })
 
 	lookup := slices.Clone(named)
 	for _, a := range cited {
@@ -158,7 +182,7 @@ func (s *Store) ReferencedAttachments(ctx context.Context, request Task) (Refere
 			rest = append(rest, id)
 		}
 	}
-	files, err := s.referencedTaskFiles(ctx, append(slices.Clone(first), rest...), shas, excluded)
+	files, err := s.referencedTaskFiles(ctx, append(slices.Clone(first), rest...), shas, ownSHAs)
 	if err != nil {
 		return out, err
 	}

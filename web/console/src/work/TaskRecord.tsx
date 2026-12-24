@@ -264,7 +264,10 @@ export function TaskRecord({ id }: { id: number }) {
     {docRefs.map(d => <DocRow key={`ref:${d.key}`} doc={d} reference />)}
   </> : <p>기록 없음</p> });
   const referencedCount = referenced?.groups.reduce((sum, group) => sum + group.attachments.length, 0);
-  specs.push({ title: "첨부", count: attachmentsLoaded && !attachmentsError && referencedCount !== undefined ? attachments.length + referencedCount : undefined, truncated: attachmentsTruncated, children: <>
+  // A truncated answer with no file leaves the total unknown: no count, so the
+  // section opens instead of reading as 0.
+  const referencedUnknown = referenced?.truncated === true && referencedCount === 0;
+  specs.push({ title: "첨부", count: attachmentsLoaded && !attachmentsError && referencedCount !== undefined && !referencedUnknown ? attachments.length + referencedCount : undefined, truncated: attachmentsTruncated, children: <>
     {attachmentsError ? <p role="alert">첨부를 불러오지 못했습니다.</p> : !attachmentsLoaded ? <p role="status">첨부 불러오는 중…</p> : <TaskAttachments attachments={attachments} />}
     {referencedError && <p role="alert">가리키는 작업의 파일을 불러오지 못했습니다.</p>}
     {referenced && <ReferencedFiles key={id} referenced={referenced} />}

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import type { BoardTask, ReferencedAttachment } from "../shared/boardTypes";
+import { STORAGE_KEYS } from "../shared/storage";
 import { TaskRecord } from "./TaskRecord";
 
 const task: BoardTask = { id: 101, title: "Review request", lane: "x", kind: "verify", state: "backlog", priority: 2, created_by: "operator", created_at: "2026-11-05T00:00:00Z", updated_at: "2026-11-05T01:00:00Z", refs: {}, project: "a" };
@@ -137,5 +138,41 @@ describe("files a service request points at", () => {
     expect(screen.queryByRole("heading", { name: HEADING })).toBeNull();
     expect(screen.queryByLabelText("run.mp4")).toBeNull();
     expect(within(section()).getByText("1건")).toBeTruthy();
+  });
+});
+
+describe("an answer with no file", () => {
+  afterEach(() => { localStorage.removeItem(STORAGE_KEYS.taskSections); });
+
+  it("opens the section and shows no count when more tasks are named", async () => {
+    stub(() => json({ groups: [], truncated: true }), []);
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByText("가리키는 작업이 더 있습니다")).toBeTruthy();
+    expect(section().open).toBe(true);
+    expect(section().querySelector(".work-section-count")).toBeNull();
+  });
+
+  it("starts closed and shows 0 when the answer is complete and empty", async () => {
+    stub(() => json({ groups: [], truncated: false }), []);
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByText("첨부 없음")).toBeTruthy();
+    expect(section().open).toBe(false);
+    expect(within(section()).getByText("0건")).toBeTruthy();
+  });
+
+  it("keeps a saved closed choice for a truncated empty answer", async () => {
+    localStorage.setItem(STORAGE_KEYS.taskSections, JSON.stringify({ 첨부: false }));
+    stub(() => json({ groups: [], truncated: true }), []);
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByText("가리키는 작업이 더 있습니다")).toBeTruthy();
+    expect(section().open).toBe(false);
+  });
+
+  it("keeps a saved open choice for a complete empty answer", async () => {
+    localStorage.setItem(STORAGE_KEYS.taskSections, JSON.stringify({ 첨부: true }));
+    stub(() => json({ groups: [], truncated: false }), []);
+    render(<TaskRecord id={101} />);
+    expect(await screen.findByText("첨부 없음")).toBeTruthy();
+    expect(section().open).toBe(true);
   });
 });
