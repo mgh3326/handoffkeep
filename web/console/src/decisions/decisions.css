@@ -206,67 +206,185 @@
 
 /* ---- Detail -------------------------------------------------------------- */
 .decision-page .decision-back {
+  display: inline-flex;
+  align-items: center;
   gap: var(--hk-space-1);
   color: var(--hk-text-secondary);
+  font-size: var(--hk-type-row);
+  font-weight: var(--hk-weight-medium);
   text-decoration: none;
 }
 .decision-back-icon {
   transform: rotate(90deg);
+  font-size: var(--hk-icon-size);
+}
+/* The list is beside the detail from 1024px: the back link has no job. */
+.decision-panel .decision-back {
+  display: none;
+}
+.decision-head {
+  display: grid;
+  gap: var(--hk-space-1);
+}
+.decision-title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hk-space-1) var(--hk-space-2);
+  margin: 0;
+  color: var(--hk-text-muted);
+  font: var(--hk-weight-medium) var(--hk-type-meta) / var(--hk-line-meta) var(--hk-font-ui);
+}
+.decision-number {
+  color: var(--hk-text-secondary);
+  font-weight: var(--hk-weight-strong);
 }
 .decision-state {
-  margin: 0 0 var(--hk-space-2);
+  display: inline-flex;
+  max-width: 100%;
+}
+.decision-state .hk-chip {
+  white-space: normal;
+  word-break: keep-all;
 }
 .decision-result {
   white-space: normal;
   overflow-wrap: anywhere;
 }
 .decision-ref {
+  min-width: 0;
   color: var(--hk-text-muted);
   font: var(--hk-weight-normal) var(--hk-type-meta) / var(--hk-line-meta) var(--hk-font-ui);
+  overflow-wrap: anywhere;
+}
+.decision-question-heading {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--hk-space-2);
+  margin-top: var(--hk-space-1);
 }
 .decision-page .decision-question {
-  margin: var(--hk-space-4) 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
   color: var(--hk-text-heading);
   font-size: var(--hk-type-page);
   line-height: var(--hk-line-page);
   font-weight: var(--hk-weight-strong);
+  word-break: keep-all;
 }
+.hk-detail-original {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hk-space-1);
+  min-height: var(--hk-touch-height);
+  min-width: var(--hk-touch-height);
+  padding: 0 var(--hk-space-2);
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-radius: var(--hk-radius-control);
+  background: transparent;
+  color: var(--hk-text-secondary);
+  font-size: var(--hk-type-caption);
+  line-height: var(--hk-leading-caption);
+  font-weight: var(--hk-weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.hk-detail-original:hover {
+  color: var(--hk-text-primary);
+}
+.hk-detail-original:focus-visible {
+  outline: var(--hk-focus-width) solid var(--hk-focus);
+  outline-offset: var(--hk-focus-offset);
+}
+.hk-detail-original .hk-icon {
+  font-size: var(--hk-type-caption);
+  color: var(--hk-text-muted);
+}
+.decision-question-fields {
+  display: grid;
+  gap: var(--hk-space-2);
+  margin: var(--hk-space-4) 0;
+}
+.decision-question-fields > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: var(--hk-space-2);
+}
+.decision-question-fields dt {
+  color: var(--hk-text-secondary);
+}
+.decision-question-fields dd {
+  margin: 0;
+  min-width: 0;
+}
+.decision-question-fields ul {
+  margin: 0;
+  padding-inline-start: var(--hk-space-4);
+}
+.decision-long-id summary {
+  min-height: 0;
+}
+/* Due box and the no-answer rule sit directly above the options (hk 10404). */
 .decision-meta {
   display: grid;
   gap: var(--hk-space-1);
-  margin: var(--hk-space-4) 0;
-  padding: var(--hk-space-3);
+  margin: var(--hk-space-2) 0;
+  padding: var(--hk-space-2) var(--hk-space-3);
   border: var(--hk-border-width) solid var(--hk-border-subtle);
   border-radius: var(--hk-radius-card);
   background: var(--hk-surface-1);
   color: var(--hk-text-secondary);
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
 }
 .decision-meta p {
   margin: 0;
+  word-break: keep-all;
 }
-/* Options are large choices: a ring mark that fills with a check when picked
- * (so the pick never rides on color alone), the number key, the label and the
- * chips for the recommended and default options. Each option is a card that
- * also holds the pictures and videos it is compared by (hk 4788): one column
- * on a phone, equal-width columns on a wide screen. */
+.decision-meta p:first-child {
+  color: var(--hk-text-primary);
+  font-weight: var(--hk-weight-strong);
+}
+/* Option columns are automatic with at least 200px each; picture options use
+ * two columns, and one column below 360px (hk 10404, #15, #26). */
 .decision-options {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--hk-space-3);
-  margin: var(--hk-space-4) 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: var(--hk-space-2);
+  margin: var(--hk-space-3) 0;
   padding: 0;
   list-style: none;
+  align-items: stretch;
+}
+.decision-options--pics {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+@media (max-width: 359.98px) {
+  .decision-options--pics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.decision-options > li {
+  display: grid;
+  min-width: 0;
 }
 .decision-option-card {
   display: grid;
-  gap: var(--hk-space-2);
+  gap: var(--hk-space-1);
   align-content: start;
-  padding: var(--hk-space-4);
+  min-width: 0;
+  padding: var(--hk-space-2) var(--hk-space-3);
   background: var(--hk-surface-1);
   color: var(--hk-text-primary);
   border: var(--hk-border-width) solid var(--hk-border-control);
   border-radius: var(--hk-radius-card);
   transition: background-color var(--hk-motion-fast);
+}
+.decision-option-card--media {
+  padding: var(--hk-space-2);
 }
 .decision-option-card[data-answerable="true"]:hover {
   background: var(--hk-surface-2);
@@ -276,9 +394,30 @@
   border-color: var(--hk-text-heading);
   box-shadow: inset 0 0 0 var(--hk-border-width) var(--hk-text-heading);
 }
-.decision-option-card--readonly {
+.decision-option-card--readonly,
+.decision-options-readonly .decision-option-card {
   color: var(--hk-text-secondary);
   border-color: var(--hk-border-subtle);
+}
+.decision-options-readonly .decision-option-card[data-selected="true"] {
+  background: var(--hk-surface-2);
+  border-color: var(--hk-text-heading);
+  box-shadow: inset 0 0 0 var(--hk-border-width) var(--hk-text-heading);
+  color: var(--hk-text-primary);
+}
+.decision-option-card--media[role="radio"] {
+  cursor: pointer;
+}
+.decision-option-card--media[role="radio"]:focus-visible {
+  outline: var(--hk-focus-width) solid var(--hk-focus);
+  outline-offset: var(--hk-focus-offset);
+}
+.decision-option {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--hk-space-1);
+  min-width: 0;
 }
 .decision-option-key {
   display: inline-grid;
@@ -294,8 +433,9 @@
 }
 .decision-options button {
   display: flex;
-  align-items: center;
-  gap: var(--hk-space-3);
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--hk-space-1);
   width: 100%;
   min-height: var(--hk-touch-height);
   padding: 0;
@@ -308,33 +448,129 @@
 .decision-options button:disabled {
   cursor: default;
 }
-.decision-options .decision-option {
+.decision-option-top {
   display: flex;
   align-items: center;
-  gap: var(--hk-space-3);
+  gap: var(--hk-space-2);
+  min-height: var(--hk-space-6);
 }
 .decision-option-mark {
   display: grid;
   place-items: center;
   flex: none;
-  width: var(--hk-space-5);
-  height: var(--hk-space-5);
+  margin-left: auto;
+  width: var(--hk-space-6);
+  height: var(--hk-space-6);
   border: 2px solid var(--hk-border-control);
   border-radius: var(--hk-radius-pill);
-  font-size: var(--hk-type-row);
+  font-size: var(--hk-type-caption);
+  color: var(--hk-surface-0);
 }
 .decision-option-card[data-selected="true"] .decision-option-mark {
   background: var(--hk-text-heading);
   border-color: var(--hk-text-heading);
-  color: var(--hk-surface-0);
 }
-.decision-option-body {
+.decision-option-label {
+  font-size: var(--hk-type-body-sm);
+  line-height: var(--hk-line-section);
+  font-weight: var(--hk-weight-strong);
+  color: var(--hk-text-heading);
+  word-break: keep-all;
+}
+.decision-option-card--media .decision-option-label {
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
+}
+/* Picture options: key and radio, picture, label, chips, caption (hk 10404). */
+.decision-page .decision-pic-link {
   display: grid;
-  gap: var(--hk-space-1);
-  min-width: 0;
+  place-items: center;
+  min-height: var(--hk-touch-height);
+  border-radius: var(--hk-radius-control);
 }
-/* The pictures and videos of one option, in the order the requester gave
- * them. A phone shows one column, so a long card keeps its key in view. */
+.decision-pic-fig {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--hk-media-thumb-height);
+  padding: var(--hk-space-1);
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-radius: var(--hk-radius-control);
+  background: var(--hk-surface-0);
+  overflow: hidden;
+}
+.decision-pic-fig img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: calc(var(--hk-media-thumb-height) - var(--hk-space-3));
+  object-fit: contain;
+}
+.decision-pic-fallback {
+  color: var(--hk-text-muted);
+  font-size: var(--hk-type-caption);
+  line-height: var(--hk-leading-caption);
+  text-align: center;
+}
+.decision-pic-video {
+  margin: 0;
+}
+.decision-pic-video video {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  max-height: var(--hk-media-thumb-height);
+  object-fit: contain;
+  background: var(--hk-surface-0);
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-radius: var(--hk-radius-control);
+}
+.decision-pic-desc {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--hk-space-1);
+  min-height: var(--hk-touch-height);
+}
+.decision-pic-cap {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--hk-text-secondary);
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+.decision-pic-big {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hk-space-1);
+  min-height: var(--hk-touch-height);
+  min-width: var(--hk-touch-height);
+  padding: 0 var(--hk-space-1);
+  color: var(--hk-text-secondary);
+  font-size: var(--hk-type-caption);
+  line-height: var(--hk-leading-caption);
+  font-weight: var(--hk-weight-medium);
+  white-space: nowrap;
+}
+.decision-pic-big .hk-icon {
+  font-size: var(--hk-type-caption);
+  color: var(--hk-text-muted);
+}
+.decision-option-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hk-touch-height);
+  color: var(--hk-text-secondary);
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
+}
 .decision-option-media {
   display: grid;
   gap: var(--hk-space-2);
@@ -362,20 +598,87 @@
   color: var(--hk-text-secondary);
   font: var(--hk-weight-normal) var(--hk-type-caption)/var(--hk-leading-caption) var(--hk-font-ui);
 }
-@media (max-width: 767.98px) {
-  /* Only a card with media is long enough to need its key pinned; elsewhere
-   * the sticky key would slide over the chips. */
-  .decision-option-card:has(.decision-option-media) .decision-option-key {
-    position: sticky;
-    top: var(--hk-space-1);
-    z-index: 1;
-  }
+/* Project and task state move below the options (hk 10404, #8). */
+.decision-task-link {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--hk-space-1);
+  min-height: var(--hk-touch-height);
+  margin: var(--hk-space-3) 0 0;
+  color: var(--hk-text-secondary);
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
+  word-break: keep-all;
 }
-@media (min-width: 1024px) {
-  .decision-options {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
-    align-items: start;
-  }
+.decision-task-link a {
+  min-width: 0;
+  color: var(--hk-text-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--hk-border-control);
+  overflow-wrap: anywhere;
+}
+.decision-task-link .hk-icon {
+  flex: none;
+  font-size: var(--hk-type-caption);
+  color: var(--hk-text-muted);
+}
+.decision-task-state {
+  display: flex;
+  align-items: center;
+  gap: var(--hk-space-2);
+  margin: var(--hk-space-1) 0 0;
+  color: var(--hk-text-secondary);
+  font-size: var(--hk-type-caption);
+  line-height: var(--hk-leading-caption);
+}
+.decision-closed-note {
+  display: grid;
+  gap: var(--hk-space-1);
+  margin-top: var(--hk-space-3);
+  padding: var(--hk-space-3);
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-radius: var(--hk-radius-card);
+  background: var(--hk-surface-1);
+}
+.decision-closed-title {
+  display: flex;
+  align-items: center;
+  gap: var(--hk-space-2);
+  margin: 0;
+  color: var(--hk-text-primary);
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
+  font-weight: var(--hk-weight-strong);
+}
+.decision-closed-title .hk-icon {
+  font-size: var(--hk-type-section);
+  color: var(--hk-text-secondary);
+}
+.decision-closed-desc {
+  margin: 0;
+  color: var(--hk-text-secondary);
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
+  word-break: keep-all;
+}
+.decision-closed-note a {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  min-height: var(--hk-touch-height);
+  color: var(--hk-text-heading);
+  font-size: var(--hk-type-row);
+  font-weight: var(--hk-weight-medium);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.decision-uncleaned {
+  margin: var(--hk-space-3) 0 0;
+  color: var(--hk-text-secondary);
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
 }
 .decision-recommendation,
 .decision-unverified,
@@ -401,21 +704,45 @@
 }
 .decision-memo {
   display: grid;
-  gap: var(--hk-space-1);
+  gap: var(--hk-space-2);
   margin: var(--hk-space-4) 0;
   color: var(--hk-text-secondary);
-  font-weight: var(--hk-weight-medium);
+  font-size: var(--hk-type-caption);
+  line-height: var(--hk-leading-caption);
+  font-weight: var(--hk-weight-strong);
 }
 .decision-page textarea {
   display: block;
   box-sizing: border-box;
   width: 100%;
   min-height: var(--hk-touch-height);
+  padding: var(--hk-space-2) var(--hk-space-3);
   background: var(--hk-input-fill);
+  color: var(--hk-text-primary);
+  font-family: var(--hk-font-ui);
+  font-size: var(--hk-type-body);
+  line-height: var(--hk-leading-body);
+  resize: none;
+}
+.decision-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-half);
+  padding: var(--hk-space-2) 0;
+  border-top: var(--hk-border-width) solid var(--hk-border-subtle);
+}
+.decision-history-item:first-of-type {
+  border-top: 0;
+}
+.decision-history-main {
   color: var(--hk-text-primary);
   font-size: var(--hk-type-row);
   line-height: var(--hk-line-row);
-  resize: vertical;
+}
+.decision-history-sub {
+  color: var(--hk-text-muted);
+  font-size: var(--hk-type-meta);
+  line-height: var(--hk-line-meta);
 }
 .decision-page button {
   min-height: var(--hk-touch-height);
@@ -443,67 +770,217 @@
   display: inline-flex;
   align-items: center;
 }
+
+/* ---- Confirm sheet ------------------------------------------------------- */
 .decision-scrim {
   position: fixed;
   inset: 0;
   background: var(--hk-scrim);
   display: flex;
-  align-items: end;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
   z-index: var(--hk-z-modal);
 }
 .decision-sheet {
-  background: var(--hk-surface-2);
-  border-top: var(--hk-border-width) solid var(--hk-border-control);
-  border-radius: var(--hk-radius-card) var(--hk-radius-card) 0 0;
-  padding: var(--hk-space-6);
+  display: flex;
+  flex-direction: column;
   width: min(100%, var(--hk-reading-width));
+  max-height: calc(100dvh - var(--hk-space-16));
   box-sizing: border-box;
+  background: var(--hk-surface-2);
+  border-top: var(--hk-border-width) solid var(--hk-border-strong);
+  border-radius: var(--hk-radius-card) var(--hk-radius-card) 0 0;
+  overflow: hidden;
+}
+.decision-sheet-head {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-1);
+  padding: var(--hk-space-4) var(--hk-space-4) var(--hk-space-2);
+}
+.decision-sheet-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--hk-space-1) var(--hk-space-2);
+}
+.decision-sheet-title h2 {
+  margin: 0 auto 0 0;
+  color: var(--hk-text-heading);
+  font-size: var(--hk-type-page);
+  line-height: var(--hk-line-page);
+  font-weight: var(--hk-weight-strong);
+}
+.decision-sheet-ref {
+  min-width: 0;
+  color: var(--hk-text-muted);
+  font: var(--hk-weight-normal) var(--hk-type-meta)/var(--hk-line-meta) var(--hk-font-mono);
+  overflow-wrap: anywhere;
+}
+.decision-sheet-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--hk-space-2);
+}
+.decision-sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-3);
+  padding: 0 var(--hk-space-4) var(--hk-space-2);
+}
+.decision-sheet-block {
+  display: grid;
+  gap: var(--hk-space-1);
+}
+.decision-sheet-label {
+  display: block;
+  color: var(--hk-text-muted);
+  font-size: var(--hk-type-meta);
+  line-height: var(--hk-line-meta);
+  font-weight: var(--hk-weight-strong);
+}
+.decision-sheet-pick {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: var(--hk-space-2);
+  padding: var(--hk-space-2) var(--hk-space-3);
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-radius: var(--hk-radius-control);
+  background: var(--hk-surface-1);
+}
+.decision-sheet-pick .decision-option-key {
+  flex: none;
+  margin-top: var(--hk-space-half);
+}
+.decision-sheet-pick .hk-chip {
+  flex: none;
+}
+.decision-sheet-answer {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--hk-text-heading);
+  font-size: var(--hk-type-body-sm);
+  line-height: var(--hk-line-section);
+  font-weight: var(--hk-weight-strong);
+  word-break: keep-all;
+}
+.decision-sheet-question,
+.decision-sheet-memo {
+  margin: 0;
+  padding: var(--hk-space-2) var(--hk-space-3);
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-radius: var(--hk-radius-control);
+  background: var(--hk-surface-1);
+  color: var(--hk-text-primary);
+  font-size: var(--hk-type-body-sm);
+  line-height: var(--hk-line-section);
+  white-space: pre-wrap;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.decision-sheet-memo {
+  color: var(--hk-text-secondary);
+}
+.decision-sheet-note {
+  margin: 0;
+  color: var(--hk-text-secondary);
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
+  word-break: keep-all;
 }
 .decision-sheet button {
   min-height: var(--hk-touch-height);
 }
 .decision-actions {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   gap: var(--hk-space-2);
+  padding: var(--hk-space-2) var(--hk-space-4) var(--hk-space-4);
+  background: var(--hk-surface-2);
 }
+.decision-actions .hk-button--primary {
+  flex: 1 1 auto;
+}
+
+/* ---- Answer bar ---------------------------------------------------------- */
 .decision-cta {
   position: sticky;
   z-index: 2;
-  /* Sits on top of the tab bar; the bar's height is the shell's one token. */
-  bottom: calc(var(--hk-shell-nav-height) + var(--hk-space-2));
+  /* Above the phone tab bar; zero at 768px up where no bar is drawn. */
+  bottom: var(--hk-shell-nav-height);
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--hk-space-2);
-  margin-top: var(--hk-space-4);
-  padding: var(--hk-space-3);
-  border: var(--hk-border-width) solid var(--hk-border-subtle);
-  border-radius: var(--hk-radius-card);
+  flex-wrap: wrap;
+  gap: var(--hk-space-3);
+  margin: var(--hk-space-4) calc(var(--hk-space-4) * -1) 0;
+  padding: var(--hk-space-3) var(--hk-space-4);
+  border-top: var(--hk-border-width) solid var(--hk-border-subtle);
   background: var(--hk-surface-1);
+}
+.decision-cta-state {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-half);
+}
+.decision-cta-line1 {
+  color: var(--hk-text-secondary);
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
+  font-weight: var(--hk-weight-strong);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.decision-cta-line1[data-chosen="true"] {
+  color: var(--hk-text-heading);
+}
+.decision-cta-line2 {
+  color: var(--hk-text-muted);
+  font-size: var(--hk-type-meta);
+  line-height: var(--hk-line-meta);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.decision-cta .decision-answer {
+  flex: none;
+  min-width: 112px;
 }
 .decision-cta p {
   flex: 1 0 100%;
   margin: 0;
 }
-.decision-cta .decision-answer {
-  flex: 1 1 auto;
+html:has(.decision-cta) {
+  scroll-padding-bottom: calc(var(--hk-shell-nav-height) + 96px);
 }
-/* Below 1024px the answer bar is sticky and needs the scroll room; from
- * 1024px it is static and html keeps the shell's padding (none). */
-@media (max-width: 1023.98px) {
+@media (max-width: 767.98px) {
   html:has(.decision-cta) {
-    /* Keeps an anchored option clear of the answer bar, which is about 160px tall. */
     scroll-padding-bottom: calc(var(--hk-shell-nav-height) + 160px);
+  }
+  /* While the memo has focus the answer bar and the bottom menu get out of
+   * the way of the keyboard (hk 10404, #10). */
+  html.decision-memo-focus {
+    --hk-shell-nav-height: 0px;
+    scroll-padding-bottom: 0;
+  }
+  html.decision-memo-focus .hk-shell-nav,
+  html.decision-memo-focus .decision-cta {
+    display: none;
   }
 }
 @media (min-width: 768px) {
   .decision-list .decision-tab {
     min-height: var(--hk-control-height);
-  }
-  .decision-cta .decision-answer {
-    flex: 0 0 auto;
   }
 }
 @media (max-width: 767.98px) {
@@ -530,9 +1007,6 @@
     font-size: var(--hk-type-meta);
     line-height: var(--hk-line-meta);
   }
-  .decision-cta {
-    position: static;
-  }
 }
 
 .decision-translation-row { position: relative; }
@@ -543,18 +1017,3 @@
 @media (max-width: 767px) {
   .decision-list .decision-summary { overflow: hidden; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: var(--hk-line-row); }
 }
-
-.decision-question-heading { display: flex; align-items: baseline; gap: var(--hk-space-2); }
-.hk-detail-original { flex: none; border: 0; background: transparent; color: var(--hk-text-muted); font-size: var(--hk-type-meta); padding: var(--hk-space-1); cursor: pointer; }
-.hk-detail-original:hover { color: var(--hk-text-primary); text-decoration: underline; }
-.hk-detail-original:focus-visible { outline: var(--hk-focus-width) solid var(--hk-focus); outline-offset: var(--hk-focus-offset); }
-
-.decision-question-heading { flex-wrap: wrap; }
-.decision-question-fields { display: grid; gap: var(--hk-space-2); margin: var(--hk-space-4) 0; }
-.decision-question-fields > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--hk-space-2); }
-.decision-question-fields dt { color: var(--hk-text-secondary); }
-.decision-question-fields dd { margin: 0; min-width: 0; }
-.decision-question-fields ul { margin: 0; padding-inline-start: var(--hk-space-4); }
-.decision-long-id summary { min-height: 0; }
-.decision-options-readonly .decision-option-card { border-color: var(--hk-border-subtle); }
-.decision-options-readonly [aria-current="true"] .decision-option-mark { background: var(--hk-text-heading); border-color: var(--hk-text-heading); color: var(--hk-surface-0); }
