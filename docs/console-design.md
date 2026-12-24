@@ -154,14 +154,38 @@ lane, new revision and age. Each tab has its own empty state with a
 link to the next useful tab; from 1024px a selected row opens the decision in a
 side panel.
 
-The decision page shows the record state chip, `결정 #id`, the project/lane and
-task link, the request id, revision and answer policy, then the full question.
-Options are large `role="radio"` cards with a numbered label, a 권장 chip on the
-recommended option and a 미응답 시 기본값 chip on the default; a free-text memo
-appears when the request allows it. A deadline/default-action box, 맥락 and 이력
-disclosures, and the 답변 확인 call to action follow. Confirming opens
-`ConfirmSheet`; the result is a `ResultBadge`, and a failed or unconfirmed send
-keeps the selection and its error.
+The decision page's question is its only `h1`. Above it, one small line carries
+the decision number, the state chip, the request id, revision and answer policy;
+원문 보기 sits beside the question only when the decision has a translation.
+The due box and the 답이 없으면 rule sit directly above the options, and an
+overdue box adds `<n>시간 경과 · 기본값 미적용`. Options are `role="radio"` cards
+in automatic columns of at least 200px: a text card carries the key, chips,
+radio mark and numbered label; a picture card orders key and radio, picture
+(`contain` at `--hk-media-thumb-height`), label, chips and caption, with a
+크게 보기 link on a 44px target. Picture options use two columns (one below
+360px), and a picture that fails to load is replaced by a text line while the
+option stays selectable. Project, task link and task state follow the options;
+an answered or closed decision renders read-only options (the chosen one marked,
+the rest with a light border and no radio) and the reason it cannot be answered
+here — 답변됨, 대체됨 with a link to the new decision, 다른 곳에서 답함 when the
+record is answered elsewhere, 이 페이지에서 답할 수 없음 for a record without a
+request that is still open, or the existing closed/unknown text. The history
+disclosure puts state and time on separate lines.
+
+A sticky answer bar sits above the phone tab bar and aligns to the reading
+column at 1440px. Before a choice it reads 선택지 N개 중 아직 고르지 않음 with
+the answer button off; after a choice it names the chosen key and the first
+line of its label, plus 메모 있음 when a memo is written. A memo alone enables
+the button when the request allows free answers. While the memo has focus on a
+narrow screen the answer bar and bottom menu hide and the memo text is 16px.
+Confirming opens `ConfirmSheet`: the chosen option's own chips (권장,
+미응답 시 기본값 or none), the full question, the full memo or 없음, the state
+chip, the direct-answer note and 보낸 뒤에는 이 화면에서 답을 바꿀 수 없습니다.
+Only 수정 and 답변 보내기 remain; Escape does what 수정 does and keeps the
+choice and memo, focus starts on 수정, is trapped in the sheet and returns to
+the answer button, and only the body scrolls. The result is a `ResultBadge`; a
+changed revision discards the sheet and says so, and a failed or unconfirmed
+send keeps the selection and its error.
 
 ## Deploys — `/ui/deploys`
 

@@ -103,8 +103,8 @@ it("B1 each option is a card with its pictures and videos in place", async () =>
   const picture = screen.getByAltText("approach") as HTMLImageElement;
   expect(picture.getAttribute("src")).toBe(`/ui/files/${image}?inline=1`);
   expect(
-    within(screen.getByRole("radio", { name: /2A left at the signal/ })).queryByRole("img"),
-  ).toBeNull();
+    within(screen.getByRole("radio", { name: /2A left at the signal/ })).getByRole("img"),
+  ).toBe(picture);
   const clip = document.querySelector(".decision-option-card[data-option-key='B'] video");
   expect(clip?.getAttribute("src")).toBe(`/ui/files/${video}?inline=1`);
   expect(clip?.hasAttribute("controls")).toBe(true);
@@ -112,19 +112,29 @@ it("B1 each option is a card with its pictures and videos in place", async () =>
   expect(screen.getByText("key manoeuvre")).toBeTruthy();
 });
 
-it("B2 options sit side by side on a wide screen and one per row on a phone", () => {
+it("B2 options use automatic columns of at least 200px and picture options two columns", () => {
   expect(block(".decision-options {")).toContain(
-    "grid-template-columns: minmax(0, 1fr)",
+    "grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr))",
+  );
+  expect(block(".decision-options--pics {")).toContain(
+    "grid-template-columns: repeat(2, minmax(0, 1fr))",
   );
   const text = css();
-  const wide = text.slice(text.indexOf("@media (min-width: 1024px)"));
-  expect(wide).toContain("repeat(auto-fit, minmax(min(100%, 220px), 1fr))");
-  const narrow = text.slice(text.indexOf("@media (max-width: 767.98px)"));
-  const stickyAt = narrow.indexOf(".decision-option-key {");
-  expect(stickyAt).toBeGreaterThanOrEqual(0);
-  expect(narrow.slice(stickyAt, narrow.indexOf("}", stickyAt))).toContain(
-    "position: sticky",
+  expect(text).toContain("@media (max-width: 359.98px)");
+  expect(text).toMatch(
+    /@media \(max-width: 359\.98px\)\s*\{\s*\.decision-options--pics\s*\{\s*grid-template-columns: minmax\(0, 1fr\);/,
   );
+});
+
+it("hk10404 a picture that fails to load leaves its text and the option selectable", async () => {
+  await start();
+  const picture = screen.getByAltText("approach") as HTMLImageElement;
+  fireEvent.error(picture);
+  expect(screen.getByText("그림을 불러오지 못했습니다")).toBeTruthy();
+  expect(screen.getByText("approach")).toBeTruthy();
+  const card = screen.getByRole("radio", { name: /2A left at the signal/ });
+  fireEvent.click(card);
+  expect(card.getAttribute("aria-checked")).toBe("true");
 });
 
 it("B3 the recommendation, what is unverified and one fix follow the cards", async () => {

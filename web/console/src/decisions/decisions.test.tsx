@@ -172,6 +172,8 @@ it("A5 refuses to post when preflight revision changes", async () => {
   await sheet();
   fireEvent.click(screen.getByRole("button", { name: "답변 보내기" }));
   expect(await screen.findByText(/revision이 바뀌었습니다/)).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("radio", { name: /Ship/ }).getAttribute("aria-checked")).toBe("false");
   expect(
     fetcher.mock.calls.filter((c) => c[1]?.method === "POST"),
   ).toHaveLength(0);
@@ -204,6 +206,10 @@ it("A7 repeated confirmation sends one request", async () => {
     ).toHaveLength(1),
   );
   expect(screen.getByText("전송 중")).toBeTruthy();
+  expect(
+    (screen.getByRole("button", { name: "전송 중" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
   finish(response({ result: "answered" }));
 });
 it("A7b dispatches hk-task-changed after a successful answer", async () => {
@@ -277,7 +283,7 @@ it("A10 source elsewhere explains why it cannot be answered here", async () => {
     }),
   );
   await start();
-  expect(screen.getByText(/이 페이지에서 답할 수 없습니다/)).toBeTruthy();
+  expect(screen.getByText(/이 페이지에서는 답할 수 없습니다/)).toBeTruthy();
   expect(screen.queryByRole("link", { name: "기존 페이지" })).toBeNull();
 });
 it("A11 restores a request-specific draft", async () => {
@@ -329,8 +335,16 @@ it("A16 typing targets do not select via numeric keys", async () => {
   ).toBe("false");
 });
 it("A17 field errors are associated with choices", async () => {
-  await start();
-  fireEvent.click(screen.getByRole("button", { name: "답변 확인" }));
+  fetcher.mockImplementation((_path, init) =>
+    Promise.resolve(
+      init?.method === "POST"
+        ? response({ error: "invalid_request" }, 400)
+        : response(detail),
+    ),
+  );
+  await sheet();
+  fireEvent.click(screen.getByRole("button", { name: "답변 보내기" }));
+  await screen.findByRole("alert");
   expect(screen.getByRole("radiogroup").getAttribute("aria-describedby")).toBe(
     "decision-error",
   );
@@ -408,19 +422,27 @@ it("A9 a 202 response remains pending", async () => {
   expect(
     (screen.getByRole("button", { name: "답변 확인" }) as HTMLButtonElement)
       .disabled,
+  ).toBe(true);
+  expect(
+    (screen.getByRole("radio", { name: /Wait/ }) as HTMLButtonElement).disabled,
   ).toBe(false);
   expect(screen.queryByText("답변됨")).toBeNull();
 });
-it("A16 Escape confirms a dirty memo and returns focus", async () => {
-  vi.spyOn(window, "confirm").mockReturnValue(true);
+it("A16 Escape closes the sheet, keeps the choice and memo, and returns focus", async () => {
+  const confirm = vi.spyOn(window, "confirm");
   await start();
+  fireEvent.click(screen.getByRole("radio", { name: /Ship/ }));
   fireEvent.change(screen.getByLabelText(/메모/), {
     target: { value: "memo" },
   });
   const opener = screen.getByRole("button", { name: "답변 확인" });
   fireEvent.click(opener);
+  expect(screen.getByRole("dialog")).toBeTruthy();
   fireEvent.keyDown(window, { key: "Escape" });
-  expect(window.confirm).toHaveBeenCalled();
+  expect(confirm).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("radio", { name: /Ship/ }).getAttribute("aria-checked")).toBe("true");
+  expect((screen.getByLabelText(/메모/) as HTMLTextAreaElement).value).toBe("memo");
   expect(document.activeElement).toBe(opener);
 });
 it("A11 older revision draft remains read-only", async () => {
@@ -455,7 +477,7 @@ it("A4 closed record states have distinct labels and disabled actions", async ()
       }),
     );
     const view = render(<DecisionPage id="42" />);
-    await screen.findByText(new RegExp(word));
+    expect((await screen.findAllByText(new RegExp(word))).length).toBeGreaterThan(0);
     expect(screen.queryByRole("button", { name: "답변 확인" })).toBeNull();
     view.unmount();
   }
@@ -548,6 +570,8 @@ it("A8 a refused answer restores its inputs without an unconfirmed retry", async
   const wait = screen.getByRole("radio", { name: /Wait/ }) as HTMLButtonElement;
   expect(memo.disabled).toBe(false);
   expect(wait.disabled).toBe(false);
+  expect(memo.value).toBe("keep this");
+  expect(screen.getByRole("radio", { name: /Ship/ }).getAttribute("aria-checked")).toBe("true");
   fireEvent.keyDown(window, { key: "1" });
   expect(wait.getAttribute("aria-checked")).toBe("true");
   fireEvent.change(memo, { target: { value: "corrected" } });
@@ -586,7 +610,7 @@ it("D4 options are large radio choices; the recommended one wears a chip", async
   // so the radio control itself carries no padding of its own.
   const cardAt = css.indexOf(".decision-option-card {");
   const card = css.slice(cardAt, css.indexOf("}", cardAt));
-  expect(card).toContain("padding: var(--hk-space-4)");
+  expect(card).toContain("padding: var(--hk-space-2) var(--hk-space-3)");
   expect(block).toContain("padding: 0");
 });
 
@@ -606,11 +630,10 @@ it("D4 answer and sheet buttons use the D1 button classes", async () => {
   fireEvent.click(screen.getByRole("radio", { name: /Ship/ }));
   fireEvent.click(answer);
   expect(screen.getByRole("button", { name: "답변 보내기" }).className).toContain("hk-button--primary");
-  for (const name of ["수정", "취소"]) {
-    const button = screen.getByRole("button", { name });
-    expect(button.className).toContain("hk-button");
-    expect(button.className).not.toContain("hk-button--primary");
-  }
+  const edit = screen.getByRole("button", { name: "수정" });
+  expect(edit.className).toContain("hk-button");
+  expect(edit.className).not.toContain("hk-button--primary");
+  expect(screen.queryByRole("button", { name: "취소" })).toBeNull();
 });
 
 it("D4 the state is a chip with words, not a bullet glyph", async () => {
@@ -693,4 +716,383 @@ it("structures Korean questions and preserves the original toggle", async () => 
   expect(screen.getByText("운영")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "원문 보기" }));
   expect(screen.getByRole("heading", { name: "Ship it?" })).toBeTruthy();
+});
+
+// ---- hk 10404: the decision detail and confirm sheet follow draft 2 -------
+
+it("hk10404 the question is the only h1 and due box precedes options while task info follows", async () => {
+  await start();
+  const h1s = document.querySelectorAll("h1");
+  expect(h1s).toHaveLength(1);
+  expect(h1s[0].textContent).toBe("Ship it?");
+  const meta = document.querySelector(".decision-meta")!;
+  const options = document.querySelector(".decision-options")!;
+  const taskLink = document.querySelector(".decision-task-link")!;
+  const taskState = document.querySelector(".decision-task-state")!;
+  expect(
+    meta.compareDocumentPosition(options) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(meta.textContent).toContain("답이 없으면 Review (deadline)");
+  expect(
+    options.compareDocumentPosition(taskLink) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    taskLink.compareDocumentPosition(taskState) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(taskLink.textContent).toContain("example");
+  expect(
+    screen.getByRole("link", { name: "Ship console" }).getAttribute("href"),
+  ).toBe("/ui/tasks/7");
+});
+
+it("hk10404 an overdue due box reads elapsed time with default not applied", async () => {
+  vi.setSystemTime(new Date("2026-11-06T12:00:00Z"));
+  fetcher.mockResolvedValue(
+    response({ ...detail, request: { ...request, state: "overdue" } }),
+  );
+  await start();
+  expect(document.querySelector(".decision-meta")?.textContent).toMatch(
+    /3시간 경과 · 기본값 미적용/,
+  );
+});
+
+it("hk10404 원문 보기 is absent without a translation", async () => {
+  await start();
+  expect(screen.queryByRole("button", { name: "원문 보기" })).toBeNull();
+});
+
+it("hk10404 원문 보기 shows with a translation", async () => {
+  fetcher.mockResolvedValue(
+    response({ ...detail, request: { ...request, question_ko: "배포할까요?" } }),
+  );
+  render(<DecisionPage id="42" />);
+  expect(await screen.findByRole("button", { name: "원문 보기" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "배포할까요?" })).toBeTruthy();
+});
+
+it("hk10404 the answer bar shows the choice, its first line and memo state", async () => {
+  await start();
+  const bar = () => document.querySelector(".decision-cta")!;
+  const answer = () =>
+    screen.getByRole("button", { name: "답변 확인" }) as HTMLButtonElement;
+  expect(bar().textContent).toContain("선택지 3개 중 아직 고르지 않음");
+  expect(answer().disabled).toBe(true);
+  fireEvent.click(screen.getByRole("radio", { name: /Ship/ }));
+  expect(bar().textContent).toContain("B 선택됨");
+  expect(bar().textContent).toContain("2. Ship");
+  expect(answer().disabled).toBe(false);
+  fireEvent.change(screen.getByLabelText(/메모/), {
+    target: { value: "첫 줄\n둘째 줄" },
+  });
+  expect(bar().textContent).toContain("메모 있음");
+});
+
+it("hk10404 a memo alone enables the answer when free answers are allowed", async () => {
+  await start();
+  expect(
+    (screen.getByRole("button", { name: "답변 확인" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  fireEvent.change(screen.getByLabelText(/메모/), {
+    target: { value: "메모만" },
+  });
+  expect(
+    (screen.getByRole("button", { name: "답변 확인" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(false);
+  expect(document.querySelector(".decision-cta")?.textContent).toContain(
+    "메모 있음",
+  );
+});
+
+it("hk10404 a memo alone does not enable the answer without free answers", async () => {
+  fetcher.mockResolvedValue(
+    response({ ...detail, request: { ...request, allow_free: false } }),
+  );
+  await start();
+  expect(screen.queryByLabelText(/메모/)).toBeNull();
+  expect(
+    (screen.getByRole("button", { name: "답변 확인" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+});
+
+it("hk10404 memo focus hides the answer bar and bottom menu on a narrow screen and blur restores them", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(max-width: 767.98px)",
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  await start();
+  const memo = screen.getByLabelText(/메모/);
+  const bar = document.querySelector(".decision-cta")!;
+  expect(bar.hasAttribute("hidden")).toBe(false);
+  expect(document.documentElement.classList.contains("decision-memo-focus")).toBe(false);
+  fireEvent.focus(memo);
+  expect(document.documentElement.classList.contains("decision-memo-focus")).toBe(true);
+  expect(bar.hasAttribute("hidden")).toBe(true);
+  const css = readFileSync("src/decisions/decisions.css", "utf8");
+  expect(css).toContain("html.decision-memo-focus .hk-shell-nav");
+  expect(css).toContain("html.decision-memo-focus .decision-cta");
+  fireEvent.blur(memo);
+  expect(document.documentElement.classList.contains("decision-memo-focus")).toBe(false);
+  expect(bar.hasAttribute("hidden")).toBe(false);
+});
+
+it("hk10404 the confirm sheet shows each option's label and chips, the full question and memo, and sends the same values", async () => {
+  const question = "Ship it? This is the full question that must not be shortened.";
+  const memo = "first line\nsecond line";
+  const cases: [string, string, string[]][] = [
+    ["A", "Wait", []],
+    ["B", "Ship", ["권장"]],
+    ["C", "Review", ["미응답 시 기본값"]],
+  ];
+  for (const [key, label, chips] of cases) {
+    fetcher.mockClear();
+    fetcher.mockImplementation((_path, init) =>
+      Promise.resolve(
+        init?.method === "POST"
+          ? response({ result: "answered" })
+          : response({ ...detail, request: { ...request, question } }),
+      ),
+    );
+    const view = render(<DecisionPage id="42" />);
+    await screen.findByRole("heading", { name: question });
+    fireEvent.click(screen.getByRole("radio", { name: new RegExp(label) }));
+    fireEvent.change(screen.getByLabelText(/메모/), {
+      target: { value: memo },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "답변 확인" }));
+    const dialog = screen.getByRole("dialog");
+    const index = { A: 1, B: 2, C: 3 }[key as "A" | "B" | "C"];
+    expect(within(dialog).getByText(`${index}. ${label}`)).toBeTruthy();
+    expect(dialog.querySelector(".decision-sheet-question")?.textContent).toBe(
+      question,
+    );
+    expect(dialog.querySelector(".decision-sheet-memo")?.textContent).toBe(memo);
+    const chipNodes = dialog.querySelectorAll(".decision-sheet-pick .hk-chip");
+    expect(chipNodes).toHaveLength(chips.length);
+    for (const chip of chips)
+      expect(within(dialog).getByText(chip)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "답변 보내기" }));
+    await waitFor(() =>
+      expect(
+        fetcher.mock.calls.filter((call) => call[1]?.method === "POST"),
+      ).toHaveLength(1),
+    );
+    const post = fetcher.mock.calls.find((call) => call[1]?.method === "POST")!;
+    expect(JSON.parse(String(post[1].body))).toMatchObject({
+      request_id: "dr-7-2",
+      option: key,
+      text: memo,
+    });
+    view.unmount();
+  }
+});
+
+it("hk10404 the sheet shows the translated question and label the page shows", async () => {
+  fetcher.mockResolvedValue(
+    response({
+      ...detail,
+      request: {
+        ...request,
+        question_ko: "배포할까요?",
+        options_ko: [
+          { key: "A", label: "대기" },
+          { key: "B", label: "배포", recommended: true },
+          { key: "C", label: "검토" },
+        ],
+      },
+    }),
+  );
+  render(<DecisionPage id="42" />);
+  await screen.findByRole("heading", { name: "배포할까요?" });
+  fireEvent.click(screen.getByRole("radio", { name: /배포/ }));
+  fireEvent.click(screen.getByRole("button", { name: "답변 확인" }));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByText("2. 배포")).toBeTruthy();
+  expect(dialog.querySelector(".decision-sheet-question")?.textContent).toBe(
+    "배포할까요?",
+  );
+});
+
+it("hk10404 the sheet has exactly two buttons, traps focus and returns it to the answer button", async () => {
+  const confirm = vi.spyOn(window, "confirm");
+  await start();
+  fireEvent.click(screen.getByRole("radio", { name: /Ship/ }));
+  fireEvent.change(screen.getByLabelText(/메모/), {
+    target: { value: "memo" },
+  });
+  const opener = screen.getByRole("button", { name: "답변 확인" });
+  fireEvent.click(opener);
+  const dialog = screen.getByRole("dialog");
+  const buttons = within(dialog).getAllByRole("button");
+  expect(buttons.map((button) => button.textContent)).toEqual([
+    "수정",
+    "답변 보내기",
+  ]);
+  const edit = within(dialog).getByRole("button", { name: "수정" });
+  const send = within(dialog).getByRole("button", { name: "답변 보내기" });
+  expect(document.activeElement).toBe(edit);
+  edit.focus();
+  fireEvent.keyDown(edit, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(send);
+  send.focus();
+  fireEvent.keyDown(send, { key: "Tab" });
+  expect(document.activeElement).toBe(edit);
+  fireEvent.click(edit);
+  expect(confirm).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("radio", { name: /Ship/ }).getAttribute("aria-checked")).toBe("true");
+  expect((screen.getByLabelText(/메모/) as HTMLTextAreaElement).value).toBe("memo");
+  expect(document.activeElement).toBe(opener);
+  fireEvent.click(opener);
+  expect(document.activeElement).toBe(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "수정" }),
+  );
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(confirm).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("radio", { name: /Ship/ }).getAttribute("aria-checked")).toBe("true");
+  expect((screen.getByLabelText(/메모/) as HTMLTextAreaElement).value).toBe("memo");
+  expect(document.activeElement).toBe(opener);
+});
+
+it("hk10404 closed states each explain why they cannot be answered", async () => {
+  const cases: [Record<string, unknown>, RegExp, { href: string; name: RegExp } | null][] = [
+    [
+      {
+        answerable: false,
+        disabled_reason: "closed",
+        request: { ...request, state: "answered" },
+      },
+      /이미 답변을 마친 결정입니다/,
+      { href: "#decision-history", name: /이력 보기/ },
+    ],
+    [
+      {
+        answerable: false,
+        disabled_reason: "superseded",
+        record: { ...record, superseded_record_id: 77 },
+        request: { ...request, state: "superseded" },
+      },
+      /새 결정 #77로 대체되었습니다/,
+      { href: "/ui/decisions/77", name: /새 결정 #77 보기/ },
+    ],
+    [
+      { answerable: false, disabled_reason: "source_elsewhere", request: null },
+      /이 페이지에서는 답할 수 없습니다/,
+      null,
+    ],
+    [
+      {
+        answerable: false,
+        disabled_reason: "closed",
+        request: { ...request, state: "withdrawn" },
+      },
+      /닫힌 요청입니다/,
+      { href: "#decision-history", name: /이력 보기/ },
+    ],
+    [
+      {
+        answerable: false,
+        disabled_reason: "weird_reason",
+        request: { ...request, state: "open" },
+      },
+      /지원되지 않는 사유 weird_reason/,
+      null,
+    ],
+  ];
+  for (const [patch, text, link] of cases) {
+    fetcher.mockResolvedValue(response({ ...detail, ...patch }));
+    const view = render(<DecisionPage id="42" />);
+    expect(await screen.findByText(text)).toBeTruthy();
+    if (link) {
+      const anchor = screen.getByRole("link", { name: link.name });
+      expect(anchor.getAttribute("href")).toBe(link.href);
+    }
+    expect(screen.queryByRole("button", { name: "답변 확인" })).toBeNull();
+    view.unmount();
+  }
+});
+
+it("hk10404 source_elsewhere says answered elsewhere only when the record state is answered", async () => {
+  fetcher.mockResolvedValue(
+    response({
+      ...detail,
+      answerable: false,
+      disabled_reason: "source_elsewhere",
+      request: null,
+    }),
+  );
+  const view = render(<DecisionPage id="42" />);
+  expect(await screen.findByText("이 페이지에서 답할 수 없음")).toBeTruthy();
+  expect(
+    screen.getByText("이 결정은 다른 경로에서 다룹니다. 이 페이지에서는 답할 수 없습니다."),
+  ).toBeTruthy();
+  expect(screen.queryByText("다른 곳에서 답함")).toBeNull();
+  view.unmount();
+  fetcher.mockResolvedValue(
+    response({
+      ...detail,
+      answerable: false,
+      disabled_reason: "source_elsewhere",
+      request: null,
+      record: { ...record, status: "answered" },
+    }),
+  );
+  render(<DecisionPage id="42" />);
+  expect(await screen.findByText("다른 곳에서 답함")).toBeTruthy();
+  expect(
+    screen.getByText("다른 경로에서 이미 답한 결정입니다. 이 페이지에서 답할 수 없습니다."),
+  ).toBeTruthy();
+});
+
+it("hk10404 the confirm sheet shows the fields of a JSON question", async () => {
+  const question =
+    'Approve deployment {"sha":"abcdef0123456789","nested":{"name":"prod"},"checks":["one","two"]}';
+  fetcher.mockResolvedValue(
+    response({ ...detail, request: { ...request, question } }),
+  );
+  render(<DecisionPage id="42" />);
+  await screen.findByRole("heading", { name: "Approve deployment" });
+  fireEvent.click(screen.getByRole("radio", { name: /Ship/ }));
+  fireEvent.click(screen.getByRole("button", { name: "답변 확인" }));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByText("Approve deployment")).toBeTruthy();
+  expect(within(dialog).getByText("nested.name")).toBeTruthy();
+  expect(within(dialog).getByText("prod")).toBeTruthy();
+  expect(within(dialog).getByText("one")).toBeTruthy();
+  expect(within(dialog).getByText("two")).toBeTruthy();
+  expect(within(dialog).getByTitle("abcdef0123456789")).toBeTruthy();
+});
+
+it("hk10404 the answer bar state has a zero-based flex basis so the button stays on one line", () => {
+  const css = readFileSync("src/decisions/decisions.css", "utf8");
+  const at = css.indexOf(".decision-cta-state {");
+  expect(at).toBeGreaterThanOrEqual(0);
+  const block = css.slice(at, css.indexOf("}", at));
+  expect(block).toContain("flex: 1 1 0");
+  expect(block).toContain("min-width: 0");
+});
+
+it("hk10404 the sheet focus trap includes a JSON question's summary", async () => {
+  const question =
+    'Approve deployment {"sha":"abcdef0123456789","nested":{"name":"prod"}}';
+  fetcher.mockResolvedValue(
+    response({ ...detail, request: { ...request, question } }),
+  );
+  render(<DecisionPage id="42" />);
+  await screen.findByRole("heading", { name: "Approve deployment" });
+  fireEvent.click(screen.getByRole("radio", { name: /Ship/ }));
+  fireEvent.click(screen.getByRole("button", { name: "답변 확인" }));
+  const dialog = screen.getByRole("dialog");
+  const summary = within(dialog).getByTitle("abcdef0123456789");
+  const send = within(dialog).getByRole("button", { name: "답변 보내기" });
+  summary.focus();
+  fireEvent.keyDown(summary, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(send);
+  send.focus();
+  fireEvent.keyDown(send, { key: "Tab" });
+  expect(document.activeElement).toBe(summary);
 });
