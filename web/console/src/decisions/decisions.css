@@ -18,11 +18,22 @@
 }
 
 /* ---- List: tabs ---------------------------------------------------------- */
+/* The tab row is the one sticky thing on the list (hk 10406, #29). Its padding
+ * is opaque, so no row shows above or below it while the page scrolls. */
 .decision-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: var(--hk-z-header);
   display: flex;
   align-items: center;
   gap: var(--hk-space-2);
-  margin-bottom: var(--hk-space-4);
+  margin: calc(var(--hk-space-2) * -1) 0 var(--hk-space-2);
+  padding: var(--hk-space-2) 0;
+  background: var(--hk-surface-0);
+}
+/* A row or button reached by keyboard scrolls clear of the tab row. */
+html:has(.decision-toolbar) {
+  scroll-padding-top: calc(var(--hk-space-16) + var(--hk-space-4));
 }
 /* One row at every width. Past the edge it scrolls sideways; below 768px the
  * right edge fades so a cut-off tab reads as "more". */
@@ -86,19 +97,59 @@
   background: var(--hk-badge-fill);
   color: var(--hk-text-secondary);
 }
-/* 모두 확인 sits at the right end of the 새 항목 divider when a new row
- * exists, else alone right-aligned above the first row. */
+/* 모두 확인 sits at the right end of the 새 항목 heading when that group has
+ * rows, else alone right-aligned above the first row. */
 .decision-seen-row {
   display: flex;
   justify-content: flex-end;
   margin: 0 var(--hk-space-3) var(--hk-space-2);
 }
 
-/* ---- List: rows ---------------------------------------------------------- */
+/* ---- List: groups and rows ----------------------------------------------- */
+.decision-group-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--hk-space-2);
+  margin: var(--hk-space-4) var(--hk-space-3) var(--hk-space-1);
+}
+.decision-toolbar + .decision-group-head {
+  margin-top: 0;
+}
+/* Also at the right end when large text wraps it onto its own line. */
+.decision-group-head > button {
+  margin-left: auto;
+}
+.decision-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--hk-space-2);
+  min-width: 0;
+  margin: 0;
+  color: var(--hk-text-secondary);
+  font: var(--hk-weight-strong) var(--hk-type-meta) / var(--hk-line-meta) var(--hk-font-ui);
+}
+/* A neutral dot, never the action color. */
+.decision-group-head[data-group="unseen"] .decision-group-title::before {
+  content: "";
+  align-self: center;
+  width: var(--hk-space-2);
+  height: var(--hk-space-2);
+  border-radius: var(--hk-radius-pill);
+  background: var(--hk-text-secondary);
+}
+.decision-group-count {
+  color: var(--hk-text-muted);
+  font-weight: var(--hk-weight-normal);
+  font-variant-numeric: tabular-nums;
+}
+.decision-item {
+  margin-bottom: var(--hk-space-1);
+}
 .decision-list .decision-row {
   display: flex;
   align-items: flex-start;
-  gap: var(--hk-space-3);
   width: 100%;
   min-height: var(--hk-row-roomy);
   padding: var(--hk-space-2) var(--hk-space-3);
@@ -109,6 +160,18 @@
   text-decoration: none;
   transition: background-color var(--hk-motion-fast);
 }
+/* Urgent rows carry a coloured left edge; their due chip says the same in
+ * words. */
+.decision-list .decision-row--overdue,
+.decision-list .decision-row--soon {
+  background: var(--hk-surface-1);
+}
+.decision-list .decision-row--overdue {
+  box-shadow: inset var(--hk-space-1) 0 0 var(--hk-danger);
+}
+.decision-list .decision-row--soon {
+  box-shadow: inset var(--hk-space-1) 0 0 var(--hk-warning);
+}
 .decision-list .decision-row:hover {
   background: var(--hk-surface-1);
 }
@@ -117,7 +180,7 @@
   outline-offset: var(--hk-focus-offset-inset);
 }
 /* A decision nobody has seen is bold and brighter; no fill and no color
- * carries it alone (the divider and a hidden "안 읽음" say it too). */
+ * carries it alone (the group or chip and a hidden "안 읽음" say it too). */
 .decision-list .decision-row--new {
   color: var(--hk-text-heading);
   font-weight: var(--hk-weight-strong);
@@ -126,38 +189,45 @@
   background: var(--hk-selected);
   box-shadow: inset 3px 0 0 var(--hk-text-heading);
 }
-.decision-row-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: var(--hk-icon-hit);
-  height: var(--hk-icon-hit);
-  border: var(--hk-border-width) solid var(--hk-border-subtle);
-  border-radius: var(--hk-radius-pill);
-  font-size: var(--hk-icon-size);
+/* A selected urgent row keeps its edge and is outlined instead. */
+.decision-list .decision-row--overdue[aria-current="true"] {
+  box-shadow: inset var(--hk-space-1) 0 0 var(--hk-danger), inset 0 0 0 var(--hk-border-width) var(--hk-border-control);
+}
+.decision-list .decision-row--soon[aria-current="true"] {
+  box-shadow: inset var(--hk-space-1) 0 0 var(--hk-warning), inset 0 0 0 var(--hk-border-width) var(--hk-border-control);
+}
+/* On the selected fill a chip's own fill can fade out: give it an edge. */
+.decision-list .decision-row[aria-current="true"] .hk-chip {
+  box-shadow: inset 0 0 0 var(--hk-border-width) var(--hk-border-control);
 }
 .decision-row-main {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1 1 auto;
   gap: var(--hk-space-1);
   min-width: 0;
 }
-.decision-row-title {
-  display: flex;
-  align-items: baseline;
-  gap: var(--hk-space-2);
+.decision-row .hk-chips,
+.decision-row .hk-chip {
   min-width: 0;
+}
+.decision-row .hk-chip {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+/* The id and the question read as one run of at most two lines. */
+.decision-row-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  min-width: 0;
+  word-break: keep-all;
 }
 .decision-id {
-  flex: none;
+  margin-right: var(--hk-space-1);
   color: var(--hk-text-muted);
   font-weight: var(--hk-weight-normal);
-}
-.decision-summary {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .decision-age {
   margin-left: auto;
@@ -165,15 +235,6 @@
   font: var(--hk-weight-normal) var(--hk-type-meta) / var(--hk-line-meta) var(--hk-font-ui);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-.decision-divider {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--hk-space-2);
-  margin: var(--hk-space-4) var(--hk-space-3) var(--hk-space-1);
-  color: var(--hk-text-muted);
-  font: var(--hk-weight-medium) var(--hk-type-meta) / var(--hk-line-meta) var(--hk-font-ui);
 }
 .decision-superseded {
   margin-left: var(--hk-space-3);
@@ -450,9 +511,24 @@
 }
 .decision-option-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--hk-space-2);
+  min-width: 0;
   min-height: var(--hk-space-6);
+}
+.decision-option-top > .hk-chips {
+  flex: 1 1 var(--hk-space-16);
+}
+/* A narrow card (two picture columns, or large text) wraps a chip's words
+ * instead of widening the page (hk 10421). */
+.decision-option-card .hk-chips,
+.decision-option-card .hk-chips > * {
+  min-width: 0;
+}
+.decision-option-card .hk-chip {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .decision-option-mark {
   display: grid;
@@ -1025,7 +1101,3 @@ html:has(.decision-cta) {
 .decision-translation-row > .hk-translation-indicator { position: absolute; right: var(--hk-space-2); top: var(--hk-space-1); }
 .decision-translation-row:has(> .hk-translation-indicator) .decision-row { padding-right: var(--hk-space-12); }
 .decision-summary small { color: var(--hk-text-muted); }
-/* Narrow: a question wraps to two lines; the id stays on the first line. */
-@media (max-width: 767px) {
-  .decision-list .decision-summary { overflow: hidden; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-height: var(--hk-line-row); }
-}
