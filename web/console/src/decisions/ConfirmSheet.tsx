@@ -47,7 +47,7 @@ export function ConfirmSheet({
     if (event.key !== "Tab") return;
     const buttons = Array.from(
       sheet.current?.querySelectorAll<HTMLElement>(
-        "button:not([disabled]), a[href]",
+        "button:not([disabled]), a[href], summary",
       ) ?? [],
     );
     if (buttons.length === 0) return;

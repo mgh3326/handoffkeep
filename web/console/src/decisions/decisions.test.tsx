@@ -1075,3 +1075,24 @@ it("hk10404 the answer bar state has a zero-based flex basis so the button stays
   expect(block).toContain("flex: 1 1 0");
   expect(block).toContain("min-width: 0");
 });
+
+it("hk10404 the sheet focus trap includes a JSON question's summary", async () => {
+  const question =
+    'Approve deployment {"sha":"abcdef0123456789","nested":{"name":"prod"}}';
+  fetcher.mockResolvedValue(
+    response({ ...detail, request: { ...request, question } }),
+  );
+  render(<DecisionPage id="42" />);
+  await screen.findByRole("heading", { name: "Approve deployment" });
+  fireEvent.click(screen.getByRole("radio", { name: /Ship/ }));
+  fireEvent.click(screen.getByRole("button", { name: "답변 확인" }));
+  const dialog = screen.getByRole("dialog");
+  const summary = within(dialog).getByTitle("abcdef0123456789");
+  const send = within(dialog).getByRole("button", { name: "답변 보내기" });
+  summary.focus();
+  fireEvent.keyDown(summary, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(send);
+  send.focus();
+  fireEvent.keyDown(send, { key: "Tab" });
+  expect(document.activeElement).toBe(summary);
+});
