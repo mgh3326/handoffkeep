@@ -301,3 +301,16 @@ export type BoardAttachment = {
   /** Where the archive copy is; "" while not archived. */
   archive_location: string;
 };
+
+/** A file a service request points at; cited when the request's body names
+ * its sha256. */
+export type ReferencedAttachment = BoardAttachment & { cited: boolean };
+
+/** One task's files that a request points at. task_id 0, with an empty title,
+ * holds cited files that no task holds. */
+export type ReferencedGroup = {
+  task_id: number;
+  title: string;
+  attachments: ReferencedAttachment[];
+  truncated: boolean;
+};

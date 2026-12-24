@@ -116,6 +116,15 @@
 .work-enlarge-media { display: flex; flex: 1; align-items: center; justify-content: center; width: 100%; min-width: 0; min-height: 0; }
 .work-enlarge-media img, .work-enlarge-media video { display: block; max-width: 100%; max-height: 100%; object-fit: contain; background: var(--hk-surface-1); border-radius: var(--hk-radius-card); }
 
+/* The files a service request points at, under the task's own (hk 10403). */
+.work-cited { color: var(--hk-text-secondary); font-size: var(--hk-type-meta); font-weight: var(--hk-weight-strong); }
+.work-referenced { margin-top: var(--hk-space-3); }
+.work-referenced > h3 { margin: 0; color: var(--hk-text-secondary); font-size: var(--hk-type-section); }
+.work-referenced-group { margin-top: var(--hk-space-3); padding-top: var(--hk-space-2); border-top: var(--hk-border-width) solid var(--hk-border-subtle); min-width: 0; }
+.work-referenced-group h4 { margin: 0; font-size: var(--hk-type-body); }
+.work-referenced-group h4 a { color: var(--hk-text-primary); }
+.work-referenced-group summary { min-height: var(--hk-touch-height); line-height: var(--hk-touch-height); color: var(--hk-text-secondary); font-size: var(--hk-type-meta); cursor: pointer; }
+
 /* A task comment form sits under the timeline. */
 .work-comment-form { display: flex; flex-direction: column; align-items: flex-start; gap: var(--hk-space-2); margin-top: var(--hk-space-3); }
 .work-comment-form label { color: var(--hk-text-secondary); font-size: var(--hk-type-meta); }

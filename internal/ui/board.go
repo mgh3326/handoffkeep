@@ -21,6 +21,7 @@ import (
 
 var boardNameRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 var boardAttachmentsPathRE = regexp.MustCompile(`^/ui/api/board/tasks/([1-9][0-9]{0,14})/attachments$`)
+var boardReferencedAttachmentsPathRE = regexp.MustCompile(`^/ui/api/board/tasks/([1-9][0-9]{0,14})/referenced-attachments$`)
 
 var boardStates = func() map[string]bool {
 	out := make(map[string]bool, len(taskStates))
@@ -95,9 +96,58 @@ func (h *Handler) writeBoardAttachments(w http.ResponseWriter, r *http.Request, 
 	}
 	out := make([]boardAttachment, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, boardAttachment{SHA256: row.SHA256, Name: row.OriginalName, Size: row.SizeBytes, MIME: row.MIME, CreatedAt: row.CreatedAt.UTC(), CreatedBy: row.CreatedBy, ArchivedAt: row.ArchivedAt, ArchiveLocation: row.ArchiveLocation})
+		out = append(out, boardAttachmentOf(row))
 	}
 	writeBoardJSON(w, boardAttachmentsResponse{Attachments: out, Truncated: truncated})
+}
+
+func boardAttachmentOf(row store.Attachment) boardAttachment {
+	return boardAttachment{SHA256: row.SHA256, Name: row.OriginalName, Size: row.SizeBytes, MIME: row.MIME, CreatedAt: row.CreatedAt.UTC(), CreatedBy: row.CreatedBy, ArchivedAt: row.ArchivedAt, ArchiveLocation: row.ArchiveLocation}
+}
+
+// The files a service request points at, grouped by the task holding them
+// (store.ReferencedAttachments).
+type boardReferencedAttachment struct {
+	boardAttachment
+	Cited bool `json:"cited"`
+}
+
+type boardReferencedGroup struct {
+	TaskID      int64                       `json:"task_id"`
+	Title       string                      `json:"title"`
+	Attachments []boardReferencedAttachment `json:"attachments"`
+	Truncated   bool                        `json:"truncated"`
+}
+
+type boardReferencedResponse struct {
+	Groups    []boardReferencedGroup `json:"groups"`
+	Truncated bool                   `json:"truncated"`
+}
+
+func (h *Handler) boardTaskReferencedAttachments(w http.ResponseWriter, r *http.Request, taskID int64) {
+	task, found, err := h.store.GetTask(r.Context(), taskID)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	if !found {
+		writeJSONError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	files, err := h.store.ReferencedAttachments(r.Context(), task)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	out := boardReferencedResponse{Groups: make([]boardReferencedGroup, 0, len(files.Groups)), Truncated: files.Truncated}
+	for _, group := range files.Groups {
+		list := make([]boardReferencedAttachment, 0, len(group.Attachments))
+		for _, a := range group.Attachments {
+			list = append(list, boardReferencedAttachment{boardAttachment: boardAttachmentOf(a.Attachment), Cited: a.Cited})
+		}
+		out.Groups = append(out.Groups, boardReferencedGroup{TaskID: group.TaskID, Title: group.Title, Attachments: list, Truncated: group.Truncated})
+	}
+	writeBoardJSON(w, out)
 }
 
 // Work-board fields are an allowlist: placement account keys, candidate

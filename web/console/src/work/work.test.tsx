@@ -541,6 +541,7 @@ describe("Work", () => {
     const attachments = [1, 2].map(n => ({ sha256: String(n).repeat(64), original_name: `notes-${n}.txt`, size_bytes: 12, mime: "text/plain", created_at: "2026-11-05T00:00:00Z", created_by: "operator", archived_at: null, archive_location: "" }));
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url.includes("/referenced-attachments")) return json({ groups: [], truncated: false });
       if (url.includes("/attachments")) return json({ attachments, truncated: false });
       if (url.includes("/comments")) return json({ comments: [], truncated: false });
       return json(detail);
@@ -594,7 +595,7 @@ describe("Work", () => {
   it("W10 assigns the task page to Work", () => { expect(navKey({ view: "task", id: "101" })).toBe("work"); });
   it("W11 retries a failed record", async () => {
     let detailCalls = 0;
-    const fetcher = vi.fn(async (path: string) => path.endsWith("/comments") ? json({ comments: [], truncated: false }) : path.endsWith("/attachments") ? json({ attachments: [], truncated: false }) : ++detailCalls === 1 ? new Response("", { status: 500 }) : json(detail));
+    const fetcher = vi.fn(async (path: string) => path.endsWith("/comments") ? json({ comments: [], truncated: false }) : path.endsWith("/referenced-attachments") ? json({ groups: [], truncated: false }) : path.endsWith("/attachments") ? json({ attachments: [], truncated: false }) : ++detailCalls === 1 ? new Response("", { status: 500 }) : json(detail));
     vi.stubGlobal("fetch", fetcher);
     render(<TaskRecord id={101} />);
     fireEvent.click(await screen.findByRole("button", { name: "다시 시도" }));
@@ -607,6 +608,7 @@ describe("Work", () => {
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
       requested.push(url);
+      if (url.includes("/referenced-attachments")) return Promise.resolve(json({ groups: [], truncated: false }));
       if (url.includes("/attachments")) return Promise.resolve(json({ attachments: [], truncated: false }));
       if (url.includes("/comments")) return Promise.resolve(json({ comments: [], truncated: false }));
       return new Promise<Response>(resolve => { resolveDetail = resolve; });
@@ -627,6 +629,7 @@ describe("Work", () => {
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
       calls.push(url);
+      if (url.includes("/referenced-attachments")) return Promise.resolve(json({ groups: [], truncated: false }));
       if (url.includes("/attachments")) return Promise.resolve(json({ attachments: [], truncated: false }));
       if (url.includes("/comments")) return new Promise<Response>(resolve => { resolveComments = resolve; });
       return new Promise<Response>(resolve => { resolveDetail = resolve; });
@@ -853,6 +856,7 @@ it("keeps comment text and shows the error when the write fails", async () => {
     if (init?.method === "POST") {
       return Promise.resolve(new Response(JSON.stringify({ error: "comment_too_long" }), { status: 413 }));
     }
+    if (String(input).endsWith("/referenced-attachments")) return Promise.resolve(json({ groups: [], truncated: false }));
     if (String(input).endsWith("/attachments")) return Promise.resolve(json({ attachments: [], truncated: false }));
     if (String(input).endsWith("/comments")) return Promise.resolve(json({ comments: [], truncated: false }));
     return Promise.resolve(json(detail));
@@ -876,6 +880,7 @@ function stubRecord(overrides: Record<string, unknown> = {}, options: { comments
       comments = options.afterPostComments ?? comments;
       return new Response(JSON.stringify({ id: 999, task_id: 101, body: "posted", author: "operator", created_at: "2026-11-05T05:00:00Z" }), { status: 201 });
     }
+    if (url.endsWith("/referenced-attachments")) return json({ groups: [], truncated: false });
     if (url.endsWith("/attachments")) return json({ attachments: [], truncated: false });
     if (url.endsWith("/comments")) return json({ comments, truncated: false });
     const taskID = Number(url.match(/\/tasks\/(\d+)$/)?.[1] ?? 101);

@@ -74,6 +74,13 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request, identity cfac
 		}
 		id, _ := pathTaskID(boardAttachmentsPathRE, r.URL.Path)
 		h.boardTaskAttachments(w, r, id)
+	case r.Method == http.MethodGet && boardReferencedAttachmentsPathRE.MatchString(r.URL.Path):
+		if identity.ServiceName != "" {
+			writeJSONError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		id, _ := pathTaskID(boardReferencedAttachmentsPathRE, r.URL.Path)
+		h.boardTaskReferencedAttachments(w, r, id)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/ui/api/board/tasks/"):
 		h.boardTaskDetail(w, r)
 	case r.Method == http.MethodGet && r.URL.Path == "/ui/api/board/doc":
