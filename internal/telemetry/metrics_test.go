@@ -67,7 +67,10 @@ func TestRequestMetricsSeries(t *testing.T) {
 	})
 	h := monitor.Handler(mux)
 
-	serveRequest(h, http.MethodGet, "/v1/things/123")
+	// Letters, not digits: a duration sum such as 2.3123e-05 can contain any
+	// short digit id by chance.
+	const pathID = "leak-canary"
+	serveRequest(h, http.MethodGet, "/v1/things/"+pathID)
 	serveRequest(h, http.MethodGet, "/v1/fail")
 	serveRequest(h, http.MethodGet, "/v1/unknown")
 	if panicked, _ := servePanic(h, http.MethodGet, "/v1/panic"); panicked != "boom" {
@@ -93,7 +96,7 @@ func TestRequestMetricsSeries(t *testing.T) {
 			t.Errorf("metrics lack %q:\n%s", want, body)
 		}
 	}
-	if strings.Contains(body, "123") {
+	if strings.Contains(body, pathID) {
 		t.Fatalf("metrics leaked a path id:\n%s", body)
 	}
 	for _, bucket := range requestMetricBuckets {
