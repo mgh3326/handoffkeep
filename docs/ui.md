@@ -13,7 +13,7 @@ server-rendered pages, no htmx, and no SSE stream.
 | `/ui`, `/ui/home` | Home: what is waiting on the operator (`/ui/api/attention`, `/ui/api/work-status?view=summary`) |
 | `/ui/queue` | Board mount point; the browser replaces the URL with `/ui/work` and the Work page takes the same data (`/ui/api/board/tasks`) |
 | `/ui/work` | Work: task board and task detail (`/ui/api/board/tasks`, `/ui/api/board/projects`, `/ui/api/inbox/state`; detail, comments and attachments under `/ui/api/board/tasks/{id}`) |
-| `/ui/tasks/{id}` | Task record deep link (`/ui/api/board/tasks/{id}`, `.../comments`, `.../attachments`) |
+| `/ui/tasks/{id}` | Task record deep link (`/ui/api/board/tasks/{id}`, `.../comments`, `.../attachments`, `.../referenced-attachments`) |
 | `/ui/decisions`, `/ui/decisions/{id}` | Decision list and one decision (`/ui/api/decisions`, `/ui/api/decisions/{id}`) |
 | `/ui/deploys` | Deploy status (`/ui/api/deploy-pending`) |
 | `/ui/work-status` | Work status: `/ui/api/work-status` default (no `view`) returns the full document, `view=summary` only `generated_at` and `summary` (Home's open-task count), `view=status` the page read with `backlog` empty and `backlog_total` added; backlog pages come from `/ui/api/work-status/backlog` with `project`, `unassigned=true`, `offset`, `limit` (default 50, max 200) |
@@ -147,6 +147,15 @@ email-or-service route as noted.
   exact `task_ref=hk:task/<id>` match. Empty telemetry is `not_collected`;
   when matching reps exceed the 500-rep bound, `truncated` marks the segment
   totals as partial rather than complete.
+- `GET /ui/api/board/tasks/<id>/referenced-attachments` lists the files a
+  service request points at (`source` `dots`, `source_ref` `hk-…`; any other
+  task answers no group), grouped by the task holding them. It reads up to five
+  tasks named as `hk <id>` in the title, then the body, and up to 20 sha256
+  values cited in the body; a cited file no named task holds is listed under
+  the lowest task holding it, or under `task_id` 0. A file appears once, a
+  group holds at most 100 files, and `truncated` marks what was cut. Email
+  only, like `.../attachments`. The task page shows the groups under the task's
+  own files in its 첨부 section.
 - `GET /ui/api/board/tasks/<id>/comments`, `.../attachments`,
   `GET /ui/api/board/projects`, `GET /ui/api/board/lanes`,
   `GET /ui/api/board/doc?key=` and `GET /ui/api/board/doc/attachments?key=`
