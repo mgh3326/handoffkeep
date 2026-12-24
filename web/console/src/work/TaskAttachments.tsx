@@ -9,11 +9,17 @@ import type { MediaKind } from "../shared/media";
 import { isTypingTarget } from "../shared/search";
 import { formatMinuteKST } from "../shared/time";
 
-type MediaItem = { attachment: BoardAttachment; kind: MediaKind };
+// cited marks a file a service request's body names by sha256.
+type TaskFile = BoardAttachment & { cited?: boolean };
+type MediaItem = { attachment: TaskFile; kind: MediaKind };
 // Which list the enlarge view steps over: the whole grid, or the chosen items
 // the compare view shows.
 type EnlargeScope = "grid" | "compare";
 type Enlarged = { scope: EnlargeScope; index: number };
+
+function CitedMark({ file }: { file: TaskFile }) {
+  return file.cited ? <span className="work-cited">요청이 지정한 파일</span> : null;
+}
 
 function Media({ item }: { item: MediaItem }) {
   if (item.kind === "image") {
@@ -81,7 +87,7 @@ function EnlargeView({ items, index, onClose, onStep }: { items: MediaItem[]; in
   );
 }
 
-export function TaskAttachments({ attachments }: { attachments: BoardAttachment[] }) {
+export function TaskAttachments({ attachments }: { attachments: TaskFile[] }) {
   const [selected, setSelected] = useState<string[]>([]);
   const [enlarged, setEnlarged] = useState<Enlarged | null>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -144,6 +150,7 @@ export function TaskAttachments({ attachments }: { attachments: BoardAttachment[
                     )}
                     <figcaption><a href={`/ui/files/${sha}`}>{name}</a> · {item.attachment.size_bytes} bytes</figcaption>
                   </figure>
+                  <CitedMark file={item.attachment} />
                   <div className="work-media-actions">
                     {item.kind === "video" && (
                       <button type="button" className="hk-button" aria-label={`${name} 크게 보기`} onClick={event => open("grid", index, event.currentTarget)}>크게 보기</button>
@@ -159,9 +166,9 @@ export function TaskAttachments({ attachments }: { attachments: BoardAttachment[
         </div>
       )}
       {chosen.length >= 2 && <CompareView items={chosen} onEnlarge={(index, element) => open("compare", index, element)} />}
-      {oversized.map(attachment => <p key={attachment.sha256}><a href={`/ui/files/${attachment.sha256}`}>{attachment.original_name}</a> · {attachment.size_bytes} bytes</p>)}
-      {links.map(attachment => <p key={attachment.sha256}><a href={`/ui/files/${attachment.sha256}`}>{attachment.original_name}</a> · {attachment.size_bytes} bytes · {attachment.mime} · {formatMinuteKST(attachment.created_at)} · {attachment.created_by}</p>)}
-      {archived.map(attachment => <p key={attachment.sha256}><a href={`/ui/files/${attachment.sha256}`}>{attachment.original_name}</a> · {attachment.size_bytes} bytes · 보관됨 · {attachment.archive_location}</p>)}
+      {oversized.map(attachment => <p key={attachment.sha256}><a href={`/ui/files/${attachment.sha256}`}>{attachment.original_name}</a> · {attachment.size_bytes} bytes <CitedMark file={attachment} /></p>)}
+      {links.map(attachment => <p key={attachment.sha256}><a href={`/ui/files/${attachment.sha256}`}>{attachment.original_name}</a> · {attachment.size_bytes} bytes · {attachment.mime} · {formatMinuteKST(attachment.created_at)} · {attachment.created_by} <CitedMark file={attachment} /></p>)}
+      {archived.map(attachment => <p key={attachment.sha256}><a href={`/ui/files/${attachment.sha256}`}>{attachment.original_name}</a> · {attachment.size_bytes} bytes · 보관됨 · {attachment.archive_location} <CitedMark file={attachment} /></p>)}
       {enlarged !== null && viewer[enlarged.index] && <EnlargeView items={viewer} index={enlarged.index} onClose={close} onStep={step} />}
     </>
   );

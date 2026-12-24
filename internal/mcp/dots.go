@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -24,11 +23,6 @@ const (
 	// for referenced_attachments.
 	dotsInboxNamedTaskLimit = 5
 )
-
-// dotsBodyTaskRef finds a task named as "hk <id>" in a request body, in any
-// case. A requester points at the task holding the full package this way, and
-// the files on that task are what the request means dots to read.
-var dotsBodyTaskRef = regexp.MustCompile(`(?i)\bhk\s+([0-9]+)`)
 
 const dotsInboxDescriptionDetail = "oldest first, with whether each is started and when. Each entry carries requested_by (the request's created_by) and origin (agent when another agent sent it through agent_send, else session). Each request lists its attachments (original_name, size_bytes, mime, sha256, created_at) and, in referenced_attachments, the attachments of up to five tasks its body names as hk <id>, each with from_task; attachments lists files on the request; read them before asking for a copy. Each list holds at most 20 items and sets attachments_truncated or referenced_attachments_truncated when more exist. attachment_get_url is the way to download one. A request whose options list is not empty declares that it ends in the operator's choice: each option has a key, a label and the pictures or videos that show it, and its RESULT opens that decision and must mark one recommended. The run token is never listed. Pass the last task id as cursor to continue."
 
@@ -130,20 +124,7 @@ type referencedAttachmentView struct {
 // dotsNamedTaskIDs returns up to max task ids the body names as "hk <id>", in
 // body order, distinct, and never the request itself.
 func dotsNamedTaskIDs(body string, self int64, max int) []int64 {
-	seen := map[int64]bool{self: true}
-	ids := make([]int64, 0, max)
-	for _, match := range dotsBodyTaskRef.FindAllStringSubmatch(body, -1) {
-		id, err := strconv.ParseInt(match[1], 10, 64)
-		if err != nil || id < 1 || seen[id] {
-			continue
-		}
-		seen[id] = true
-		ids = append(ids, id)
-		if len(ids) == max {
-			break
-		}
-	}
-	return ids
+	return store.NamedTaskIDs(self, max, body)
 }
 
 func dotsAttachmentView(a store.Attachment) attachmentView {

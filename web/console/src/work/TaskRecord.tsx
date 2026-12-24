@@ -1,6 +1,6 @@
 import { TranslatedText } from "../shared/translation";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { CommentWriteError, fetchTaskDetail, fetchTaskComments, fetchTaskAttachments, HttpError, postTaskComment, readCsrfToken, taskActionMessage } from "../shared/boardApi";
+import { CommentWriteError, fetchTaskDetail, fetchTaskComments, fetchTaskAttachments, fetchReferencedAttachments, HttpError, postTaskComment, readCsrfToken, taskActionMessage, type ReferencedAttachments } from "../shared/boardApi";
 import type { BoardAttachment, BoardComment, BoardDetail, WorkChange, WorkDocument } from "../shared/boardTypes";
 import { stateLabel } from "../shared/states";
 import { readStored, STORAGE_KEYS, writeStored } from "../shared/storage";
@@ -11,6 +11,7 @@ import { JobRunView } from "./JobRunView";
 import { MarkdownBody } from "./MarkdownBody";
 import { SpawnBlock } from "../shared/SpawnBlock";
 import { TaskAttachments } from "./TaskAttachments";
+import { ReferencedFiles } from "./ReferencedFiles";
 import "./work.css";
 
 const TIMELINE_LIMIT = 20;
@@ -170,6 +171,9 @@ export function TaskRecord({ id }: { id: number }) {
   const [attachmentsLoaded, setAttachmentsLoaded] = useState(false);
   const [attachmentsTruncated, setAttachmentsTruncated] = useState(false);
   const [attachmentsError, setAttachmentsError] = useState(false);
+  // null until the read settles; a failed read is referencedError, never empty.
+  const [referenced, setReferenced] = useState<ReferencedAttachments | null>(null);
+  const [referencedError, setReferencedError] = useState(false);
   const [commentsError, setCommentsError] = useState(false);
   const [data, setData] = useState<BoardDetail | null>(null);
   const [error, setError] = useState<number | null>(null);
@@ -202,9 +206,11 @@ export function TaskRecord({ id }: { id: number }) {
     setCommentsError(false);
     setError(null);
     setAttachmentsLoaded(false); setAttachmentsTruncated(false); setAttachmentsError(false);
+    setReferenced(null); setReferencedError(false);
     void fetchTaskDetail(id).then(value => { if (active) setData(value); }).catch((e: unknown) => { if (active) setError(e instanceof HttpError ? e.status : 500); });
     void fetchTaskComments(id).then(result => { if (active) setComments(result.comments); }).catch(() => { if (active) setCommentsError(true); });
     void fetchTaskAttachments(id).then(result => { if (active) { setAttachments(result.attachments); setAttachmentsTruncated(result.truncated); setAttachmentsError(false); setAttachmentsLoaded(true); } }).catch(() => { if (active) { setAttachmentsTruncated(false); setAttachmentsError(true); setAttachmentsLoaded(true); } });
+    void fetchReferencedAttachments(id).then(result => { if (active) setReferenced(result); }).catch(() => { if (active) setReferencedError(true); });
     return () => { active = false; };
   }, [id, attempt]);
 
@@ -257,7 +263,12 @@ export function TaskRecord({ id }: { id: number }) {
     ))}
     {docRefs.map(d => <DocRow key={`ref:${d.key}`} doc={d} reference />)}
   </> : <p>기록 없음</p> });
-  specs.push({ title: "첨부", count: attachmentsLoaded && !attachmentsError ? attachments.length : undefined, truncated: attachmentsTruncated, children: attachmentsError ? <p role="alert">첨부를 불러오지 못했습니다.</p> : !attachmentsLoaded ? <p role="status">첨부 불러오는 중…</p> : <TaskAttachments attachments={attachments} /> });
+  const referencedCount = referenced?.groups.reduce((sum, group) => sum + group.attachments.length, 0);
+  specs.push({ title: "첨부", count: attachmentsLoaded && !attachmentsError && referencedCount !== undefined ? attachments.length + referencedCount : undefined, truncated: attachmentsTruncated, children: <>
+    {attachmentsError ? <p role="alert">첨부를 불러오지 못했습니다.</p> : !attachmentsLoaded ? <p role="status">첨부 불러오는 중…</p> : <TaskAttachments attachments={attachments} />}
+    {referencedError && <p role="alert">가리키는 작업의 파일을 불러오지 못했습니다.</p>}
+    {referenced && <ReferencedFiles key={id} referenced={referenced} />}
+  </> });
   specs.push({ title: "변경", count: changes.length, truncated: data.changes_truncated, children: changes.length ? changes.map(c => <div key={c.id}><ChangeLine change={c} />{c.reviews?.map(r => <p key={r.id}>{r.lens} · {r.round}/{r.pass} · {r.family}/{r.model} · {r.verdict} · c {r.critical ?? "?"} h {r.high ?? "?"} m {r.medium ?? "?"} l {r.low ?? "?"}</p>)}</div>) : <p>기록 없음</p> });
   if (data.spawn) specs.push({ title: "실행 요청", children: <SpawnBlock spawn={data.spawn} /> });
   specs.push({ title: "작업 실행", count: jobs.length, truncated: data.jobs_truncated, children: jobs.length ? jobs.map(j => <JobRunView key={j.job_id} job={j} pr={j.job_id === task.refs.job_id ? task.refs.pr : undefined} />) : <p>기록 없음</p> });
