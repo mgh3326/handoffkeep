@@ -3,6 +3,8 @@ import type {
   BoardWorkSession,
   BoardComment,
   BoardAttachment,
+  ReferencedAttachment,
+  ReferencedGroup,
   BoardCommentsResponse,
   BoardDetail,
   BoardTask,
@@ -106,9 +108,24 @@ export async function fetchDocumentAttachments(key: string): Promise<BoardAttach
   return readAttachments(`/ui/api/board/doc/attachments?key=${encodeURIComponent(key)}`);
 }
 
+function validAttachment(a: unknown): boolean {
+  return record(a) && typeof a.sha256 === "string" && typeof a.original_name === "string" && typeof a.size_bytes === "number" && typeof a.mime === "string" && typeof a.created_at === "string" && typeof a.created_by === "string" && (a.archived_at === null || typeof a.archived_at === "string") && typeof a.archive_location === "string";
+}
+
 async function readAttachments(path: string): Promise<BoardAttachments> {
   const data = await getJSON<{ attachments: BoardAttachment[]; truncated: boolean }>(path);
-  if (!data || typeof data.truncated !== "boolean" || !Array.isArray(data.attachments) || !data.attachments.every(a => record(a) && typeof a.sha256 === "string" && typeof a.original_name === "string" && typeof a.size_bytes === "number" && typeof a.mime === "string" && typeof a.created_at === "string" && typeof a.created_by === "string" && (a.archived_at === null || typeof a.archived_at === "string") && typeof a.archive_location === "string")) throw new Error("malformed attachment response");
+  if (!data || typeof data.truncated !== "boolean" || !Array.isArray(data.attachments) || !data.attachments.every(validAttachment)) throw new Error("malformed attachment response");
+  return data;
+}
+
+export type ReferencedAttachments = { groups: ReferencedGroup[]; truncated: boolean };
+
+/** The files a service request points at, grouped by the task holding them.
+ * Any other task has no group. */
+export async function fetchReferencedAttachments(id: number): Promise<ReferencedAttachments> {
+  const data = await getJSON<ReferencedAttachments>(`/ui/api/board/tasks/${id}/referenced-attachments`);
+  const validFile = (a: ReferencedAttachment) => validAttachment(a) && typeof a.cited === "boolean";
+  if (!data || typeof data.truncated !== "boolean" || !Array.isArray(data.groups) || !data.groups.every(g => record(g) && typeof g.task_id === "number" && typeof g.title === "string" && typeof g.truncated === "boolean" && Array.isArray(g.attachments) && g.attachments.every(validFile))) throw new Error("malformed referenced attachment response");
   return data;
 }
 
