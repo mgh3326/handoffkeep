@@ -147,12 +147,32 @@ appends rows by task id until `next_offset` is null.
 
 The list has four tabs — 열림, 기한 경과, 답변 기록, 정리 필요 — with counts on
 the first two, and a 모두 확인 button that records what was seen. Tabs stay on one
-line; on a phone the strip scrolls sideways with a fading edge. **새 항목**
-divides unseen rows from the rest. Each row carries a state icon, `#id`, the
-summarised question, and chips for source, record state, remaining deadline,
-lane, new revision and age. Each tab has its own empty state with a
-link to the next useful tab; from 1024px a selected row opens the decision in a
-side panel.
+line; on a phone the strip scrolls sideways with a fading edge. The tab row is
+the only sticky part of the list; it is opaque, and a row or button reached by
+keyboard scrolls clear of it.
+
+열림 has up to three groups, each with a heading and its row count, and no
+heading when it is empty: **먼저 답할 것** (overdue, or due at most 24 hours
+after the response's `generated_at`), **새 항목** (an id that is not in the saved
+seen map) and **그 밖에**. A row is in the first group that fits. Inside a group
+rows are ordered by due time, earliest first, so the longest overdue is on top;
+rows without a readable due time follow, newest first; the id, descending,
+breaks ties. Each response is ordered afresh, so a poll may move a row, and a
+focused row keeps the focus. The other tabs keep the server's order and have no
+headings. 모두 확인 sits at the right end of the 새 항목 heading; without that
+group it stands alone above the first row while some loaded row is unseen or has
+a new revision.
+
+A row reads top to bottom: the overdue chip or `기한 N 남음`, and a neutral
+새 항목 chip on an unseen row outside the 새 항목 group; `#id` and the question
+summary in at most two lines (a question with a JSON object shows the text before
+it, parsed as on the detail page); then source, any record state other than open
+or overdue, a neutral 새 revision chip, lane and age. An unseen row is bold and
+says 안 읽음 to assistive technology. An overdue row has a `--hk-danger` left
+edge and a due-soon row a `--hk-warning` one; the chip says the same in words.
+The selected row's chips take a visible border. Each tab has its own empty state
+with a link to the next useful tab; from 1024px a selected row opens the decision
+in a side panel.
 
 The decision page's question is its only `h1`. Above it, one small line carries
 the decision number, the state chip, the request id, revision and answer policy;
@@ -160,7 +180,8 @@ the decision number, the state chip, the request id, revision and answer policy;
 The due box and the 답이 없으면 rule sit directly above the options, and an
 overdue box adds `<n>시간 경과 · 기본값 미적용`. Options are `role="radio"` cards
 in automatic columns of at least 200px: a text card carries the key, chips,
-radio mark and numbered label; a picture card orders key and radio, picture
+radio mark and numbered label (the top line wraps, and a chip's words wrap, so a
+narrow card never widens the page); a picture card orders key and radio, picture
 (`contain` at `--hk-media-thumb-height`), label, chips and caption, with a
 크게 보기 link on a 44px target. Picture options use two columns (one below
 360px), and a picture that fails to load is replaced by a text line while the

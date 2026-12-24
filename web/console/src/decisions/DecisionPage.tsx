@@ -7,7 +7,7 @@ import { Chip } from "../shared/ui/Chip";
 import { Mono } from "../shared/ui/Mono";
 import { stateLabel } from "../shared/states";
 import { StateIcon } from "../shared/StateIcon";
-import { formatAge, formatRemaining } from "./format";
+import { formatAge, formatRemaining, parseQuestion } from "./format";
 import { loadDetail, postResolve } from "./api";
 import { Icon } from "../shared/Icon";
 import { ConfirmSheet } from "./ConfirmSheet";
@@ -57,22 +57,6 @@ function deadline(iso: string) {
   const ms = Date.parse(iso) - Date.now();
   const rel = left !== null ? `${left} 남음` : past !== null ? `${past} 경과` : "";
   return `${formatMinuteKST(iso) ?? iso}${rel ? ` · ${rel}` : ""}${ms >= 0 && ms <= 2 * 60 * 60_000 ? " · 임박" : ""}`;
-}
-function parseQuestion(question: string): { heading: string; fields: [string, unknown][] } {
-  const start = question.indexOf("{");
-  if (start < 0) return { heading: question, fields: [] };
-  try {
-    const value: unknown = JSON.parse(question.slice(start));
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
-    const fields = Object.entries(value).flatMap(([key, item]): [string, unknown][] =>
-      item && typeof item === "object" && !Array.isArray(item)
-        ? Object.entries(item).map(([child, nested]) => [`${key}.${child}`, nested])
-        : [[key, item]],
-    );
-    return { heading: question.slice(0, start).trim() || "질문", fields };
-  } catch {
-    return { heading: question, fields: [] };
-  }
 }
 function QuestionValue({ value }: { value: unknown }) {
   if (Array.isArray(value)) return <ul>{value.map((item, i) => <li key={i}><QuestionValue value={item} /></li>)}</ul>;

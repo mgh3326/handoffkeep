@@ -1,16 +1,23 @@
 import { TranslationIndicator, translationAction, useShowOriginal } from "../shared/translation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../shared/Icon";
-import { StateIcon } from "../shared/StateIcon";
 import { readStored, writeStored } from "../shared/storage";
 import { formatMinuteKST } from "../shared/time";
 import { Chip } from "../shared/ui/Chip";
 import { Mono } from "../shared/ui/Mono";
 import { usePoll } from "../shared/usePoll";
 import { loadList } from "./api";
-import { DecisionChip, sourceLabel, stateChip, stateShape } from "./DecisionChip";
+import { DecisionChip, sourceLabel, stateChip } from "./DecisionChip";
 import { DecisionPage } from "./DecisionPage";
-import { formatAge, formatRemaining, summarizeQuestion } from "./format";
+import {
+  formatAge,
+  formatRemaining,
+  groupDecisions,
+  parseQuestion,
+  summarizeQuestion,
+  urgency,
+  type GroupKey,
+} from "./format";
 import type { DecisionRecord, Tab } from "./types";
 import "./decisions.css";
 const tabs: { id: Tab; label: string }[] = [
@@ -19,6 +26,11 @@ const tabs: { id: Tab; label: string }[] = [
   { id: "answered", label: "답변 기록" },
   { id: "cleanup", label: "정리 필요" },
 ];
+const groupLabels: Record<GroupKey, string> = {
+  urgent: "먼저 답할 것",
+  unseen: "새 항목",
+  rest: "그 밖에",
+};
 const seenKey = "hk-console:decisions-seen";
 function initialTab(): Tab {
   const tab = new URLSearchParams(location.search).get("tab");
@@ -66,7 +78,6 @@ export function DecisionList() {
   );
   const [seen, setSeen] = useState(readSeen);
   const currentTabRef = useRef<HTMLAnchorElement>(null);
-  const [ordered, setOrdered] = useState<DecisionRecord[]>([]);
   const [refresh, setRefresh] = useState(0);
   const load = useCallback(() => loadList(tab), [tab, refresh]);
   const { data, failed, at } = usePoll(load, 60_000);
@@ -87,18 +98,6 @@ export function DecisionList() {
     return () => m.removeEventListener("change", change);
   }, []);
   useEffect(() => {
-    if (!data || data.tab !== tab) return;
-    setOrdered((previous) => {
-      const fresh = new Map(data.items.map((item) => [item.id, item]));
-      const retained = previous.flatMap((item) => {
-        const updated = fresh.get(item.id);
-        fresh.delete(item.id);
-        return updated ? [updated] : [];
-      });
-      return [...retained, ...fresh.values()];
-    });
-  }, [data, tab]);
-  useEffect(() => {
     const back = () => {
       setTab(initialTab());
       const match = /^\/ui\/decisions\/([1-9][0-9]*)$/.exec(location.pathname);
@@ -113,7 +112,6 @@ export function DecisionList() {
   }, []);
   const chooseTab = (t: Tab) => {
     setTab(t);
-    setOrdered([]);
     history.pushState(null, "", `/ui/decisions?tab=${t}`);
   };
   const choose = (id: number, event: React.MouseEvent<HTMLAnchorElement>) => {
@@ -131,9 +129,13 @@ export function DecisionList() {
       history.pushState(null, "", `/ui/decisions/${id}?tab=${tab}`);
     }
   };
+  // Only this tab's response: the previous tab's rows never show under it.
+  const loaded = data?.tab === tab;
+  const items = loaded ? data.items : [];
+  const now = data?.generated_at ?? "";
   const markSeen = () => {
     const next = { ...seen };
-    ordered.forEach((x) => {
+    items.forEach((x) => {
       next[String(x.id)] = x.revision;
     });
     setSeen(next);
@@ -143,8 +145,8 @@ export function DecisionList() {
     // down the list, so the focus must not scroll the reader back to the top.
     currentTabRef.current?.focus({ preventScroll: true });
   };
-  const hasNew = ordered.some((x) => seen[String(x.id)] === undefined);
-  const hasChanged = ordered.some((x) => {
+  const hasNew = items.some((x) => seen[String(x.id)] === undefined);
+  const hasChanged = items.some((x) => {
     const marked = seen[String(x.id)];
     return marked !== undefined && marked !== x.revision;
   });
@@ -153,10 +155,87 @@ export function DecisionList() {
       모두 확인
     </button>
   ) : null;
-  let divider = false;
-  const now = data?.generated_at ?? "";
   const counts = data?.counts;
-  const loaded = data?.tab === tab;
+  // Only the open tab is grouped; the others keep the server's order.
+  const groups = tab === "open" ? groupDecisions(items, now, seen) : null;
+  const buttonInHeading = groups?.some((group) => group.key === "unseen") ?? false;
+  const row = (x: DecisionRecord, inUnseenGroup: boolean) => {
+    const marked = seen[String(x.id)];
+    const isNew = marked === undefined;
+    const state = itemState(x);
+    const age = formatAge(now, x.created_at);
+    const urgent = urgency(x, now);
+    const remaining = x.status === "open" && urgent !== "overdue" && x.due_at ? formatRemaining(now, x.due_at) : null;
+    const due: ReactNode =
+      urgent === "overdue" || state === "overdue" ? (
+        <DecisionChip {...stateChip("overdue")} />
+      ) : remaining ? (
+        <DecisionChip group="input" label={`기한 ${remaining} 남음`} />
+      ) : null;
+    const newChip = isNew && !inUnseenGroup;
+    const translated = translationAction.applicable(x.question_ko, x.question_ko_stale);
+    const question = translated ? x.question_ko ?? x.question : x.question;
+    return (
+      <div key={x.id} className="decision-item">
+        <div className="decision-translation-row">
+          <a
+            href={`/ui/decisions/${x.id}?tab=${tab}`}
+            className={`decision-row${isNew ? " decision-row--new" : ""}${urgent ? ` decision-row--${urgent}` : ""}`}
+            aria-current={selected === String(x.id) ? "true" : undefined}
+            onClick={(event) => choose(x.id, event)}
+          >
+            <span className="decision-row-main">
+              {(due || newChip) && (
+                <span className="hk-chips">
+                  {due}
+                  {newChip && <DecisionChip group="neutral" label="새 항목" />}
+                </span>
+              )}
+              <span className="decision-row-title">
+                {isNew && <span className="hk-sr-only">안 읽음 </span>}
+                <Mono className="decision-id">#{x.id}</Mono>{" "}
+                <span className="decision-summary">
+                  {summarizeQuestion(parseQuestion(question).heading)}
+                  {x.question_ko_stale && <small className="hk-translation-stale"> 갱신 필요</small>}
+                </span>
+              </span>
+              <span className="hk-chips">
+                <span className="hk-chip hk-chip--neutral" data-chip="source">
+                  {sourceLabel(x.source)}
+                </span>
+                {state !== "open" && state !== "overdue" && <DecisionChip {...stateChip(state)} />}
+                {!isNew && marked !== x.revision && <DecisionChip group="neutral" label="새 revision" />}
+                {x.lane && <Chip kind="lane" lane={x.lane} />}
+                {age && (
+                  <time
+                    className="decision-age"
+                    dateTime={x.created_at}
+                    title={formatMinuteKST(x.created_at) ?? undefined}
+                  >
+                    {age}
+                  </time>
+                )}
+              </span>
+            </span>
+          </a>
+          {translated && (
+            <>
+              <TranslationIndicator
+                expanded={originalItems[x.id] ?? showOriginal}
+                onChange={(expanded) => setOriginalItems((all) => ({ ...all, [x.id]: expanded }))}
+              />
+              {(originalItems[x.id] ?? showOriginal) && <span className="hk-original-text">{x.question}</span>}
+            </>
+          )}
+        </div>
+        {x.superseded_record_id && (
+          <a className="decision-superseded" href={`/ui/decisions/${x.superseded_record_id}`}>
+            대체 요청 {x.superseded_by}
+          </a>
+        )}
+      </div>
+    );
+  };
   return (
     <div className="decision-list-layout">
       <section className="decision-list">
@@ -201,9 +280,9 @@ export function DecisionList() {
           </p>
         )}
         {loaded && data.truncated && (
-          <p className="decision-note">{ordered.length}건만 로드</p>
+          <p className="decision-note">{items.length}건만 로드</p>
         )}
-        {loaded && !data.truncated && !ordered.length && (
+        {loaded && !data.truncated && !items.length && (
           <div className="decision-empty">
             <Icon name="check" className="decision-empty-icon" />
             <p className="decision-empty-text">{empty[tab].text}</p>
@@ -219,80 +298,28 @@ export function DecisionList() {
             </a>
           </div>
         )}
-        {!hasNew && markAllButton && (
+        {!buttonInHeading && markAllButton && (
           <div className="decision-seen-row">{markAllButton}</div>
         )}
-        {ordered.map((x) => {
-          const isNew = seen[String(x.id)] === undefined;
-          const firstNew = isNew && !divider;
-          if (firstNew) divider = true;
-          const state = itemState(x);
-          const age = formatAge(now, x.created_at);
-          const remaining = state === "open" && x.due_at ? formatRemaining(now, x.due_at) : null;
-          return (
-            <div key={x.id}>
-              {firstNew && (
-                <p className="decision-divider">
-                  <span>새 항목</span>
-                  {markAllButton}
-                </p>
-              )}
-              <div className="decision-translation-row">
-              <a
-                href={`/ui/decisions/${x.id}?tab=${tab}`}
-                className={`decision-row${isNew ? " decision-row--new" : ""}`}
-                aria-current={selected === String(x.id) ? "true" : undefined}
-                onClick={(event) => choose(x.id, event)}
-              >
-                <span className="decision-row-icon">
-                  <StateIcon state={stateShape(state)} />
-                </span>
-                <span className="decision-row-main">
-                  <span className="decision-row-title">
-                    {isNew && <span className="hk-sr-only">안 읽음 </span>}
-                    <Mono className="decision-id">#{x.id}</Mono>{" "}
-                    <span className="decision-summary">{summarizeQuestion(translationAction.applicable(x.question_ko, x.question_ko_stale) ? x.question_ko ?? x.question : x.question)}{x.question_ko_stale && <small className="hk-translation-stale"> 갱신 필요</small>}</span>
-                  </span>
-                  <span className="hk-chips">
-                    <span className="hk-chip hk-chip--neutral" data-chip="source">
-                      {sourceLabel(x.source)}
-                    </span>
-                    {state !== "open" && <DecisionChip {...stateChip(state)} />}
-                    {remaining && (
-                      <DecisionChip group="input" label={`기한 ${remaining} 남음`} />
-                    )}
-                    {x.lane && <Chip kind="lane" lane={x.lane} />}
-                    {seen[String(x.id)] !== undefined && seen[String(x.id)] !== x.revision && (
-                      <DecisionChip group="input" label="새 revision" />
-                    )}
-                    {age && (
-                      <time
-                        className="decision-age"
-                        dateTime={x.created_at}
-                        title={formatMinuteKST(x.created_at) ?? undefined}
-                      >
-                        {age}
-                      </time>
-                    )}
-                  </span>
-                </span>
-              </a>
-              {translationAction.applicable(x.question_ko, x.question_ko_stale) && <><TranslationIndicator expanded={originalItems[x.id] ?? showOriginal} onChange={expanded => setOriginalItems(items => ({...items, [x.id]: expanded}))} />{(originalItems[x.id] ?? showOriginal) && <span className="hk-original-text">{x.question}</span>}</>}
-              </div>
-              {x.superseded_record_id && (
-                <a className="decision-superseded" href={`/ui/decisions/${x.superseded_record_id}`}>
-                  대체 요청 {x.superseded_by}
-                </a>
-              )}
-            </div>
-          );
-        })}
+        {/* Headings and rows are siblings in one keyed list, so a row that
+            changes group keeps its element, and with it the focus. */}
+        {groups
+          ? groups.flatMap((group) => [
+              <div key={`group-${group.key}`} className="decision-group-head" data-group={group.key}>
+                <h2 className="decision-group-title">
+                  {groupLabels[group.key]} <span className="decision-group-count">{group.items.length}</span>
+                </h2>
+                {group.key === "unseen" && markAllButton}
+              </div>,
+              ...group.items.map((x) => row(x, group.key === "unseen")),
+            ])
+          : items.map((x) => row(x, false))}
       </section>
       {wide && selected ? (
         <aside className="decision-panel">
           <DecisionPage key={selected} id={selected} />
         </aside>
-      ) : wide && loaded && !failed && ordered.length > 0 ? (
+      ) : wide && loaded && !failed && items.length > 0 ? (
         <aside className="decision-panel">
           <p className="decision-panel-hint">왼쪽에서 결정을 고르면 여기에 열립니다.</p>
         </aside>
