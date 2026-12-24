@@ -928,48 +928,16 @@ func RunSplitProtocol(t *testing.T, nl NewSplitLedger) {
 	// The pass settles on the lease's end, so the stopped step is recorded and
 	// the next pass creates the part.
 	t.Run("step_stopped_at_the_work_deadline_is_recorded_definite", func(t *testing.T) {
-		e := newSplitEnv(t, nl, 2)
-		e.settle = 1500 * time.Millisecond
-		e.restart(e.ledger)
-		e.yt.Queue(Fault{}, Fault{}, Fault{Kind: DialFail}) // index, part 1, then part 2 never sent
-		op := e.prepare()
-		e.drive() // the send runs under the default window (hk 6224)
-		e.wantState(op, ytwrite.StateRemoteUnknown, ytwrite.ReasonTransport)
-		// The 30ms window is set for the recovery whose stopped step it times.
-		// The lease is 30ms + 2 × 1500ms + 2 × 540ms = 4110ms, and the work
-		// context ends a SettleTimeout before it, at 2610ms. The mark's wait
-		// is 2700ms: time.Sleep never returns early, so the work deadline has
-		// passed on any runner, and the lease is still live for the
-		// settlement, which runs on the lease context, until 4110ms. That is
-		// about 1.4s of overshoot on each side. A revert to settling on the
-		// work context would be refused by ctxSettleLedger and fails here.
-		e.dispatch = 30 * time.Millisecond
-		hook := &markHook{splitLedger: ctxSettleLedger{splitLedger: e.ledger.(splitLedger)}, step: 0,
-			after: func() { time.Sleep(2700 * time.Millisecond) }}
-		e.restart(hook)
-		e.clock.Advance(time.Hour)
-		e.drive()
-		e.wantState(op, ytwrite.StateRemoteUnknown, ytwrite.ReasonReconcileFailed)
-		if n := e.part(op, 2); n != 0 {
-			t.Fatalf("part 2 made %d times by a stopped step", n)
+		// The recovery's plan must be recorded within the dispatch window
+		// before step 0 is marked. A slow ledger overruns a 30ms window, and
+		// then the pass stops with no mark and nothing under test has run
+		// (hk 10420). Such a try proves nothing either way, so it is repeated
+		// on a new op with twice the window, up to 480ms.
+		for window := 30 * time.Millisecond; !stoppedStepIsRecorded(t, nl, window); window *= 2 {
+			if window >= 480*time.Millisecond {
+				t.Fatalf("step 0's mark never ran, last window %s", window)
+			}
 		}
-		// The stopped step must be the one the hook marks: if the first
-		// recovery read failed, reconcile_failed would hold and the hook
-		// would never fire, leaving the settlement untested.
-		if hook.after != nil {
-			t.Fatal("step 0's mark never ran")
-		}
-		// The final drive runs under the default window. Its marks are real
-		// time, so a 30ms window they overrun on a loaded runner fails the
-		// apply as "remote deadline passed during its mark" (hk 7298). The
-		// settlement proof above is the stopped step, which keeps the 30ms
-		// window and the work deadline it times.
-		e.dispatch = 0
-		e.restart(ctxSettleLedger{splitLedger: e.ledger.(splitLedger)})
-		e.clock.Advance(time.Hour)
-		e.drive()
-		got := e.wantState(op, ytwrite.StateApplied, "")
-		e.wantOneFamily(op, got.YTResultID)
 	})
 
 	// The operator's word on a held op: not applied rejects it and leaves
@@ -989,6 +957,55 @@ func RunSplitProtocol(t *testing.T, nl NewSplitLedger) {
 		}
 		e.wantState(op, ytwrite.StateRejected, ytwrite.ReasonOperatorNotDone)
 	})
+}
+
+// stoppedStepIsRecorded stops a recovery's step 0 as the work deadline passes
+// and checks that it is recorded definite. It returns false, with nothing
+// proven, when the pass ended before the step's mark ran.
+func stoppedStepIsRecorded(t *testing.T, nl func(*testing.T) (ytwrite.Ledger, int64), window time.Duration) bool {
+	t.Helper()
+	e := newSplitEnv(t, nl, 2)
+	e.settle = 1500 * time.Millisecond
+	e.restart(e.ledger)
+	e.yt.Queue(Fault{}, Fault{}, Fault{Kind: DialFail}) // index, part 1, then part 2 never sent
+	op := e.prepare()
+	e.drive() // the send runs under the default window (hk 6224)
+	e.wantState(op, ytwrite.StateRemoteUnknown, ytwrite.ReasonTransport)
+	// The short window is set for the recovery whose stopped step it times.
+	// For two parts the lease is window + 2 × SettleTimeout + 2 × 18 × window
+	// (4110ms at 30ms), and the work context ends a SettleTimeout before it
+	// (2610ms). The mark waits 90ms longer than that: time.Sleep never
+	// returns early, so the work deadline has passed on any runner, and the
+	// lease is still live for the settlement, which runs on the lease
+	// context, for about 1.4s more. A revert to settling on the work context
+	// would be refused by ctxSettleLedger and fails here.
+	e.dispatch = window
+	hook := &markHook{splitLedger: ctxSettleLedger{splitLedger: e.ledger.(splitLedger)}, step: 0,
+		after: func() { time.Sleep(37*window + e.settle + 90*time.Millisecond) }}
+	e.restart(hook)
+	e.clock.Advance(time.Hour)
+	e.drive()
+	e.wantState(op, ytwrite.StateRemoteUnknown, ytwrite.ReasonReconcileFailed)
+	if n := e.part(op, 2); n != 0 {
+		t.Fatalf("part 2 made %d times by a stopped step", n)
+	}
+	// The stopped step must be the one the hook marks: if the pass ended
+	// earlier, reconcile_failed holds too and the settlement is untested.
+	if hook.after != nil {
+		return false
+	}
+	// The final drive runs under the default window. Its marks are real
+	// time, so a short window they overrun on a loaded runner fails the
+	// apply as "remote deadline passed during its mark" (hk 7298). The
+	// settlement proof above is the stopped step, which keeps the short
+	// window and the work deadline it times.
+	e.dispatch = 0
+	e.restart(ctxSettleLedger{splitLedger: e.ledger.(splitLedger)})
+	e.clock.Advance(time.Hour)
+	e.drive()
+	got := e.wantState(op, ytwrite.StateApplied, "")
+	e.wantOneFamily(op, got.YTResultID)
+	return true
 }
 
 var errBadGateway = &ytwrite.RemoteError{Status: http.StatusBadGateway, Message: "bad gateway"}
