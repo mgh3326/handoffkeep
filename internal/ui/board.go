@@ -85,14 +85,10 @@ func (h *Handler) boardDocumentAttachments(w http.ResponseWriter, r *http.Reques
 }
 
 func (h *Handler) writeBoardAttachments(w http.ResponseWriter, r *http.Request, kind, ref string) {
-	rows, err := h.store.ListAttachments(r.Context(), kind, ref, 101)
+	rows, truncated, err := h.store.OwnAttachments(r.Context(), kind, ref)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "internal_error")
 		return
-	}
-	truncated := len(rows) > 100
-	if truncated {
-		rows = rows[:100]
 	}
 	out := make([]boardAttachment, 0, len(rows))
 	for _, row := range rows {

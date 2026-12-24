@@ -17,6 +17,9 @@ func init() {
 	registerTaskAreaCase("referenced-attachments/cited-files", referencedCitedFilesCase)
 	registerTaskAreaCase("referenced-attachments/cited-in-named-group", referencedCitedInNamedCase)
 	registerTaskAreaCase("referenced-attachments/ordinary-task-and-archive", referencedOrdinaryAndArchiveCase)
+	registerTaskAreaCase("referenced-attachments/own-list", referencedOwnListCase)
+	registerTaskAreaCase("referenced-attachments/own-unlisted-cited", referencedOwnUnlistedCase)
+	registerTaskAreaCase("referenced-attachments/two-named-cited", referencedTwoNamedCitedCase)
 }
 
 func referencedSHA(name string) string {
@@ -267,4 +270,120 @@ func TestReferencedAttachmentsStatementCountIsFixed(t *testing.T) {
 	if a, b := count(one), count(many); a != b {
 		t.Fatalf("statements = %d for one name, %d for five tasks and twenty addresses", a, b)
 	}
+}
+
+// referencedEqualTimes gives every listed file one created_at, so the own list
+// and the exclusion break the tie by content address alone.
+func referencedEqualTimes(t *testing.T, s *Store, shas []string) {
+	t.Helper()
+	at := time.Date(2026, 3, 1, 9, 0, 0, 0, time.UTC)
+	for _, sha := range shas {
+		_, err := s.db().Exec(t.Context(), s.q(`UPDATE attachments SET created_at=$1 WHERE sha256=$2`, `UPDATE attachments SET created_at=? WHERE sha256=?`), at, sha)
+		flowMust(t, err)
+	}
+}
+
+// referencedHundredOneNames are the names of 101 files; their content addresses
+// are known before anything is stored. With one created_at the own list keeps
+// the 100 smallest addresses, so the largest one is the file it leaves out. It
+// returns that address and the file's name.
+func referencedHundredOneNames() (names []string, leftOut, leftOutName string) {
+	var shas []string
+	for i := range 101 {
+		name := fmt.Sprintf("eq-%03d.png", i)
+		names = append(names, name)
+		shas = append(shas, referencedSHA(name))
+	}
+	leftOut = slices.Max(shas)
+	for _, name := range names {
+		if referencedSHA(name) == leftOut {
+			leftOutName = name
+		}
+	}
+	return names, leftOut, leftOutName
+}
+
+// referencedOwnListCase: a request holds 101 files, all also on a named task.
+// Only the file its own list leaves out may appear, once, in the named group.
+func referencedOwnListCase(t *testing.T, s *Store) {
+	named := flowCaseTask(t, s, "implement")
+	names, leftOut, leftOutName := referencedHundredOneNames()
+	plain := referencedRequest(t, s, "own list", fmt.Sprintf("hk %d", named.ID))
+	var shas []string
+	for _, name := range names {
+		shas = append(shas, referencedPut(t, s, name, "image/png", named.ID, plain.ID))
+	}
+	referencedEqualTimes(t, s, shas)
+
+	own, more, err := s.OwnAttachments(t.Context(), "task", strconv.FormatInt(plain.ID, 10))
+	flowMust(t, err)
+	if !more || len(own) != OwnAttachmentLimit {
+		t.Fatalf("own list = %d files, more=%t", len(own), more)
+	}
+	ownSet := map[string]bool{}
+	for _, a := range own {
+		ownSet[a.SHA256] = true
+	}
+	if ownSet[leftOut] {
+		t.Fatal("the largest address is on the own list; the tie order is not by address")
+	}
+	// Without the citation: the named group is exactly the files the own list
+	// does not return, each once.
+	var left []string
+	for _, sha := range shas {
+		if !ownSet[sha] {
+			left = append(left, sha)
+		}
+	}
+	files := referencedRead(t, s, plain)
+	wantReferenced(t, files, false, fmt.Sprintf("%d: %s", named.ID, leftOutName))
+	if got := files.Groups[0].Attachments[0].SHA256; !slices.Equal(left, []string{got}) {
+		t.Fatalf("group holds %q, the own list leaves out %q", got, left)
+	}
+
+	// With the citation the same file is on the named group, marked cited, once.
+	cited := referencedRequest(t, s, "own list cited", fmt.Sprintf("hk %d %s", named.ID, leftOut))
+	for _, name := range names {
+		referencedPut(t, s, name, "image/png", named.ID, plain.ID, cited.ID)
+	}
+	referencedEqualTimes(t, s, shas)
+	citedOwn, _, err := s.OwnAttachments(t.Context(), "task", strconv.FormatInt(cited.ID, 10))
+	flowMust(t, err)
+	if len(citedOwn) != len(own) || citedOwn[0].SHA256 != own[0].SHA256 || citedOwn[99].SHA256 != own[99].SHA256 {
+		t.Fatal("the cited request's own list differs from the plain request's")
+	}
+	wantReferenced(t, referencedRead(t, s, cited), false, fmt.Sprintf("%d: %s*", named.ID, leftOutName))
+}
+
+// referencedOwnUnlistedCase: the request holds 101 files and no named task
+// does. The file its own list leaves out is cited, so it is grouped as a file
+// no task holds, as if the request held nothing.
+func referencedOwnUnlistedCase(t *testing.T, s *Store) {
+	names, leftOut, leftOutName := referencedHundredOneNames()
+	request := referencedRequest(t, s, "own unlisted", "파일 "+leftOut)
+	var shas []string
+	for _, name := range names {
+		shas = append(shas, referencedPut(t, s, name, "image/png", request.ID))
+	}
+	referencedEqualTimes(t, s, shas)
+	own, _, err := s.OwnAttachments(t.Context(), "task", strconv.FormatInt(request.ID, 10))
+	flowMust(t, err)
+	for _, a := range own {
+		if a.SHA256 == leftOut {
+			t.Fatal("the cited file is on the own list")
+		}
+	}
+	wantReferenced(t, referencedRead(t, s, request), false, "0: "+leftOutName+"*")
+}
+
+// referencedTwoNamedCitedCase: a file two named tasks hold and the body cites
+// is listed once, in the first of them; uncited, it is listed once too.
+func referencedTwoNamedCitedCase(t *testing.T, s *Store) {
+	a := flowCaseTask(t, s, "implement")
+	b := flowCaseTask(t, s, "implement")
+	shared := referencedPut(t, s, "two-named.mp4", "video/mp4", a.ID, b.ID)
+	wantReferenced(t, referencedRead(t, s, referencedRequest(t, s, "두 작업 인용",
+		fmt.Sprintf("hk %d hk %d 파일 %s", a.ID, b.ID, shared))), false, fmt.Sprintf("%d: two-named.mp4*", a.ID))
+	wantReferenced(t, referencedRead(t, s, referencedRequest(t, s, "두 작업",
+		fmt.Sprintf("hk %d hk %d", a.ID, b.ID))), false, fmt.Sprintf("%d: two-named.mp4", a.ID))
 }
