@@ -167,9 +167,10 @@ radio mark and numbered label; a picture card orders key and radio, picture
 option stays selectable. Project, task link and task state follow the options;
 an answered or closed decision renders read-only options (the chosen one marked,
 the rest with a light border and no radio) and the reason it cannot be answered
-here — 답변됨, 대체됨 with a link to the new decision, 다른 곳에서 답함, or the
-existing closed/unknown text. The history disclosure puts state and time on
-separate lines.
+here — 답변됨, 대체됨 with a link to the new decision, 다른 곳에서 답함 when the
+record is answered elsewhere, 이 페이지에서 답할 수 없음 for a record without a
+request that is still open, or the existing closed/unknown text. The history
+disclosure puts state and time on separate lines.
 
 A sticky answer bar sits above the phone tab bar and aligns to the reading
 column at 1440px. Before a choice it reads 선택지 N개 중 아직 고르지 않음 with

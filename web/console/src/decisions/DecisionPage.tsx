@@ -81,6 +81,19 @@ function QuestionValue({ value }: { value: unknown }) {
     return <details className="decision-long-id"><summary title={text}>{text.slice(0, 12)}…</summary><span>{text}</span></details>;
   return <>{text}</>;
 }
+function QuestionFields({ fields }: { fields: [string, unknown][] }) {
+  if (fields.length === 0) return null;
+  return (
+    <dl className="decision-question-fields">
+      {fields.map(([key, value]) => (
+        <div key={key}>
+          <dt>{key}</dt>
+          <dd><QuestionValue value={value} /></dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
 const attemptResults: Record<string, string> = {
   answered: "답변됨",
   pending_confirmation: "접수 · 확인 대기",
@@ -102,12 +115,19 @@ type ClosedReason = {
 // and the reasons this page already named stay a text.
 function closedReason(detail: Detail, state: string): ClosedReason | null {
   const reason = detail.disabled_reason;
-  if (reason === "source_elsewhere")
+  if (reason === "source_elsewhere") {
+    if (state === "answered")
+      return {
+        title: "다른 곳에서 답함",
+        description:
+          "다른 경로에서 이미 답한 결정입니다. 이 페이지에서 답할 수 없습니다.",
+      };
     return {
-      title: "다른 곳에서 답함",
+      title: "이 페이지에서 답할 수 없음",
       description:
-        "다른 경로에서 이미 답한 결정입니다. 이 페이지에서 답할 수 없습니다.",
+        "이 결정은 다른 경로에서 다룹니다. 이 페이지에서는 답할 수 없습니다.",
     };
+  }
   if (state === "superseded" || reason === "superseded") {
     const id = detail.record.superseded_record_id;
     return {
@@ -486,7 +506,7 @@ export function DecisionPage({ id }: { id: string }) {
           )}
         </div>
       </header>
-      {question.fields.length > 0 && <dl className="decision-question-fields">{question.fields.map(([key, value]) => <div key={key}><dt>{key}</dt><dd><QuestionValue value={value} /></dd></div>)}</dl>}
+      <QuestionFields fields={question.fields} />
       {pending && (
         <section>
           {result !== "pending_confirmation" && (
@@ -788,7 +808,14 @@ export function DecisionPage({ id }: { id: string }) {
           state={state}
           option={chosen}
           optionLabel={chosen ? chosenLabel : "직접 입력"}
-          question={question.heading}
+          question={
+            <>
+              <span className="decision-sheet-question-heading">
+                {question.heading}
+              </span>
+              <QuestionFields fields={question.fields} />
+            </>
+          }
           text={text}
           defaultOption={req.default_option}
           onEdit={close}

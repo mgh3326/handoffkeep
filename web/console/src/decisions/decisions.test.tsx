@@ -283,7 +283,7 @@ it("A10 source elsewhere explains why it cannot be answered here", async () => {
     }),
   );
   await start();
-  expect(screen.getByText(/이 페이지에서 답할 수 없습니다/)).toBeTruthy();
+  expect(screen.getByText(/이 페이지에서는 답할 수 없습니다/)).toBeTruthy();
   expect(screen.queryByRole("link", { name: "기존 페이지" })).toBeNull();
 });
 it("A11 restores a request-specific draft", async () => {
@@ -981,7 +981,7 @@ it("hk10404 closed states each explain why they cannot be answered", async () =>
     ],
     [
       { answerable: false, disabled_reason: "source_elsewhere", request: null },
-      /이 페이지에서 답할 수 없습니다/,
+      /이 페이지에서는 답할 수 없습니다/,
       null,
     ],
     [
@@ -1014,4 +1014,64 @@ it("hk10404 closed states each explain why they cannot be answered", async () =>
     expect(screen.queryByRole("button", { name: "답변 확인" })).toBeNull();
     view.unmount();
   }
+});
+
+it("hk10404 source_elsewhere says answered elsewhere only when the record state is answered", async () => {
+  fetcher.mockResolvedValue(
+    response({
+      ...detail,
+      answerable: false,
+      disabled_reason: "source_elsewhere",
+      request: null,
+    }),
+  );
+  const view = render(<DecisionPage id="42" />);
+  expect(await screen.findByText("이 페이지에서 답할 수 없음")).toBeTruthy();
+  expect(
+    screen.getByText("이 결정은 다른 경로에서 다룹니다. 이 페이지에서는 답할 수 없습니다."),
+  ).toBeTruthy();
+  expect(screen.queryByText("다른 곳에서 답함")).toBeNull();
+  view.unmount();
+  fetcher.mockResolvedValue(
+    response({
+      ...detail,
+      answerable: false,
+      disabled_reason: "source_elsewhere",
+      request: null,
+      record: { ...record, status: "answered" },
+    }),
+  );
+  render(<DecisionPage id="42" />);
+  expect(await screen.findByText("다른 곳에서 답함")).toBeTruthy();
+  expect(
+    screen.getByText("다른 경로에서 이미 답한 결정입니다. 이 페이지에서 답할 수 없습니다."),
+  ).toBeTruthy();
+});
+
+it("hk10404 the confirm sheet shows the fields of a JSON question", async () => {
+  const question =
+    'Approve deployment {"sha":"abcdef0123456789","nested":{"name":"prod"},"checks":["one","two"]}';
+  fetcher.mockResolvedValue(
+    response({ ...detail, request: { ...request, question } }),
+  );
+  render(<DecisionPage id="42" />);
+  await screen.findByRole("heading", { name: "Approve deployment" });
+  fireEvent.click(screen.getByRole("radio", { name: /Ship/ }));
+  fireEvent.click(screen.getByRole("button", { name: "답변 확인" }));
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByText("Approve deployment")).toBeTruthy();
+  expect(within(dialog).getByText("nested.name")).toBeTruthy();
+  expect(within(dialog).getByText("prod")).toBeTruthy();
+  expect(within(dialog).getByText("one")).toBeTruthy();
+  expect(within(dialog).getByText("two")).toBeTruthy();
+  expect(within(dialog).getByTitle("abcdef0123456789")).toBeTruthy();
+});
+
+it("hk10404 the answer bar state has a zero-based flex basis so the button stays on one line", () => {
+  const css = readFileSync("src/decisions/decisions.css", "utf8");
+  const at = css.indexOf(".decision-cta-state {");
+  expect(at).toBeGreaterThanOrEqual(0);
+  const block = css.slice(at, css.indexOf("}", at));
+  expect(block).toContain("flex: 1 1 0");
+  expect(block).toContain("min-width: 0");
 });

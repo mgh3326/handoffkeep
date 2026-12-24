@@ -885,6 +885,18 @@
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
+.decision-sheet-question-heading {
+  display: block;
+}
+.decision-sheet-question .decision-question-fields {
+  margin: var(--hk-space-2) 0 0;
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
+  white-space: normal;
+}
+.decision-sheet-question .decision-question-fields ul {
+  white-space: normal;
+}
 .decision-sheet-memo {
   color: var(--hk-text-secondary);
 }
@@ -926,7 +938,7 @@
   background: var(--hk-surface-1);
 }
 .decision-cta-state {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
   display: flex;
   flex-direction: column;

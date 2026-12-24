@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { DecisionChip, stateChip } from "./DecisionChip";
 import type { Option } from "./types";
 
@@ -22,7 +22,7 @@ export function ConfirmSheet({
   state: string;
   option?: Option;
   optionLabel: string;
-  question: string;
+  question: ReactNode;
   text: string;
   defaultOption?: string;
   onEdit: () => void;
@@ -105,7 +105,7 @@ export function ConfirmSheet({
           </div>
           <div className="decision-sheet-block">
             <span className="decision-sheet-label">질문</span>
-            <p className="decision-sheet-question">{question}</p>
+            <div className="decision-sheet-question">{question}</div>
           </div>
           <div className="decision-sheet-block">
             <span className="decision-sheet-label">메모</span>
