@@ -239,8 +239,8 @@ small {
   .hk-shell-nav {
     grid-area: nav;
     position: sticky;
-    top: 0;
-    inset: auto;
+    /* One inset: a later `inset: auto` would reset top and unstick the bar. */
+    inset: 0 auto auto;
     align-self: start;
     height: 100dvh;
     grid-auto-flow: row;

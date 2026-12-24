@@ -255,3 +255,12 @@ describe("Shell theme toggle", () => {
     expect(button.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
   });
 });
+
+it("10433 the desktop sidebar has one inset that pins it to the top", () => {
+  const css = readFileSync("src/app/shell.css", "utf8");
+  const start = css.indexOf("    position: sticky;");
+  expect(start).toBeGreaterThan(0);
+  const rule = css.slice(start, css.indexOf("}", start)).replace(/\/\*[\s\S]*?\*\//g, "");
+  const insets = rule.match(/^\s*(top|inset):.*$/gm)?.map((x) => x.trim());
+  expect(insets).toEqual(["inset: 0 auto auto;"]);
+});
