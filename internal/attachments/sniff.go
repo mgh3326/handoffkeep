@@ -29,14 +29,27 @@ func canonicalMIME(declared string) string {
 	return m
 }
 
-// sniffMIME is the type the bytes say, by hk's names. net/http knows an MP3
-// only by its ID3 tag, so an untagged one is recognised by its frames.
+// sniffMIME is the type the bytes say, by hk's names. net/http calls anything
+// that starts with the letters ID3 an MP3, which a text file can do, and a
+// sound skips the secret scan; so the tag header must be a real one. It does
+// not know an untagged MP3, which is recognised by its frames.
 func sniffMIME(head []byte) string {
 	m := canonicalMIME(http.DetectContentType(head))
+	if m == "audio/mpeg" && !startsWithID3Header(head) {
+		return "application/octet-stream"
+	}
 	if m == "application/octet-stream" && startsWithMP3Frames(head) {
 		return "audio/mpeg"
 	}
 	return m
+}
+
+// startsWithID3Header reports whether head begins with an ID3v2 tag header:
+// version 2 to 4, revision 0, and a size of four 7-bit bytes. The revision is
+// a zero byte, so no text passes.
+func startsWithID3Header(head []byte) bool {
+	return len(head) >= 10 && string(head[:3]) == "ID3" && head[3] >= 2 && head[3] <= 4 && head[4] == 0 &&
+		head[6]|head[7]|head[8]|head[9] < 0x80
 }
 
 // startsWithMP3Frames reports whether head begins with two consecutive MPEG
