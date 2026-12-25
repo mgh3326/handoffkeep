@@ -100,6 +100,12 @@
 .work-media-open:focus-visible { outline: var(--hk-focus-width) solid var(--hk-focus); outline-offset: var(--hk-focus-offset); }
 .work-media-actions { display: flex; flex-wrap: wrap; gap: var(--hk-space-1); }
 
+/* Sounds (hk 10693): one row each, the browser's own player under the name. */
+.work-sounds { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: var(--hk-space-3); margin: var(--hk-space-2) 0 var(--hk-space-3); padding: 0; list-style: none; }
+.work-sound { display: flex; flex-direction: column; gap: var(--hk-space-1); min-width: 0; }
+.work-sound-name { color: var(--hk-text-secondary); font-size: var(--hk-type-meta); overflow-wrap: anywhere; }
+.work-sound audio { display: block; width: 100%; }
+
 .work-compare { margin-top: var(--hk-space-3); padding: var(--hk-space-3); border: var(--hk-border-width) solid var(--hk-border-subtle); border-radius: var(--hk-radius-card); }
 .work-compare-head h3 { margin: 0 0 var(--hk-space-2); color: var(--hk-text-secondary); font-size: var(--hk-type-section); }
 .work-compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--hk-space-3); }

@@ -10,17 +10,26 @@ export const MAX_INLINE_BYTES = 25 * 1024 * 1024;
 
 const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const VIDEO_MIMES = new Set(["video/mp4", "video/webm"]);
+const SOUND_MIMES = new Set(["audio/wav", "audio/mpeg"]);
 
 export type MediaKind = "image" | "video";
 
-/** The kind of media the server serves inline, or null when it serves the
- * file only as a download. An unknown type — including the empty one a
+const baseMime = (mime: string | undefined) => (mime ?? "").split(";")[0].trim().toLowerCase();
+
+/** The kind of picture to draw, or null for a file with nothing to look at: a
+ * download, or a sound (see isSound). An unknown type — including the empty one a
  * content address with no attachments row leaves — is null. */
 export function mediaKind(mime: string | undefined): MediaKind | null {
-  const base = (mime ?? "").split(";")[0].trim().toLowerCase();
+  const base = baseMime(mime);
   if (IMAGE_MIMES.has(base)) return "image";
   if (VIDEO_MIMES.has(base)) return "video";
   return null;
+}
+
+/** A sound the server serves inline. It plays, but has no picture, so the
+ * thumbnail grid, the compare row and the enlarge view never hold one. */
+export function isSound(mime: string | undefined): boolean {
+  return SOUND_MIMES.has(baseMime(mime));
 }
 
 /** The inline URL the server answers with `Content-Disposition: inline` for

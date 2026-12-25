@@ -1,10 +1,11 @@
 // The task page's 첨부 section: images and videos shown in place (through
 // /ui/files/<sha>?inline=1, which serves only an allowlisted media type
 // inline), a side-by-side compare view for two or more chosen items, and a
-// full-viewport enlarge view. Everything else stays a download link.
+// full-viewport enlarge view. Sounds play in a list of their own. Everything
+// else stays a download link.
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { BoardAttachment } from "../shared/boardTypes";
-import { inlineSrc, MAX_INLINE_BYTES, mediaKind } from "../shared/media";
+import { inlineSrc, isSound, MAX_INLINE_BYTES, mediaKind } from "../shared/media";
 import type { MediaKind } from "../shared/media";
 import { isTypingTarget } from "../shared/search";
 import { formatMinuteKST } from "../shared/time";
@@ -102,9 +103,11 @@ export function TaskAttachments({ attachments }: { attachments: TaskFile[] }) {
   });
   // Derived, so a list that reloads under a different task drops stale picks.
   const chosen = items.filter(item => selected.includes(item.attachment.sha256));
+  const playable = (attachment: TaskFile) => mediaKind(attachment.mime) !== null || isSound(attachment.mime);
+  const sounds = live.filter(attachment => isSound(attachment.mime) && attachment.size_bytes <= MAX_INLINE_BYTES);
   // Too large to show in place: the link and its size, nothing else.
-  const oversized = live.filter(attachment => mediaKind(attachment.mime) !== null && attachment.size_bytes > MAX_INLINE_BYTES);
-  const links = live.filter(attachment => mediaKind(attachment.mime) === null);
+  const oversized = live.filter(attachment => playable(attachment) && attachment.size_bytes > MAX_INLINE_BYTES);
+  const links = live.filter(attachment => !playable(attachment));
   const toggle = (sha: string) => setSelected(old => old.includes(sha) ? old.filter(value => value !== sha) : [...old, sha]);
   const close = useCallback(() => {
     setEnlarged(null);
@@ -166,6 +169,17 @@ export function TaskAttachments({ attachments }: { attachments: TaskFile[] }) {
         </div>
       )}
       {chosen.length >= 2 && <CompareView items={chosen} onEnlarge={(index, element) => open("compare", index, element)} />}
+      {sounds.length > 0 && (
+        <ul className="work-sounds" aria-label="소리 첨부">
+          {sounds.map(attachment => (
+            <li key={attachment.sha256} className="work-sound">
+              <span className="work-sound-name"><a href={`/ui/files/${attachment.sha256}`}>{attachment.original_name}</a> · {attachment.size_bytes} bytes</span>
+              <CitedMark file={attachment} />
+              <audio src={inlineSrc(attachment.sha256)} aria-label={attachment.original_name} controls preload="metadata" />
+            </li>
+          ))}
+        </ul>
+      )}
       {oversized.map(attachment => <p key={attachment.sha256}><a href={`/ui/files/${attachment.sha256}`}>{attachment.original_name}</a> · {attachment.size_bytes} bytes <CitedMark file={attachment} /></p>)}
       {links.map(attachment => <p key={attachment.sha256}><a href={`/ui/files/${attachment.sha256}`}>{attachment.original_name}</a> · {attachment.size_bytes} bytes · {attachment.mime} · {formatMinuteKST(attachment.created_at)} · {attachment.created_by} <CitedMark file={attachment} /></p>)}
       {archived.map(attachment => <p key={attachment.sha256}><a href={`/ui/files/${attachment.sha256}`}>{attachment.original_name}</a> · {attachment.size_bytes} bytes · 보관됨 · {attachment.archive_location} <CitedMark file={attachment} /></p>)}
