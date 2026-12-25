@@ -125,7 +125,7 @@ func TestDecisionDetailPointers(t *testing.T) {
 		}
 	}
 	sha := strings.Repeat("c", 64)
-	if _, _, err := st.PutAttachment(ctx, store.Attachment{SHA256: sha, SizeBytes: 42, MIME: "audio/wav", OriginalName: "door.wav", CreatedBy: "pointer-test"}, 1<<20, 1<<20); err != nil {
+	if _, _, err := st.PutAttachment(ctx, store.Attachment{SHA256: sha, SizeBytes: 42, MIME: "audio/wav", OriginalName: "door.wav", CreatedBy: "pointer-test", RefKind: "none"}, 1<<20, 1<<20); err != nil {
 		t.Fatal(err)
 	}
 	namedID := strconv.FormatInt(named.ID, 10)
