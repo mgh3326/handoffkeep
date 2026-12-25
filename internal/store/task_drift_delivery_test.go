@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -305,17 +306,21 @@ func TestDriftDeliveryRunsOncePerDayAcrossRedeploys(t *testing.T) {
 	}
 }
 
-// TestDriftMetricsLeavesWaitsNull pins §6's shape until hk 5128: wait fields
-// are null, the §6 channels are present, and no task moves.
-func TestDriftMetricsLeavesWaitsNull(t *testing.T) {
+// TestDriftMetricsEmptyDayShape pins §6's shape on a day with no data: the
+// §6 channels are present, the counts are zero and no wait field is written.
+func TestDriftMetricsEmptyDayShape(t *testing.T) {
 	s, _ := searchTestStore(t)
 	ctx := t.Context()
 	m, err := s.BuildDriftMetrics(ctx, "2026-11-18", TaskDrift{}, TaskHygieneReport{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.OpenOperatorWaits != nil || m.OpenOperatorWaitP50H != nil || m.OperatorWaitsOpened != nil || m.OperatorWaitsCleared != nil {
-		t.Fatalf("waits must be null until hk 5128: %+v", m)
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "operator_wait") {
+		t.Fatalf("the document must not carry operator-wait fields: %s", raw)
 	}
 	for _, ch := range []string{DecisionChannelConsole, DecisionChannelDots, DecisionChannelSession, DecisionChannelCLI} {
 		if _, ok := m.DecisionAnswers[ch]; !ok {

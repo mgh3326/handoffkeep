@@ -9,37 +9,29 @@ import (
 )
 
 // The daily metrics document (hk 5112 track B-3, design §6) counts, per day,
-// the operator waits and their ages, the waits opened and cleared, the orders
-// created and acknowledged with the time to acknowledgement, the decision
-// answers by channel (console, dots, session, cli), and the per-lane wake
+// the orders created and acknowledged with the time to acknowledgement, the
+// decision answers by channel (console, dots, session, cli), and the per-lane wake
 // check's notices, looks and time from notice to look (operator decision 418,
 // hk 5201, design §10).
 //
-// The waits come from hk 5128: until it lands this worker writes what exists
-// today and leaves the wait fields null.
+// Questions waiting on the operator, and for how long, are read from
+// decision_requests (created_at, answered_at), not from this document.
 
 // DriftMetrics is the body of metrics/waits/<YYYY-MM-DD>. Pointer fields are
-// null until the data exists (hk 5128).
+// null on a day with nothing to time.
 type DriftMetrics struct {
 	Date string `json:"date"`
 	// Drift holds each drift class's total count.
 	Drift map[string]int `json:"drift"`
 	// HygieneDryRun counts the hygiene dry-run's prospective closes and
 	// findings.
-	HygieneDryRun map[string]int `json:"hygiene_dry_run"`
-	// OpenOperatorWaits is null until hk 5128 derives the waits.
-	OpenOperatorWaits    *int           `json:"open_operator_waits"`
-	OpenOperatorWaitP50H *float64       `json:"open_operator_wait_p50h"`
-	OpenOperatorWaitP90H *float64       `json:"open_operator_wait_p90h"`
-	OpenOperatorWaitMaxH *float64       `json:"open_operator_wait_maxh"`
-	OperatorWaitsOpened  *int           `json:"operator_waits_opened"`
-	OperatorWaitsCleared *int           `json:"operator_waits_cleared"`
-	OrdersCreated        int            `json:"orders_created"`
-	OrdersAcked          int            `json:"orders_acknowledged"`
-	OrderAckP50S         *int64         `json:"order_ack_p50s"`
-	OrderAckP90S         *int64         `json:"order_ack_p90s"`
-	OrderAckMaxS         *int64         `json:"order_ack_maxs"`
-	DecisionAnswers      map[string]int `json:"decision_answers"`
+	HygieneDryRun   map[string]int `json:"hygiene_dry_run"`
+	OrdersCreated   int            `json:"orders_created"`
+	OrdersAcked     int            `json:"orders_acknowledged"`
+	OrderAckP50S    *int64         `json:"order_ack_p50s"`
+	OrderAckP90S    *int64         `json:"order_ack_p90s"`
+	OrderAckMaxS    *int64         `json:"order_ack_maxs"`
+	DecisionAnswers map[string]int `json:"decision_answers"`
 	// LaneCheckNotices is the lane_check notices queued on the day, LaneLooks
 	// the looks recorded on it, and the three look fields the time from the
 	// notice to its look (operator decision 418, hk 5201).
@@ -175,7 +167,7 @@ func percentile(sorted []int64, p float64) *int64 {
 
 // BuildDriftMetrics reads what the metrics document records for the KST day:
 // the drift and hygiene counts it is given, the order stats and decision
-// answers by channel. Operator-wait fields stay null until hk 5128.
+// answers by channel.
 func (s *Store) BuildDriftMetrics(ctx context.Context, day string, drift TaskDrift, hygiene TaskHygieneReport) (DriftMetrics, error) {
 	start, end, err := driftMetricsDayRange(day)
 	if err != nil {
