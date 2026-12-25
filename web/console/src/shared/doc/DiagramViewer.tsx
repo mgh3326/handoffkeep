@@ -182,18 +182,18 @@ export default function DiagramViewer({ src, size, onClose }: Props) {
       tabIndex={-1}
       role="dialog"
       aria-modal="true"
-      aria-label="Diagram viewer"
+      aria-label="다이어그램 뷰어"
       onKeyDown={onKeyDown}
       onPointerDown={event => { pressedBackdrop.current = event.target === event.currentTarget; }}
       onClick={event => { if (pressedBackdrop.current && event.target === event.currentTarget) onClose(); }}
     >
       <div className="hk-diagram-viewer-bar">
-        <button type="button" className="hk-button" aria-label="Zoom out" onClick={() => zoom(1 / STEP, centre())}>−</button>
-        <button type="button" className="hk-button" aria-label="Zoom in" onClick={() => zoom(STEP, centre())}>+</button>
-        <button type="button" className="hk-button" onClick={fitAll}>Fit</button>
+        <button type="button" className="hk-button" aria-label="축소" onClick={() => zoom(1 / STEP, centre())}>−</button>
+        <button type="button" className="hk-button" aria-label="확대" onClick={() => zoom(STEP, centre())}>+</button>
+        <button type="button" className="hk-button" onClick={fitAll}>맞춤</button>
         <button type="button" className="hk-button" onClick={actual}>100%</button>
         <output className="hk-diagram-viewer-zoom" aria-live="polite">{percent}%</output>
-        <button ref={closeButton} type="button" className="hk-button" onClick={onClose}>Close</button>
+        <button ref={closeButton} type="button" className="hk-button" onClick={onClose}>닫기</button>
       </div>
       <div
         ref={stage}
@@ -206,7 +206,7 @@ export default function DiagramViewer({ src, size, onClose }: Props) {
         <img
           className="hk-diagram-viewer-image"
           src={src}
-          alt="Diagram"
+          alt="다이어그램"
           draggable={false}
           style={{ width: size.width, height: size.height, transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}
         />

@@ -22,7 +22,7 @@ async function openViewer() {
   return { open, container };
 }
 
-const viewerImage = () => screen.getByRole("dialog", { name: "Diagram viewer" }).querySelector("img.hk-diagram-viewer-image") as HTMLImageElement;
+const viewerImage = () => screen.getByRole("dialog", { name: "다이어그램 뷰어" }).querySelector("img.hk-diagram-viewer-image") as HTMLImageElement;
 const scaleOf = () => Number(/scale\(([\d.]+)\)/.exec(viewerImage().style.transform)?.[1]);
 
 describe("diagram viewer", () => {
@@ -33,8 +33,8 @@ describe("diagram viewer", () => {
     // the element is one.
     expect(open.tagName).toBe("BUTTON");
     expect(open.getAttribute("type")).toBe("button");
-    expect(screen.getByRole("dialog", { name: "Diagram viewer" })).toBeTruthy();
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("dialog", { name: "다이어그램 뷰어" })).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "닫기" }));
 
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -59,21 +59,21 @@ describe("diagram viewer", () => {
     expect(fit).toBeGreaterThanOrEqual(0.1);
     expect(fit).toBeLessThanOrEqual(8);
 
-    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    fireEvent.click(screen.getByRole("button", { name: "확대" }));
     expect(scaleOf()).toBeCloseTo(fit * 1.25);
-    fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+    fireEvent.click(screen.getByRole("button", { name: "축소" }));
     expect(scaleOf()).toBeCloseTo(fit);
 
     fireEvent.click(screen.getByRole("button", { name: "100%" }));
     expect(scaleOf()).toBe(1);
     expect(within(screen.getByRole("dialog")).getByRole("status").textContent).toBe("100%");
 
-    fireEvent.click(screen.getByRole("button", { name: "Fit" }));
+    fireEvent.click(screen.getByRole("button", { name: "맞춤" }));
     expect(scaleOf()).toBeCloseTo(fit);
 
-    for (let i = 0; i < 30; i++) fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    for (let i = 0; i < 30; i++) fireEvent.click(screen.getByRole("button", { name: "확대" }));
     expect(scaleOf()).toBe(8);
-    for (let i = 0; i < 40; i++) fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+    for (let i = 0; i < 40; i++) fireEvent.click(screen.getByRole("button", { name: "축소" }));
     expect(scaleOf()).toBeCloseTo(0.1);
   });
 
@@ -86,7 +86,7 @@ describe("diagram viewer", () => {
     // carries it, and React reads it for the primary-button check.
     viewerImage().dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, button: 0 }));
     viewerImage().dispatchEvent(new MouseEvent("pointerup", { bubbles: true, button: 0 }));
-    return screen.getByRole("dialog", { name: "Diagram viewer" });
+    return screen.getByRole("dialog", { name: "다이어그램 뷰어" });
   }
 
   it("diagram viewer closes on Esc after a press on the stage", async () => {
@@ -106,7 +106,7 @@ describe("diagram viewer", () => {
   it("diagram viewer keeps Tab inside after a press on the stage", async () => {
     const dialog = await pressStage();
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Tab", shiftKey: true });
-    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Close" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "닫기" }));
     expect(dialog.contains(document.activeElement)).toBe(true);
   });
 
