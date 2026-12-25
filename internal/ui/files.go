@@ -28,6 +28,7 @@ var inlineMediaTypes = map[string]bool{
 	"video/mp4":  true,
 	"video/webm": true,
 	"audio/wav":  true,
+	"audio/wave": true, // the name net/http sniffs for a WAV
 	"audio/mpeg": true,
 }
 

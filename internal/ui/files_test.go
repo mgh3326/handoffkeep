@@ -61,6 +61,7 @@ func TestAttachmentDispositionInlineAllowlist(t *testing.T) {
 		{"mp4 inline", "video/mp4", "?inline=1", "inline"},
 		{"webm inline", "video/webm", "?inline=1", "inline"},
 		{"wav inline", "audio/wav", "?inline=1", "inline"},
+		{"wav by its sniffed name inline", http.DetectContentType([]byte("RIFF\x24\x00\x00\x00WAVEfmt ")), "?inline=1", "inline"},
 		{"mp3 inline", "audio/mpeg", "?inline=1", "inline"},
 		{"wav without the query stays a download", "audio/wav", "", "attachment"},
 		{"another sound type stays a download", "audio/ogg", "?inline=1", "attachment"},

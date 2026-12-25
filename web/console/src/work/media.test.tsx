@@ -50,6 +50,11 @@ describe("task attachments in place", () => {
     expect(screen.queryByRole("button", { name: "door.wav 크게 보기" })).toBeNull();
   });
 
+  it("plays a WAV stored under the name the server sniffs", () => {
+    const { container } = render(<TaskAttachments attachments={[attachment("door.wav", "audio/wave", 1200, "a")]} />);
+    expect(container.querySelector("audio")?.getAttribute("src")).toBe(`/ui/files/${sha("a")}?inline=1`);
+  });
+
   it("does not play a sound type the server only downloads, a large one or an archived one", () => {
     const { container } = render(<TaskAttachments attachments={[attachment("a.ogg", "audio/ogg", 1200, "a"), attachment("long.wav", "audio/wav", MAX_INLINE_BYTES + 1, "b"), attachment("old.wav", "audio/wav", 1200, "c", "archive/old.wav")]} />);
     expect(container.querySelector("audio")).toBeNull();

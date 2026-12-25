@@ -10,7 +10,7 @@ export const MAX_INLINE_BYTES = 25 * 1024 * 1024;
 
 const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const VIDEO_MIMES = new Set(["video/mp4", "video/webm"]);
-const SOUND_MIMES = new Set(["audio/wav", "audio/mpeg"]);
+const SOUND_MIMES = new Set(["audio/wav", "audio/wave", "audio/mpeg"]);
 
 export type MediaKind = "image" | "video";
 
