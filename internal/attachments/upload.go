@@ -11,7 +11,6 @@ import (
 	"hash"
 	"io"
 	"regexp"
-	"strings"
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/guard"
@@ -85,7 +84,7 @@ func (m *Manager) BeginUpload(ctx context.Context, client, name, mime string, si
 	if err := checkName(name); err != nil {
 		return UploadTicket{}, err
 	}
-	declared := strings.ToLower(strings.TrimSpace(strings.Split(mime, ";")[0]))
+	declared := canonicalMIME(mime)
 	if !m.Config.Allow[declared] {
 		return UploadTicket{}, ErrMIME
 	}

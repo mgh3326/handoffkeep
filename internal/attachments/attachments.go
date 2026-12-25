@@ -57,10 +57,11 @@ const (
 )
 
 // DefaultMIMEAllow is the MIME allowlist used when HK_ATTACH_MIME_ALLOW is
-// unset. The remote MCP attachment_put tool states this set in its description,
-// so change both together. image/webp is sniffed by net/http as image/webp
-// (RIFF....WEBP), which the image rule requires to match the declared type.
-const DefaultMIMEAllow = "image/png,image/jpeg,image/gif,image/webp,text/html,text/plain,text/markdown,application/json,application/pdf,text/csv,application/x-ndjson,text/x-log"
+// unset. The MCP tools state the running server's own list, not this one.
+// Entries use the names canonicalMIME gives. image/webp is sniffed by net/http
+// as image/webp (RIFF....WEBP), which the image rule requires to match the
+// declared type.
+const DefaultMIMEAllow = "image/png,image/jpeg,image/gif,image/webp,text/html,text/plain,text/markdown,application/json,application/pdf,text/csv,application/x-ndjson,text/x-log,audio/wav,audio/mpeg"
 
 var (
 	ErrDisabled         = errors.New("attachments_disabled")
@@ -177,7 +178,7 @@ func ConfigFromPrefix(prefix string) (Config, bool, error) {
 	}
 	c.Allow = map[string]bool{}
 	for _, x := range strings.Split(allow, ",") {
-		x = strings.TrimSpace(x)
+		x = canonicalMIME(x)
 		if x != "" {
 			c.Allow[x] = true
 		}
@@ -514,8 +515,8 @@ func validate(c Config, name, declared string, body []byte) (string, error) {
 	if err := checkName(name); err != nil {
 		return "", err
 	}
-	sniff := strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(body), ";")[0]))
-	declared = strings.ToLower(strings.TrimSpace(strings.Split(declared, ";")[0]))
+	sniff := sniffMIME(body)
+	declared = canonicalMIME(declared)
 	if declared == "" {
 		declared = sniff
 	}
@@ -554,8 +555,8 @@ func validateStreamed(c Config, name, declared string, head []byte) (string, err
 	if err := checkName(name); err != nil {
 		return "", err
 	}
-	sniff := strings.ToLower(strings.TrimSpace(strings.Split(http.DetectContentType(head), ";")[0]))
-	declared = strings.ToLower(strings.TrimSpace(strings.Split(declared, ";")[0]))
+	sniff := sniffMIME(head)
+	declared = canonicalMIME(declared)
 	if declared == "" {
 		declared = sniff
 	}

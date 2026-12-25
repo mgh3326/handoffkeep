@@ -359,10 +359,10 @@ func TestAttachmentPutIsRegisteredOnBothTransportsWithItsContract(t *testing.T) 
 			if desc == "" {
 				t.Fatal("attachment_put is not registered")
 			}
-			for _, mime := range strings.Split(attachments.DefaultMIMEAllow, ",") {
-				if !strings.Contains(desc, mime) {
-					t.Errorf("description omits allowed type %s", mime)
-				}
+			// Neither backend here holds the server's list, so the text must not
+			// name one: a list built into the client can differ from the server's.
+			if strings.Contains(desc, "image/webp") || !strings.Contains(desc, "attachment_mime_rejected") {
+				t.Errorf("description names a type list its backend does not hold: %s", desc)
 			}
 			for _, want := range []string{"10 MiB", "attachment_upload_begin", "attachment_upload_complete", "HK_ATTACH_DIRECT_UPLOAD", "256 MiB", "50 GiB", "task:<id>", "hk:attachment/<sha256>", "/v1/attachments/<sha256>", "attachment_get_url"} {
 				if !strings.Contains(desc, want) {

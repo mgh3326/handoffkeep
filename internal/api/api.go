@@ -265,6 +265,15 @@ func SearchBody(page store.SearchPage) map[string]any {
 // the YouTrack search backend.
 const youtrackSearchBackend = "youtrack"
 
+// AllowedAttachmentTypes lists the types this server accepts now, for the MCP
+// tool descriptions. It is empty when attachments are off.
+func (s Service) AllowedAttachmentTypes() []string {
+	if s.Attachments == nil || !s.Attachments.Enabled {
+		return nil
+	}
+	return s.Attachments.Config.AllowedMIMETypes()
+}
+
 func (s Service) PutAttachment(ctx context.Context, client, name, mime, ref string, body []byte) (store.Attachment, bool, error) {
 	if s.Attachments == nil {
 		return store.Attachment{}, false, attachments.ErrDisabled
