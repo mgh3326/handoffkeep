@@ -272,5 +272,13 @@ decision pages link here.
 
 `/ui/doc/{key}` renders `DocView`: the key, kind and update time, then the
 markdown through a lazy renderer; a payload that cannot be rendered is shown as
-raw text rather than an empty document. The document is the only view that loads
-the markdown chunk, so Home and Work never pay for it.
+raw text rather than an empty document. A tbls `<prefix>/doc` links its sibling
+`<prefix>/schema.json` and shows both update times and sha256 values, with no
+same/different version verdict. `mermaid` fences are drawn by `MermaidBlock`
+only when they come within a viewport of the visible area (IntersectionObserver,
+serialized through `mermaidRender.ts`), in the page theme — Mermaid's dark theme
+on the dark page, its own default on light — and cached per theme+source for the
+page. An undrawn block is a fixed-height placeholder, never the source; a failed
+draw shows the reason, the source and a Korean 다시 시도, and a block over
+50,000 characters is refused without a retry. The document is the only view that
+loads the markdown chunk, so Home and Work never pay for it.

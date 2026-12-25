@@ -9,6 +9,8 @@
 //  - the SVG Mermaid returns is passed through DOMPurify's SVG profile again,
 //    with <a>, <foreignObject> and <script> forbidden, before it is inserted.
 
+import { currentTheme, type Theme } from "../theme";
+
 /** Mermaid's default maxTextSize. A larger block is refused with its reason,
  * never drawn by raising this limit. */
 export const MERMAID_MAX_TEXT = 50_000;
@@ -20,6 +22,18 @@ export class DiagramTooLarge extends Error {
   }
 }
 
+/** The block left the draw range (or was superseded) while it waited in the
+ * queue. It is not a failure: the caller keeps showing the placeholder. */
+export class DiagramSkipped extends Error {
+  constructor() {
+    super("diagram draw skipped");
+    this.name = "DiagramSkipped";
+  }
+}
+
+/** Sanitized SVG by theme and source, for the life of the page that owns it. */
+export type MermaidCache = Map<Theme, Map<string, string>>;
+
 type Loaded = {
   mermaid: typeof import("mermaid").default;
   purify: typeof import("dompurify").default;
@@ -29,35 +43,77 @@ let loaded: Promise<Loaded> | null = null;
 
 function load(): Promise<Loaded> {
   if (loaded === null) {
-    loaded = Promise.all([import("mermaid"), import("dompurify")]).then(([m, d]) => {
-      m.default.initialize({
-        startOnLoad: false,
-        securityLevel: "strict",
-        htmlLabels: false,
-        maxTextSize: MERMAID_MAX_TEXT,
-      });
-      return { mermaid: m.default, purify: d.default };
-    });
+    loaded = Promise.all([import("mermaid"), import("dompurify")]).then(([m, d]) => ({
+      mermaid: m.default,
+      purify: d.default,
+    }));
   }
   return loaded;
 }
 
-// Mermaid keeps global render state, so blocks are drawn one at a time.
+function config(theme: Theme) {
+  return {
+    startOnLoad: false,
+    securityLevel: "strict" as const,
+    htmlLabels: false,
+    maxTextSize: MERMAID_MAX_TEXT,
+    // Dark page: Mermaid's built-in dark theme. Light page: no theme key, so
+    // each diagram keeps Mermaid's own default appearance.
+    ...(theme === "dark" ? { theme: "dark" as const } : {}),
+  };
+}
+
+function cached(cache: MermaidCache | undefined, theme: Theme, source: string): string | undefined {
+  return cache?.get(theme)?.get(source);
+}
+
+function store(cache: MermaidCache | undefined, theme: Theme, source: string, svg: string): void {
+  if (cache === undefined) {
+    return;
+  }
+  let bySource = cache.get(theme);
+  if (bySource === undefined) {
+    bySource = new Map();
+    cache.set(theme, bySource);
+  }
+  bySource.set(source, svg);
+}
+
+// Mermaid keeps global render state, so blocks are drawn one at a time. A
+// queued block whose shouldDraw turns false before its turn is skipped, so a
+// block that moved out of range does not hold up the ones still in it.
 let queue: Promise<unknown> = Promise.resolve();
 let sequence = 0;
 
 /** Resolves to sanitized SVG markup, or rejects with the reason. */
-export function renderMermaid(source: string): Promise<string> {
-  const run = queue.then(() => draw(source));
+export function renderMermaid(
+  source: string,
+  theme: Theme = currentTheme(),
+  shouldDraw: () => boolean = () => true,
+  cache?: MermaidCache,
+): Promise<string> {
+  const hit = cached(cache, theme, source);
+  if (hit !== undefined) {
+    return Promise.resolve(hit);
+  }
+  const run = queue.then(() => draw(source, theme, shouldDraw, cache));
   queue = run.catch(() => undefined);
   return run;
 }
 
-async function draw(source: string): Promise<string> {
+async function draw(source: string, theme: Theme, shouldDraw: () => boolean, cache: MermaidCache | undefined): Promise<string> {
+  const hit = cached(cache, theme, source);
+  if (hit !== undefined) {
+    return hit;
+  }
+  if (!shouldDraw()) {
+    throw new DiagramSkipped();
+  }
   if (source.length > MERMAID_MAX_TEXT) {
     throw new DiagramTooLarge(source.length);
   }
   const { mermaid, purify } = await load();
+  mermaid.initialize(config(theme));
   await mermaid.parse(source);
   sequence += 1;
   const { svg } = await mermaid.render(`hk-mermaid-${sequence}`, source);
@@ -68,5 +124,6 @@ async function draw(source: string): Promise<string> {
   if (clean === "") {
     throw new Error("the diagram produced no SVG");
   }
+  store(cache, theme, source, clean);
   return clean;
 }

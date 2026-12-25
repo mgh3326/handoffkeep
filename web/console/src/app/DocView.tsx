@@ -39,7 +39,6 @@ function siblingSchemaKey(key: string): string | null {
 type Schema = { status: "none" } | { status: "ready"; doc: DocPayload } | { status: "error" };
 
 function SchemaLink({ doc, schema, schemaKey }: { doc: DocPayload; schema: DocPayload; schemaKey: string }) {
-  const same = doc.sha256 === schema.sha256;
   return (
     <section className="hk-doc-schema" aria-label="schema.json">
       <p>
@@ -50,9 +49,6 @@ function SchemaLink({ doc, schema, schemaKey }: { doc: DocPayload; schema: DocPa
       </p>
       <p className="muted">
         schema.json · 수정 {formatMinuteKST(schema.updated_at) ?? "시각 미상"} · sha256 <code>{schema.sha256}</code>
-      </p>
-      <p className="muted" role="status">
-        {same ? "같은 버전입니다. sha256 값이 일치합니다." : "버전이 다릅니다. sha256 값이 일치하지 않습니다."}
       </p>
     </section>
   );

@@ -17,7 +17,7 @@ beforeEach(() => {
 
 async function openViewer() {
   const { container } = render(<DocMarkdown body={erd} section={null} />);
-  const open = await screen.findByRole("button", { name: "Open diagram" });
+  const open = await screen.findByRole("button", { name: "다이어그램 크게 보기" });
   fireEvent.click(open);
   return { open, container };
 }

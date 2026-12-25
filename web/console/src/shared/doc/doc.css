@@ -90,6 +90,19 @@
   height: auto;
   margin: var(--hk-space-3) 0;
 }
+/* An undrawn diagram is one fixed-height box; the source only appears when
+ * drawing failed. */
+.hk-doc-mermaid-pending {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--hk-space-24);
+  margin: var(--hk-space-3) 0;
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-radius: var(--hk-radius-control);
+  background: var(--hk-surface-1);
+  color: var(--hk-text-muted);
+}
 .hk-doc-schema {
   margin: var(--hk-space-6) 0;
 }
