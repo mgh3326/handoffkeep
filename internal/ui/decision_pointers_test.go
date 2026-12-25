@@ -39,6 +39,9 @@ func TestParseDecisionPointer(t *testing.T) {
 		"hk 12, hk:doc notes/a, see hk 13.": "task:12 document:notes/a task:13",
 		"notes/demo/plan":                   "document?:notes/demo/plan",
 		" notes/demo/plan ":                 "document?:notes/demo/plan",
+		"notes/demo/plan#둘째-절":              "document?:notes/demo/plan#둘째-절",
+		"see hk:doc notes/demo/plan#two.":   "document:notes/demo/plan#two",
+		"hk:doc notes/a#one hk:doc notes/a": "document:notes/a#one document:notes/a",
 
 		"hk:attachment/" + sha:       "attachment:" + sha,
 		sha:                          "attachment?:" + sha,
@@ -75,7 +78,11 @@ func TestParseDecisionPointer(t *testing.T) {
 			if !target.explicit {
 				kind += "?"
 			}
-			got = append(got, kind+":"+target.ref)
+			ref := target.ref
+			if target.section != "" {
+				ref += "#" + target.section
+			}
+			got = append(got, kind+":"+ref)
 		}
 		if strings.Join(got, " ") != want {
 			t.Errorf("%q: got %q, want %q", line, strings.Join(got, " "), want)
@@ -102,9 +109,10 @@ func TestDecisionDetailPointers(t *testing.T) {
 	}
 	t.Cleanup(st.Close)
 	h := &Handler{store: st}
+	project := "experiment"
 	create := func(title string) store.Task {
 		t.Helper()
-		task, err := st.CreateTask(ctx, store.Task{Lane: "pointers", Title: title, Kind: "implement", CreatedBy: "pointer-test"})
+		task, err := st.CreateTask(ctx, store.Task{Lane: "pointers", Title: title, Kind: "implement", CreatedBy: "pointer-test", Project: &project})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,7 +137,7 @@ func TestDecisionDetailPointers(t *testing.T) {
 		Question:      "Which one?",
 		Options:       store.DecisionOptions{Options: []store.DecisionOption{{Key: "A", Label: "first"}, {Key: "B", Label: "second"}}},
 		DefaultAction: "wait",
-		Doc:           "notes/demo/plan",
+		Doc:           "notes/demo/plan#둘째",
 		Refs:          refs,
 	}); err != nil {
 		t.Fatal(err)
@@ -155,7 +163,7 @@ func TestDecisionDetailPointers(t *testing.T) {
 	}
 	bare := []decisionPointerLink{{Kind: "document", Ref: "notes/demo/bare", URL: "/ui/doc/notes/demo/bare"}}
 	want := []decisionPointer{
-		{"notes/demo/plan", []decisionPointerLink{{Kind: "document", Ref: "notes/demo/plan", URL: "/ui/doc/notes/demo/plan"}}},
+		{"notes/demo/plan#둘째", []decisionPointerLink{{Kind: "document", Ref: "notes/demo/plan", URL: "/ui/doc/notes/demo/plan#%EB%91%98%EC%A7%B8"}}},
 		{refs[0], []decisionPointerLink{{Kind: "task", Ref: namedID, URL: "/ui/tasks/" + namedID, Title: "the material", State: named.State}}},
 		{refs[1], bare},
 		{refs[2], bare},

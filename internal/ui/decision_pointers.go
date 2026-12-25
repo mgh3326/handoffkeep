@@ -19,6 +19,7 @@ import (
 //	hk 12 · hk #12 · hk:12 · hk=12 · hk task 12 · hk:task/12      a task
 //	hk doc a/b · hk:doc a/b · hk:doc/a/b                          a document
 //	a/b (the whole line, only when that document exists)          a document
+//	any document form followed by #section                        that section
 //	hk:attachment/<sha256> · a bare sha256 of a stored file       an attachment
 //	https://<this console>/ui/tasks|doc|files/<id>                any of them
 //
@@ -39,7 +40,7 @@ const (
 // so an address that contains "hk 12" or a hash is never read as a pointer.
 var decisionPointerRE = regexp.MustCompile(`(?i)(https?://\S+)` +
 	`|hk:attachment/([0-9a-f]{64})` +
-	`|hk(?::doc[/: ]|\s+doc\s)\s*([a-z0-9._/-]+)` +
+	`|hk(?::doc[/: ]|\s+doc\s)\s*([a-z0-9._/-]+(?:#[^\s#]+)?)` +
 	`|hk(?::task[/: ]|\s+task\s|[:=]|\s)\s*#?([1-9][0-9]{0,17})` +
 	`|([0-9a-f]{64})`)
 
@@ -47,6 +48,8 @@ var decisionPointerRE = regexp.MustCompile(`(?i)(https?://\S+)` +
 type decisionPointerTarget struct {
 	kind string
 	ref  string // the task id, the document key or the sha256
+	// section is the part of a document after "#", without the "#".
+	section string
 	// explicit is false for a form that is only a pointer when its target
 	// exists: a bare key or a bare hash. Such a target is dropped when it
 	// does not; an explicit one is shown as missing.
@@ -79,19 +82,22 @@ func isPointerWordByte(b byte) bool {
 // is the console's own host: an address of another site is never a pointer.
 func parseDecisionPointer(line, host string) []decisionPointerTarget {
 	out := []decisionPointerTarget{}
-	add := func(kind, ref string, explicit bool) {
+	push := func(target decisionPointerTarget) {
 		for _, seen := range out {
-			if seen.kind == kind && seen.ref == ref {
+			if seen.kind == target.kind && seen.ref == target.ref && seen.section == target.section {
 				return
 			}
 		}
 		if len(out) < decisionPointerMaxLinks {
-			out = append(out, decisionPointerTarget{kind, ref, explicit})
+			out = append(out, target)
 		}
 	}
+	add := func(kind, ref string, explicit bool) {
+		push(decisionPointerTarget{kind: kind, ref: ref, explicit: explicit})
+	}
 	line = strings.TrimSpace(line)
-	if strings.Contains(line, "/") && validDocumentKey(line) {
-		add(pointerDocument, line, false)
+	if target, ok := documentTarget(line, false); ok && strings.Contains(target.ref, "/") {
+		push(target)
 		return out
 	}
 	for _, m := range decisionPointerRE.FindAllStringSubmatchIndex(line, -1) {
@@ -115,8 +121,8 @@ func parseDecisionPointer(line, host string) []decisionPointerTarget {
 			add(pointerAttachment, strings.ToLower(group(2)), true)
 		case group(3) != "":
 			// The key ends a sentence more often than a key ends in a dot.
-			if key := strings.TrimRight(group(3), "./"); validDocumentKey(key) {
-				add(pointerDocument, key, true)
+			if target, ok := documentTarget(strings.TrimRight(group(3), "./,;:)"), true); ok {
+				push(target)
 			}
 		case group(4) != "" && !runsOn:
 			add(pointerTask, group(4), true)
@@ -125,6 +131,15 @@ func parseDecisionPointer(line, host string) []decisionPointerTarget {
 		}
 	}
 	return out
+}
+
+// documentTarget reads "key" or "key#section", the two forms a request's doc
+// may take (store.ValidBodyDoc). The key alone is what is looked up.
+func documentTarget(raw string, explicit bool) (decisionPointerTarget, bool) {
+	if key, section, found := strings.Cut(raw, "#"); validDocumentKey(key) && (!found || store.ValidBodyDoc(raw)) {
+		return decisionPointerTarget{kind: pointerDocument, ref: key, section: section, explicit: explicit}, true
+	}
+	return decisionPointerTarget{}, false
 }
 
 // consolePointer reads an address of this console's own task, document or
@@ -154,7 +169,11 @@ func (h *Handler) decisionPointers(ctx context.Context, doc string, refs []strin
 	parsed := make([][]decisionPointerTarget, 0, len(refs)+1)
 	if doc != "" {
 		texts = append(texts, doc)
-		parsed = append(parsed, []decisionPointerTarget{{pointerDocument, doc, true}})
+		target, ok := documentTarget(doc, true)
+		if !ok {
+			target = decisionPointerTarget{kind: pointerDocument, ref: doc, explicit: true}
+		}
+		parsed = append(parsed, []decisionPointerTarget{target})
 	}
 	for _, ref := range refs {
 		texts = append(texts, ref)
@@ -205,7 +224,7 @@ func (h *Handler) decisionPointers(ctx context.Context, doc string, refs []strin
 				}
 			case pointerDocument:
 				if found = documents[target.ref]; found {
-					link.URL = "/ui/doc/" + (&url.URL{Path: target.ref}).EscapedPath()
+					link.URL = (&url.URL{Path: "/ui/doc/" + target.ref, Fragment: target.section}).String()
 				}
 			case pointerAttachment:
 				var file store.Attachment
