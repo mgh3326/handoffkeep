@@ -85,6 +85,16 @@ describe("MermaidBlock drawing on demand", () => {
     expect(mermaid.render).toHaveBeenCalledTimes(1);
   });
 
+  it("reserves the drawn size on the img, so the layout is right before the image decodes", async () => {
+    const { container } = render(<DocMarkdown body={mermaidBlock()} section={null} />);
+    await waitForObservers(1);
+    setNear(0, true);
+    await waitFor(() => expect(container.querySelector('img[data-doc-diagram="svg"]')).not.toBeNull());
+    const img = container.querySelector<HTMLImageElement>('img[data-doc-diagram="svg"]');
+    expect(img?.getAttribute("width")).toBe("100");
+    expect(img?.getAttribute("height")).toBe("50");
+  });
+
   it("skips a queued block that left the range before its turn, and draws it when near again", async () => {
     const first = "erDiagram\n  A ||--o{ B : has";
     const second = "erDiagram\n  C ||--o{ D : has";

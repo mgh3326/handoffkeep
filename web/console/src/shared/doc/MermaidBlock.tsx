@@ -53,6 +53,10 @@ export default function MermaidBlock({ source }: { source: string }) {
   const activeRef = useRef<{ id: number; theme: Theme; source: string } | null>(null);
   const requestSeq = useRef(0);
 
+  const notifySettled = () => {
+    rootRef.current?.dispatchEvent(new CustomEvent(MERMAID_SETTLED_EVENT, { bubbles: true }));
+  };
+
   useEffect(() => {
     nearRef.current = near;
   }, [near]);
@@ -135,7 +139,7 @@ export default function MermaidBlock({ source }: { source: string }) {
 
   useEffect(() => {
     if (state.status === "svg" || state.status === "failed") {
-      rootRef.current?.dispatchEvent(new CustomEvent(MERMAID_SETTLED_EVENT, { bubbles: true }));
+      notifySettled();
     }
   }, [state]);
 
@@ -171,7 +175,15 @@ export default function MermaidBlock({ source }: { source: string }) {
                 aria-label="다이어그램 크게 보기"
                 onClick={() => setViewing(true)}
               >
-                <img className="hk-doc-mermaid" data-doc-diagram="svg" src={src} alt="다이어그램" />
+                <img
+                  className="hk-doc-mermaid"
+                  data-doc-diagram="svg"
+                  src={src}
+                  alt="다이어그램"
+                  width={size.width}
+                  height={size.height}
+                  onLoad={notifySettled}
+                />
               </button>
               {viewing && <DiagramViewer src={src} size={size} onClose={close} />}
             </>
