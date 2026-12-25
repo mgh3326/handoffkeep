@@ -163,7 +163,11 @@ email-or-service route as noted.
   the browser follows the cursor through the full list. Document routes are
   email-only, and the document viewer renders the full stored body.
 - `GET /ui/api/decisions` and `GET /ui/api/decisions/<id>` list and read
-  structured decision requests. A request's options carry their `attachments`
+  structured decision requests. A request's `pointers` repeat its `doc` and
+  `refs` lines, each with a link to every task, document or attachment the
+  line names (hk 10824; the forms are listed in
+  `internal/ui/decision_pointers.go`); a named target that is not there has
+  `missing` and no `url`, and a line that names none has no links. A request's options carry their `attachments`
   (`sha256`, `caption`, and the `mime`/`original_name`/`size_bytes` read from
   the attachments table) plus the requester's `recommendation_reason`,
   `unverified` and `one_fix`; the page shows the options side by side with

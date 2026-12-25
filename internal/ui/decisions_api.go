@@ -102,6 +102,10 @@ func (h *Handler) decisionsAPI(w http.ResponseWriter, r *http.Request, identity 
 		decisionRequestView
 		HumanOnly    bool   `json:"human_only"`
 		AnswerPolicy string `json:"answer_policy"`
+		// Pointers is doc and refs again, each line with the links it names;
+		// refs itself stays the stored text, because the request's version
+		// is a hash of it.
+		Pointers []decisionPointer `json:"pointers"`
 	}
 	var request *requestView
 	history := []decisionRequestView{}
@@ -138,7 +142,7 @@ func (h *Handler) decisionsAPI(w http.ResponseWriter, r *http.Request, identity 
 				history = append(history, v)
 				if record.Source == store.DecisionSourceTaskRequest && entry.Request.ID == record.SourceRef {
 					policy := entry.Request.EffectivePolicy(t.Refs.Disposition != nil)
-					request = &requestView{v, entry.Request.HumanOnly, policy}
+					request = &requestView{v, entry.Request.HumanOnly, policy, nil}
 					reason = ""
 					if !entry.Current || (record.Status == store.DecisionStatusSuperseded && record.SupersededBy != "withdrawn") {
 						reason = "superseded"
@@ -191,6 +195,10 @@ func (h *Handler) decisionsAPI(w http.ResponseWriter, r *http.Request, identity 
 				request.decisionRequestView = v
 				break
 			}
+		}
+		if request.Pointers, err = h.decisionPointers(r.Context(), request.Doc, request.Refs, r.Host); err != nil {
+			decisionsFailed(w, err)
+			return
 		}
 	}
 	var recordTranslation store.Translation
