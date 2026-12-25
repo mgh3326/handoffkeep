@@ -202,6 +202,7 @@ it("B5 a file the page cannot show stays a link", async () => {
             attachments: [
               { sha256: image, mime: "application/pdf", original_name: "plan.pdf" },
               { sha256: "c".repeat(64), mime: "image/svg+xml", original_name: "sketch.svg" },
+              { sha256: "d".repeat(64), mime: "audio/wav", original_name: "door.wav" },
               { sha256: video, mime: "video/mp4", original_name: "clip.mp4", size_bytes: MAX_INLINE_BYTES + 1 },
             ],
           },
@@ -218,6 +219,10 @@ it("B5 a file the page cannot show stays a link", async () => {
   expect(
     screen.getByRole("link", { name: "sketch.svg" }).getAttribute("href"),
   ).toBe(`/ui/files/${"c".repeat(64)}?inline=1`);
+  // A sound has no picture to put on the card.
+  expect(
+    screen.getByRole("link", { name: "door.wav" }).getAttribute("href"),
+  ).toBe(`/ui/files/${"d".repeat(64)}?inline=1`);
   // Above the task page's threshold a clip stays a link too.
   expect(
     screen.getByRole("link", { name: "clip.mp4" }).getAttribute("href"),

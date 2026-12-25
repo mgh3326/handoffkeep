@@ -37,6 +37,30 @@ describe("task attachments in place", () => {
     expect(video.getAttribute("src")).toBe(`/ui/files/${sha("b")}?inline=1`);
   });
 
+  it("plays a sound in its own list, outside the picture grid and compare", () => {
+    render(<TaskAttachments attachments={[attachment("door.wav", "audio/wav", 1200, "a"), attachment("bell.mp3", "audio/mpeg", 2400, "b"), attachment("card.png", "image/png", 1200, "c")]} />);
+    const sounds = screen.getByRole("list", { name: "소리 첨부" });
+    const players = [...sounds.querySelectorAll("audio")];
+    expect(players.map(player => player.getAttribute("src"))).toEqual([`/ui/files/${sha("a")}?inline=1`, `/ui/files/${sha("b")}?inline=1`]);
+    expect(players.every(player => player.hasAttribute("controls"))).toBe(true);
+    expect(within(sounds).getByRole("link", { name: "door.wav" }).getAttribute("href")).toBe(`/ui/files/${sha("a")}`);
+    const grid = screen.getByRole("list", { name: "이미지·동영상 첨부" });
+    expect(within(grid).getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "비교 선택" })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "door.wav 크게 보기" })).toBeNull();
+  });
+
+  it("plays a WAV stored under the name the server sniffs", () => {
+    const { container } = render(<TaskAttachments attachments={[attachment("door.wav", "audio/wave", 1200, "a")]} />);
+    expect(container.querySelector("audio")?.getAttribute("src")).toBe(`/ui/files/${sha("a")}?inline=1`);
+  });
+
+  it("does not play a sound type the server only downloads, a large one or an archived one", () => {
+    const { container } = render(<TaskAttachments attachments={[attachment("a.ogg", "audio/ogg", 1200, "a"), attachment("long.wav", "audio/wav", MAX_INLINE_BYTES + 1, "b"), attachment("old.wav", "audio/wav", 1200, "c", "archive/old.wav")]} />);
+    expect(container.querySelector("audio")).toBeNull();
+    for (const name of ["a.ogg", "long.wav", "old.wav"]) expect(screen.getAllByRole("link", { name })).toHaveLength(1);
+  });
+
   it("keeps other files as download links", async () => {
     stubRecord([attachment("plan.pdf", "application/pdf", 900, "c")]);
     render(<TaskRecord id={101} />);

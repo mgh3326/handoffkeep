@@ -27,10 +27,13 @@ var inlineMediaTypes = map[string]bool{
 	"image/gif":  true,
 	"video/mp4":  true,
 	"video/webm": true,
+	"audio/wav":  true,
+	"audio/wave": true, // the name net/http sniffs for a WAV
+	"audio/mpeg": true,
 }
 
 // attachmentDisposition is the Content-Disposition the object store signs into
-// the redirect: inline for an allowlisted image or video requested with
+// the redirect: inline for an allowlisted image, video or sound requested with
 // ?inline=1, attachment for everything else.
 func attachmentDisposition(r *http.Request, attachment store.Attachment) string {
 	kind := "attachment"
