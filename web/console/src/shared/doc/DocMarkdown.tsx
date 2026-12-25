@@ -14,12 +14,13 @@
 //    loaded only when such a block exists, and shown as an image, never as
 //    markup.
 
-import { Children, isValidElement, useEffect, useRef, type ReactNode } from "react";
+import { Children, isValidElement, useEffect, useMemo, useRef, type ReactNode } from "react";
 import Markdown, { type Components } from "react-markdown";
 import rehypeSanitize, { defaultSchema, type Options as SanitizeSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { findSectionHeading, safeDocUrl } from "./docrender";
-import MermaidBlock from "./MermaidBlock";
+import MermaidBlock, { MERMAID_SETTLED_EVENT, MermaidCacheContext } from "./MermaidBlock";
+import type { MermaidCache } from "./mermaidRender";
 import { remarkTableLinks } from "./tableLinks";
 import "./doc.css";
 
@@ -88,6 +89,7 @@ const components: Components = {
 
 export default function DocMarkdown({ body, section, onSection }: { body: string; section: string | null; onSection?: (found: boolean) => void }) {
   const root = useRef<HTMLDivElement>(null);
+  const mermaidCache = useMemo<MermaidCache>(() => new Map(), []);
   useEffect(() => {
     if (section === null || root.current === null) {
       return;
@@ -105,24 +107,58 @@ export default function DocMarkdown({ body, section, onSection }: { body: string
       wanted === ""
         ? null
         : [...root.current.querySelectorAll("[id]")].find((el) => el.id === wanted) ?? null;
+    let target: HTMLElement | null = null;
     if (anchored instanceof HTMLElement) {
       anchored.classList.add("hk-doc-section-target");
+      target = anchored;
       anchored.scrollIntoView?.({ block: "start" });
       onSection?.(true);
+    } else {
+      const heading = findSectionHeading(root.current, section);
+      if (heading) {
+        heading.classList.add("hk-doc-section-target");
+        target = heading;
+        heading.scrollIntoView?.({ block: "start" });
+      }
+      onSection?.(heading !== null);
+    }
+    const rootElement = root.current;
+    const sectionTarget = target;
+    if (sectionTarget === null || rootElement === null) {
       return;
     }
-    const heading = findSectionHeading(root.current, section);
-    if (heading) {
-      heading.classList.add("hk-doc-section-target");
-      heading.scrollIntoView?.({ block: "start" });
+    // Diagrams near the jump still draw after the first scroll and change the
+    // layout. Re-apply the jump as each settles, until the reader takes over
+    // the scroll themselves.
+    let settling = true;
+    const rescroll = () => {
+      if (settling) {
+        sectionTarget.scrollIntoView?.({ block: "start" });
+      }
+    };
+    const stop = () => {
+      settling = false;
+    };
+    const gestures = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
+    for (const type of gestures) {
+      window.addEventListener(type, stop, { passive: true });
     }
-    onSection?.(heading !== null);
+    rootElement.addEventListener(MERMAID_SETTLED_EVENT, rescroll);
+    return () => {
+      settling = false;
+      for (const type of gestures) {
+        window.removeEventListener(type, stop);
+      }
+      rootElement.removeEventListener(MERMAID_SETTLED_EVENT, rescroll);
+    };
   }, [body, section, onSection]);
   return (
     <div className="hk-doc-body" ref={root} data-doc-renderer="markdown">
-      <Markdown remarkPlugins={[remarkGfm, remarkTableLinks]} rehypePlugins={[[rehypeSanitize, schema]]} components={components} urlTransform={urlTransform}>
-        {body}
-      </Markdown>
+      <MermaidCacheContext.Provider value={mermaidCache}>
+        <Markdown remarkPlugins={[remarkGfm, remarkTableLinks]} rehypePlugins={[[rehypeSanitize, schema]]} components={components} urlTransform={urlTransform}>
+          {body}
+        </Markdown>
+      </MermaidCacheContext.Provider>
     </div>
   );
 }

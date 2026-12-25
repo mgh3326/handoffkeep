@@ -66,7 +66,7 @@ describe("DocMarkdown Mermaid blocks", () => {
   it("shows the source and the first error line when a block does not parse", async () => {
     mermaid.parse.mockRejectedValue(new Error("Parse error on line 2:\n  A ||--o{ \nExpecting 'ALPHANUM'"));
     const { container } = render(<DocMarkdown body={erd} section={null} />);
-    expect((await screen.findByRole("note")).textContent).toBe("The diagram could not be drawn: Parse error on line 2:");
+    expect((await screen.findByRole("note")).textContent).toBe("다이어그램을 그리지 못했습니다: Parse error on line 2:");
     expect(container.querySelector('pre[data-doc-diagram="failed"]')?.textContent).toBe("erDiagram\n  A ||--o{ B : has");
     expect(container.querySelector("img")).toBeNull();
   });

@@ -15,6 +15,11 @@ export function applyTheme(theme: Theme, storage?: Pick<Storage, "setItem">): vo
   writeStored(STORAGE_KEYS.theme, theme, storage);
 }
 
+/** The theme the page is showing right now: dark unless the root says light. */
+export function currentTheme(): Theme {
+  return document.documentElement.dataset.theme === "light" ? "light" : "dark";
+}
+
 /** Applies the stored theme before the first render. */
 export function bootTheme(): void {
   if (loadTheme() === "light") {

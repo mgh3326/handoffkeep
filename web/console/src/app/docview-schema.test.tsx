@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import DocView from "./DocView";
 
 const DOC_KEY = "tbls/oci/mysql/brewdial/doc";
@@ -46,28 +46,42 @@ function fullView() {
 }
 
 describe("DocView schema.json beside a tbls doc", () => {
-  it("links the sibling schema.json and shows both hashes as the same version", async () => {
+  it("links the sibling schema.json and shows both hashes and times, with no version verdict", async () => {
+    fullView();
+    answers({
+      [DOC_KEY]: { status: 200, body: payload(DOC_KEY, SHA_A) },
+      [SCHEMA_KEY]: {
+        status: 200,
+        body: payload(SCHEMA_KEY, SHA_B, {
+          format: "unsupported",
+          reason: "json",
+          body: "{}",
+          updated_at: "2026-11-06T04:05:06Z",
+        }),
+      },
+    });
+    render(<DocView docKey={DOC_KEY} />);
+    const schema = await screen.findByRole("region", { name: "schema.json" });
+    expect(within(schema).getByRole("link", { name: SCHEMA_KEY }).getAttribute("href")).toBe(`/ui/doc/${SCHEMA_KEY}`);
+    expect(within(schema).getByText(/2026-11-05 10:02 KST/)).toBeTruthy();
+    expect(within(schema).getByText(/2026-11-06 13:05 KST/)).toBeTruthy();
+    expect(within(schema).getByText(SHA_A)).toBeTruthy();
+    expect(within(schema).getByText(SHA_B)).toBeTruthy();
+    expect(within(schema).queryByText(/버전/)).toBeNull();
+    expect(within(schema).queryByText(/일치/)).toBeNull();
+  });
+
+  it("shows no version verdict even when the two sha256 values match", async () => {
     fullView();
     answers({
       [DOC_KEY]: { status: 200, body: payload(DOC_KEY, SHA_A) },
       [SCHEMA_KEY]: { status: 200, body: payload(SCHEMA_KEY, SHA_A, { format: "unsupported", reason: "json", body: "{}" }) },
     });
     render(<DocView docKey={DOC_KEY} />);
-    expect((await screen.findByRole("link", { name: SCHEMA_KEY })).getAttribute("href")).toBe(`/ui/doc/${SCHEMA_KEY}`);
-    expect(screen.getByText(/같은 버전입니다/)).toBeTruthy();
+    expect(await screen.findByRole("link", { name: SCHEMA_KEY })).toBeTruthy();
     expect(screen.getAllByText(SHA_A)).toHaveLength(2);
-  });
-
-  it("shows a different version when the two sha256 values differ", async () => {
-    fullView();
-    answers({
-      [DOC_KEY]: { status: 200, body: payload(DOC_KEY, SHA_A) },
-      [SCHEMA_KEY]: { status: 200, body: payload(SCHEMA_KEY, SHA_B, { format: "unsupported", reason: "json", body: "{}" }) },
-    });
-    render(<DocView docKey={DOC_KEY} />);
-    expect(await screen.findByText(/버전이 다릅니다/)).toBeTruthy();
-    expect(screen.getByText(SHA_A)).toBeTruthy();
-    expect(screen.getByText(SHA_B)).toBeTruthy();
+    expect(screen.queryByText(/버전/)).toBeNull();
+    expect(screen.queryByText(/일치/)).toBeNull();
   });
 
   it("shows no schema link when the sibling is missing", async () => {
@@ -107,9 +121,9 @@ describe("DocView schema.json beside a tbls doc", () => {
     fireEvent.click(await screen.findByRole("button", { name: "다시 시도" }));
     expect(await screen.findByRole("heading", { name: "Heading" })).toBeTruthy();
     expect(screen.getByRole("link", { name: SCHEMA_KEY }).getAttribute("href")).toBe(`/ui/doc/${SCHEMA_KEY}`);
-    expect(screen.getByText(/버전이 다릅니다/)).toBeTruthy();
     expect(screen.getByText(SHA_A)).toBeTruthy();
     expect(screen.getByText(SHA_B)).toBeTruthy();
+    expect(screen.queryByText(/버전/)).toBeNull();
     expect(screen.queryByText(/schema.json을 확인하지 못했습니다/)).toBeNull();
     expect(docCalls).toBe(2);
     expect(schemaCalls).toBe(2);
