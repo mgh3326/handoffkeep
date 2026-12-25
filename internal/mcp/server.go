@@ -54,27 +54,47 @@ const mcpRequestBodyLimit = 16 << 20
 // refuse with attachment_direct_upload_disabled.
 const attachmentDirectUploadHint = "use attachment_upload_begin, PUT the returned URL, then attachment_upload_complete; the server enables this with HK_ATTACH_DIRECT_UPLOAD"
 
-// attachmentPutDescription states the allowed types from the same constant the
-// attachment manager reads, so the list cannot drift from the enforced one.
-var attachmentPutDescription = "Upload one attachment from base64 content; the remote-safe path, with no server file path. " +
-	"content_base64 is standard padded base64 of at most 10 MiB raw (" + strconv.Itoa(attachmentPutMaxBase64) + " base64 characters). " +
-	"Larger files need the direct-upload tools — attachment_upload_begin, PUT the returned URL, then attachment_upload_complete — which the server enables with HK_ATTACH_DIRECT_UPLOAD; without it this tool accepts at most 10 MiB. Direct upload stores binary files up to the server's per-file limit — the OCI object ceiling is 50 GiB — by streaming; text files are capped at 256 MiB because the secret scan buffers the body. " +
-	"name is the original file name; mime is optional and defaults to the sniffed type. " +
-	"Allowed types by default: " + strings.ReplaceAll(attachments.DefaultMIMEAllow, ",", ", ") + ". " +
-	"Text is refused when the secret guard matches it. " +
-	"ref is optional: document:<key>, memory:<agent>/<name>, task:<id>, or none. " +
-	"Returns sha256, size_bytes, mime, ref, reference (hk:attachment/<sha256>, the stable reference records store) " +
-	"and lookup_path (GET /v1/attachments/<sha256> with the bearer token). " +
-	"The signed download URL is never returned; attachment_get_url issues one valid for ten minutes."
+// attachmentTypeLister is a backend that enforces the attachment allowlist
+// itself. The HTTP server is one; the stdio server's remote client is not.
+type attachmentTypeLister interface {
+	AllowedAttachmentTypes() []string
+}
 
-// attachmentUploadBeginDescription states the direct-upload contract. Its
-// allowed-type list comes from the same constant the manager enforces.
-var attachmentUploadBeginDescription = "Start a direct upload (the server enables this with HK_ATTACH_DIRECT_UPLOAD; without it the call returns attachment_direct_upload_disabled): hk checks the declaration and returns upload_id and a presigned PUT url for a staging object, so the file bytes do not pass through hk. " +
-	"PUT exactly size bytes to url with no authorization header; the url is the credential, valid for ten minutes. Then call attachment_upload_complete with upload_id. " +
-	"Declared: name; mime (allowed by default: " + strings.ReplaceAll(attachments.DefaultMIMEAllow, ",", ", ") + "); size in bytes up to the server's per-file limit (the OCI object ceiling is 50 GiB) — binary types complete by streaming, text types are capped at 256 MiB because the secret scan buffers the body; sha256 of the bytes as lowercase hex; optional ref (document:<key>, memory:<agent>/<name>, task:<id>, or none). " +
-	"Refused now: a disallowed name, mime or size, a bad sha256 or ref, or no capacity. " +
-	"Completion checks the bytes against size and sha256, sniffs the type and secret-scans text; a mismatch or refusal deletes the staged object and is final. " +
-	"Never log the url."
+// allowedAttachmentTypes is the sentence that names the allowed types. It reads
+// the list the server enforces now, so a changed HK_ATTACH_MIME_ALLOW changes
+// the text with it. A backend that does not hold the list names none.
+func allowedAttachmentTypes(service Backend) string {
+	if lister, ok := service.(attachmentTypeLister); ok {
+		if types := lister.AllowedAttachmentTypes(); len(types) > 0 {
+			return "This server accepts these types: " + strings.Join(types, ", ") + ". "
+		}
+	}
+	return "The hk server decides the allowed types and refuses any other with attachment_mime_rejected. "
+}
+
+func attachmentPutDescription(allowed string) string {
+	return "Upload one attachment from base64 content; the remote-safe path, with no server file path. " +
+		"content_base64 is standard padded base64 of at most 10 MiB raw (" + strconv.Itoa(attachmentPutMaxBase64) + " base64 characters). " +
+		"Larger files need the direct-upload tools — attachment_upload_begin, PUT the returned URL, then attachment_upload_complete — which the server enables with HK_ATTACH_DIRECT_UPLOAD; without it this tool accepts at most 10 MiB. Direct upload stores binary files up to the server's per-file limit — the OCI object ceiling is 50 GiB — by streaming; text files are capped at 256 MiB because the secret scan buffers the body. " +
+		"name is the original file name; mime is optional and defaults to the sniffed type. " +
+		allowed +
+		"Text is refused when the secret guard matches it. " +
+		"ref is optional: document:<key>, memory:<agent>/<name>, task:<id>, or none. " +
+		"Returns sha256, size_bytes, mime, ref, reference (hk:attachment/<sha256>, the stable reference records store) " +
+		"and lookup_path (GET /v1/attachments/<sha256> with the bearer token). " +
+		"The signed download URL is never returned; attachment_get_url issues one valid for ten minutes."
+}
+
+// attachmentUploadBeginDescription states the direct-upload contract.
+func attachmentUploadBeginDescription(allowed string) string {
+	return "Start a direct upload (the server enables this with HK_ATTACH_DIRECT_UPLOAD; without it the call returns attachment_direct_upload_disabled): hk checks the declaration and returns upload_id and a presigned PUT url for a staging object, so the file bytes do not pass through hk. " +
+		"PUT exactly size bytes to url with no authorization header; the url is the credential, valid for ten minutes. Then call attachment_upload_complete with upload_id. " +
+		"Declared: name; mime; size in bytes up to the server's per-file limit (the OCI object ceiling is 50 GiB) — binary types complete by streaming, text types are capped at 256 MiB because the secret scan buffers the body; sha256 of the bytes as lowercase hex; optional ref (document:<key>, memory:<agent>/<name>, task:<id>, or none). " +
+		allowed +
+		"Refused now: a disallowed name, mime or size, a bad sha256 or ref, or no capacity. " +
+		"Completion checks the bytes against size and sha256, sniffs the type and secret-scans text; a mismatch or refusal deletes the staged object and is final. " +
+		"Never log the url."
+}
 
 // attachmentUploadCompleteDescription states what completion returns.
 var attachmentUploadCompleteDescription = "Finish a direct upload started by attachment_upload_begin. Returns the same fields as attachment_put: sha256, size_bytes, mime, ref, reference (hk:attachment/<sha256>, the stable reference records store) and lookup_path. " +
@@ -130,6 +150,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		discordConfig = discord[0]
 	}
 	registerDiscordReadTools(s, discordConfig)
+	allowedTypes := allowedAttachmentTypes(service)
 	result := func(v any) (*gmcp.CallToolResult, any, error) {
 		b, e := json.Marshal(v)
 		if e != nil {
@@ -221,10 +242,10 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		defer body.Close()
 		return attachmentRead(v, body)
 	})
-	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_put", Description: attachmentPutDescription, Annotations: writeAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
+	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_put", Description: attachmentPutDescription(allowedTypes), Annotations: writeAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
 		ContentBase64 string `json:"content_base64" jsonschema:"Required. Standard padded base64 of the file bytes; at most 10 MiB raw (13981016 base64 characters); larger files use attachment_upload_begin and attachment_upload_complete."`
 		Name          string `json:"name" jsonschema:"Required. Original file name including its extension. Example: diagram.png."`
-		MIME          string `json:"mime,omitempty" jsonschema:"Optional. MIME type; allowed default values: image/png, image/jpeg, image/gif, image/webp, text/html, text/plain, text/markdown, application/json, application/pdf, text/csv, application/x-ndjson, text/x-log; omitted or empty sniffs the type. Example: image/png."`
+		MIME          string `json:"mime,omitempty" jsonschema:"Optional. MIME type; see the tool description for the allowed types; omitted or empty sniffs the type. Example: image/png."`
 		Ref           string `json:"ref,omitempty" jsonschema:"Optional. Binding reference: document:<key>, memory:<agent>/<name>, task:<id>, or none; defaults to none. Example: task:12."`
 	}) (*gmcp.CallToolResult, any, error) {
 		// The base64 length is checked before decoding so an oversized payload
@@ -248,9 +269,9 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		}
 		return result(attachmentPutResponse(v, created))
 	})
-	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_upload_begin", Description: attachmentUploadBeginDescription, Annotations: writeAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
+	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_upload_begin", Description: attachmentUploadBeginDescription(allowedTypes), Annotations: writeAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
 		Name   string `json:"name" jsonschema:"Required. Original file name including its extension. Example: diagram.png."`
-		MIME   string `json:"mime" jsonschema:"Required. Declared MIME type; allowed default values: image/png, image/jpeg, image/gif, image/webp, text/html, text/plain, text/markdown, application/json, application/pdf, text/csv, application/x-ndjson, text/x-log. Example: image/png."`
+		MIME   string `json:"mime" jsonschema:"Required. Declared MIME type; see the tool description for the allowed types. Example: image/png."`
 		Size   int64  `json:"size" jsonschema:"Required. File size in bytes; positive and within the server per-file limit (the OCI object ceiling is 50 GiB; text types complete up to 256 MiB)."`
 		SHA256 string `json:"sha256" jsonschema:"Required. Lowercase hex SHA-256 of the bytes to upload, 64 characters. Example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855."`
 		Ref    string `json:"ref,omitempty" jsonschema:"Optional. Binding reference: document:<key>, memory:<agent>/<name>, task:<id>, or none; defaults to none. Example: task:12."`
@@ -271,10 +292,10 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		return result(attachmentPutResponse(v, created))
 	})
 	if allowPathUpload {
-		gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_put_from_path", Description: "stdio only: upload a local file as a private attachment.", Annotations: writeAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
+		gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_put_from_path", Description: "stdio only: upload a local file as a private attachment. " + strings.TrimSpace(allowedTypes), Annotations: writeAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
 			Path string `json:"path" jsonschema:"Required. Local filesystem path of the file to read and upload; stdio transport only. Example: /tmp/diagram.png."`
 			Name string `json:"name,omitempty" jsonschema:"Optional. Original file name; defaults to the base name of path. Example: diagram.png."`
-			MIME string `json:"mime" jsonschema:"Required. MIME type; allowed default values: image/png, image/jpeg, image/gif, image/webp, text/html, text/plain, text/markdown, application/json, application/pdf, text/csv, application/x-ndjson, text/x-log. Example: image/png."`
+			MIME string `json:"mime" jsonschema:"Required. MIME type; see the tool description for the allowed types. Example: image/png."`
 			Ref  string `json:"ref,omitempty" jsonschema:"Optional. Binding reference: document:<key>, memory:<agent>/<name>, task:<id>, or none; defaults to none. Example: task:12."`
 		}) (*gmcp.CallToolResult, any, error) {
 			b, e := os.ReadFile(x.Path)
