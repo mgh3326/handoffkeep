@@ -466,10 +466,10 @@ html:has(.decision-toolbar) {
   box-shadow: inset 0 0 0 var(--hk-border-width) var(--hk-text-heading);
   color: var(--hk-text-primary);
 }
-.decision-option-card--media[role="radio"] {
+.decision-option-card--media[data-answerable="true"] {
   cursor: pointer;
 }
-.decision-option-card--media[role="radio"]:focus-visible {
+.decision-option[role="radio"]:focus-visible {
   outline: var(--hk-focus-width) solid var(--hk-focus);
   outline-offset: var(--hk-focus-offset);
 }
@@ -646,6 +646,198 @@ html:has(.decision-toolbar) {
   color: var(--hk-text-secondary);
   font-size: var(--hk-type-row);
   line-height: var(--hk-line-row);
+}
+/* A sound of an option (hk 10825): one row that is one play button. The gap
+ * above it belongs to neither the radio nor the row. */
+.decision-sound {
+  min-width: 0;
+  margin-top: var(--hk-space-1);
+  container-type: inline-size;
+}
+.decision-options .decision-sound-play {
+  position: relative;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--hk-space-3);
+  overflow: hidden;
+  padding: var(--hk-space-1) var(--hk-space-3) var(--hk-space-1) var(--hk-space-1);
+  background: var(--hk-surface-2);
+  color: var(--hk-text-primary);
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-radius: var(--hk-radius-control);
+}
+.decision-sound-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  box-sizing: border-box;
+  width: var(--hk-space-8);
+  height: var(--hk-space-8);
+  background: var(--hk-selected);
+  border: var(--hk-border-width) solid var(--hk-border-control);
+  border-radius: var(--hk-radius-control);
+  font-size: var(--hk-type-body);
+}
+.decision-sound-text {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hk-space-half) var(--hk-space-3);
+  min-width: 0;
+}
+.decision-sound-caption {
+  min-width: 0;
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
+  overflow-wrap: anywhere;
+}
+.decision-sound-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--hk-space-1);
+  color: var(--hk-text-muted);
+  font-size: var(--hk-type-meta);
+  line-height: var(--hk-line-meta);
+  font-variant-numeric: tabular-nums;
+}
+@container (max-width: 279.98px) {
+  .decision-sound-text {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .decision-sound-status {
+    flex-wrap: wrap;
+    word-break: keep-all;
+  }
+}
+.decision-sound-progress {
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  background: var(--hk-text-muted);
+  transform-origin: left;
+}
+.decision-options [data-phase="playing"] > .decision-sound-play {
+  border-color: var(--hk-info);
+}
+[data-phase="playing"] .decision-sound-mark {
+  border-color: var(--hk-info);
+}
+[data-phase="playing"] :is(.decision-sound-mark, .decision-sound-status) {
+  color: var(--hk-chip-working-fg);
+}
+[data-phase="playing"] .decision-sound-progress {
+  background: var(--hk-info);
+}
+[data-phase="failed"] :is(.decision-sound-mark, .decision-sound-status) {
+  color: var(--hk-chip-failed-fg);
+}
+.decision-sound-retry {
+  color: var(--hk-text-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+/* What the request points at (hk 10825), right below the options and never
+ * folded. The narrow screen names it above the options too. */
+.decision-page .decision-materials-jump {
+  display: none;
+}
+.decision-materials {
+  margin: var(--hk-space-4) 0;
+}
+.decision-materials h2 {
+  margin: 0 0 var(--hk-space-2);
+  font: var(--hk-weight-medium) var(--hk-type-section)/var(--hk-leading-section) var(--hk-font-ui);
+  color: var(--hk-text-secondary);
+  scroll-margin-top: var(--hk-space-20);
+}
+.decision-materials ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  background: var(--hk-surface-1);
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-radius: var(--hk-radius-card);
+}
+.decision-materials li + li {
+  border-top: var(--hk-border-width) solid var(--hk-border-subtle);
+}
+.decision-page .decision-material {
+  display: flex;
+  align-items: center;
+  gap: var(--hk-space-3);
+  box-sizing: border-box;
+  min-height: var(--hk-touch-height);
+  padding: var(--hk-space-2) var(--hk-space-3);
+  color: var(--hk-text-primary);
+  text-decoration: none;
+}
+.decision-material > .hk-icon {
+  flex: none;
+  color: var(--hk-text-muted);
+  font-size: var(--hk-type-body);
+}
+.decision-material-text {
+  display: grid;
+  flex: 1 1 auto;
+  gap: var(--hk-space-half);
+  min-width: 0;
+}
+.decision-material-title {
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
+  overflow-wrap: anywhere;
+}
+.decision-page .decision-material[href] .decision-material-title {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.decision-material-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hk-space-1);
+  color: var(--hk-text-muted);
+  font-size: var(--hk-type-meta);
+  line-height: var(--hk-line-meta);
+}
+.decision-material-line {
+  margin: 0;
+  padding: 0 var(--hk-space-3) var(--hk-space-2) var(--hk-space-10);
+  color: var(--hk-text-muted);
+  font-size: var(--hk-type-meta);
+  line-height: var(--hk-line-meta);
+  overflow-wrap: anywhere;
+}
+.decision-material-line[data-alone="true"] {
+  padding: var(--hk-space-3) var(--hk-space-3) var(--hk-space-3) var(--hk-space-10);
+  color: var(--hk-text-primary);
+  font-size: var(--hk-type-row);
+  line-height: var(--hk-line-row);
+}
+@media (max-width: 767.98px) {
+  .decision-page .decision-materials-jump {
+    display: flex;
+    align-items: center;
+    gap: var(--hk-space-2);
+    box-sizing: border-box;
+    min-height: var(--hk-touch-height);
+    margin-top: var(--hk-space-2);
+    padding: 0 var(--hk-space-3);
+    background: var(--hk-surface-1);
+    color: var(--hk-text-primary);
+    border: var(--hk-border-width) solid var(--hk-border-subtle);
+    border-radius: var(--hk-radius-card);
+    font-size: var(--hk-type-row);
+    line-height: var(--hk-line-row);
+    text-decoration: none;
+  }
+  .decision-materials-jump > :last-child {
+    margin-left: auto;
+  }
 }
 .decision-option-media {
   display: grid;

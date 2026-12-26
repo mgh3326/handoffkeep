@@ -29,7 +29,7 @@ func dotsRequestCmd(args []string, out io.Writer) error {
 	fs.StringVar(&in.Type, "type", "", "CREATE_MOCKUP, CREATE_ASSET or REVIEW_IMPLEMENTATION; a typed body needs the policy template whose [입력] names the commit SHA and capture environment, or for CREATE_ASSET the source material (an hk attachment sha256, an hk:doc key, or a 원본: description)")
 	var optionValues, attachmentValues, docValues stringSliceFlag
 	fs.Var(&optionValues, "option", "option A|label the request ends in the operator's choice between (repeatable, 1-6); dots names its recommendation on RESULT")
-	fs.Var(&attachmentValues, "option-attachment", "option A|sha256[|caption]: a picture or video shown with that option (repeatable, at most 8 per option)")
+	fs.Var(&attachmentValues, "option-attachment", "option A|sha256[|caption]: a picture, video or sound shown with that option (repeatable, at most 8 per option)")
 	fs.Var(&docValues, "doc", "document key the request cites, recorded as a task reference (repeatable, at most 20); the document must exist")
 	if err := fs.Parse(args); err != nil {
 		return err

@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { Icon } from "../shared/Icon";
-import { inlineSrc, MAX_INLINE_BYTES, mediaKind } from "../shared/media";
+import { inlineSrc, isSound, MAX_INLINE_BYTES, mediaKind } from "../shared/media";
 import { DecisionChip } from "./DecisionChip";
+import { SoundRow, stopOtherMedia } from "./SoundRow";
 import type { Option, OptionAttachment } from "./types";
 
 type InlineMedia = {
@@ -19,28 +20,33 @@ function captionOf(attachment: OptionAttachment): string {
     `${attachment.sha256.slice(0, 12)}…`
   );
 }
-function inlineKind(attachment: OptionAttachment): "image" | "video" | null {
-  if (
+function tooLarge(attachment: OptionAttachment): boolean {
+  return (
     attachment.size_bytes !== undefined &&
     attachment.size_bytes > MAX_INLINE_BYTES
-  )
-    return null;
-  return mediaKind(attachment.mime);
+  );
+}
+function inlineKind(attachment: OptionAttachment): "image" | "video" | null {
+  return tooLarge(attachment) ? null : mediaKind(attachment.mime);
 }
 function splitMedia(attachments?: OptionAttachment[]): {
   inline: InlineMedia[];
+  sounds: LinkMedia[];
   links: LinkMedia[];
 } {
   const inline: InlineMedia[] = [];
+  const sounds: LinkMedia[] = [];
   const links: LinkMedia[] = [];
   for (const attachment of attachments ?? []) {
     const url = inlineSrc(attachment.sha256);
     const caption = captionOf(attachment);
     const kind = inlineKind(attachment);
     if (kind) inline.push({ attachment, kind, url, caption });
+    else if (isSound(attachment.mime) && !tooLarge(attachment))
+      sounds.push({ attachment, url, caption });
     else links.push({ attachment, url, caption });
   }
-  return { inline, links };
+  return { inline, sounds, links };
 }
 
 /** A picture or video option card uses the picture layout (hk 10404). */
@@ -63,6 +69,7 @@ function Picture({ media }: { media: InlineMedia }) {
           src={media.url}
           aria-label={media.caption}
           onClick={(event) => event.stopPropagation()}
+          onPlay={(event) => stopOtherMedia(event.currentTarget)}
         />
       </figure>
     );
@@ -115,9 +122,10 @@ function OptionChips({
 }
 
 // One option of a decision, as a card: its key, its label and chips, and the
-// pictures and videos the operator compares it by (hk 4788). A text option
-// is a radio button; a picture option is a card that holds a link to each
-// picture, so opening the picture does not pick the option (hk 10404).
+// pictures, videos and sounds the operator compares it by (hk 4788). A text
+// option is a radio button; a picture option is a radio that holds a link to
+// each picture, so opening the picture does not pick the option (hk 10404).
+// Sounds and other files follow the radio, outside it (hk 10825).
 export function OptionCard({
   option,
   index,
@@ -139,7 +147,7 @@ export function OptionCard({
   note?: ReactNode;
   onSelect?: () => void;
 }) {
-  const { inline, links } = splitMedia(option.attachments);
+  const { inline, sounds, links } = splitMedia(option.attachments);
   const mediaCard = inline.length > 0;
   const chips = (
     <OptionChips option={option} defaultOption={defaultOption} note={note} />
@@ -197,6 +205,20 @@ export function OptionCard({
       {link.caption}
     </a>
   ));
+  const files = (
+    <>
+      {sounds.map((sound) => (
+        <SoundRow
+          key={sound.attachment.sha256}
+          url={sound.url}
+          caption={sound.caption}
+          mime={sound.attachment.mime}
+          size={sound.attachment.size_bytes}
+        />
+      ))}
+      {linkNodes}
+    </>
+  );
   const cardClass = `decision-option-card${mediaCard ? " decision-option-card--media" : ""}`;
   const cardAttrs = {
     "data-option-key": option.key,
@@ -206,10 +228,8 @@ export function OptionCard({
   if (!answerable)
     return (
       <div className={cardClass} {...cardAttrs}>
-        <div className="decision-option">
-          {content}
-          {linkNodes}
-        </div>
+        <div className="decision-option">{content}</div>
+        {files}
       </div>
     );
   if (mediaCard) {
@@ -218,25 +238,30 @@ export function OptionCard({
       <div
         className={cardClass}
         {...cardAttrs}
-        role="radio"
-        tabIndex={selectable ? 0 : undefined}
-        aria-checked={selected}
-        aria-disabled={selectable ? undefined : true}
         onClick={(event) => {
           if (!selectable) return;
-          if ((event.target as Element).closest("a, video, button")) return;
+          if ((event.target as Element).closest("a, video, .decision-sound"))
+            return;
           onSelect?.();
         }}
-        onKeyDown={(event) => {
-          if (!selectable || event.target !== event.currentTarget) return;
-          if (event.key === " " || event.key === "Enter") {
-            event.preventDefault();
-            onSelect?.();
-          }
-        }}
       >
-        {content}
-        {linkNodes}
+        <div
+          className="decision-option"
+          role="radio"
+          tabIndex={selectable ? 0 : undefined}
+          aria-checked={selected}
+          aria-disabled={selectable ? undefined : true}
+          onKeyDown={(event) => {
+            if (!selectable || event.target !== event.currentTarget) return;
+            if (event.key === " " || event.key === "Enter") {
+              event.preventDefault();
+              onSelect?.();
+            }
+          }}
+        >
+          {content}
+        </div>
+        {files}
       </div>
     );
   }
@@ -252,7 +277,7 @@ export function OptionCard({
       >
         {content}
       </button>
-      {linkNodes}
+      {files}
     </div>
   );
 }

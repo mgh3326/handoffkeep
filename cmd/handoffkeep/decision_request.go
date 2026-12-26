@@ -147,7 +147,7 @@ func decisionRequestFlags(fs *flag.FlagSet, usage string, args []string) (*remot
 	fs.Var(&optionValues, "option", "decision option A|label (repeatable, 1-6, label at most 120 bytes)")
 	fs.Var(&refValues, "ref", "short pointer the question depends on (repeatable, counts toward ver)")
 	fs.Var(&unverifiedValues, "unverified", "one thing the requester could not check (repeatable, at most 10)")
-	fs.Var(&attachmentValues, "option-attachment", "option A|sha256[|caption]: a picture or video shown with that option (repeatable, at most 8 per option)")
+	fs.Var(&attachmentValues, "option-attachment", "option A|sha256[|caption]: a picture, video or sound shown with that option (repeatable, at most 8 per option)")
 	recommended := fs.String("recommended", "", "recommended option key")
 	reason := fs.String("reason", "", "why the recommendation")
 	recommendationReason := fs.String("recommendation-reason", "", "the longer account of the recommendation")

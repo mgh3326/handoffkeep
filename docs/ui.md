@@ -167,13 +167,16 @@ email-or-service route as noted.
   `refs` lines, each with a link to every task, document or attachment the
   line names (hk 10824; the forms are listed in
   `internal/ui/decision_pointers.go`); a named target that is not there has
-  `missing` and no `url`, and a line that names none has no links. A request's options carry their `attachments`
+  `missing` and no `url`, and a line that names none has no links. The page
+  lists every line right below the options, never folded (hk 10825). A request's options carry their `attachments`
   (`sha256`, `caption`, and the `mime`/`original_name`/`size_bytes` read from
   the attachments table) plus the requester's `recommendation_reason`,
   `unverified` and `one_fix`; the page shows the options side by side with
   their pictures and videos, each file fetched as `/ui/files/<sha>?inline=1`
   (hk 4787). That route serves inline only the allowlisted image and video
-  types, and the page renders only those under the task page's 25 MiB cap;
+  types, and the page renders only those under the task page's 25 MiB cap; a
+  sound of an option plays in a row outside the option's radio, so playing never
+  picks it, and the others stop once it is heard;
   anything else stays a link. `options_ko` carries each option's key and
   translated label only: media and the recommendation belong to `options`, so a
   translated payload can never name a picture the option does not carry.
