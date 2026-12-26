@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type RefO
 import { fetchSearch } from "./api";
 import type { SearchResult } from "./types";
 import "./search.css";
+import { docHref } from "../shared/links";
 
 const DEBOUNCE_MS = 250;
 const MIN_QUERY_LENGTH = 2;
@@ -28,10 +29,6 @@ const EMPTY_STATE: SearchState = {
   searched: false,
   pending: false,
 };
-
-function docHref(key: string): string {
-  return `/ui/doc/${key.split("/").map(encodeURIComponent).join("/")}`;
-}
 
 /** The console URL for one search hit: task key is the task id, document key
  * is the document path (each segment encoded as the doc viewer expects). */

@@ -62,7 +62,7 @@ func TestTaskOrderRoute(t *testing.T) {
 		{person, "http://example.com", body, false, 403, "csrf_rejected"},
 		{person, "http://example.com", `{"words":"go","event_key":"k","channel":"dots"}`, true, 400, "invalid_request"},
 		{person, "http://example.com", `{"words":"go"}`, true, 400, "event_key_required"},
-		{person, "http://example.com", `{"words":"  ","event_key":"k-blank"}`, true, 400, "invalid_request"},
+		{person, "http://example.com", `{"words":"  ","event_key":"k-blank"}`, true, 400, "order_invalid"},
 	} {
 		status, got := call(task.ID, c.who, c.origin, c.body, c.csrf)
 		if status != c.code || got["error"] != c.errorCode {

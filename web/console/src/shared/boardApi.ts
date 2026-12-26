@@ -10,7 +10,10 @@ import type {
   BoardTask,
   BoardTasksResponse,
 } from "./boardTypes";
-import { getJSON } from "./http";
+import { getJSON, postForm, postJSON, WriteError } from "./http";
+import { randomID } from "./id";
+import { isRecord } from "./payload";
+import { STORE_FAILURE_MESSAGES } from "./writeMessages";
 
 export { HttpError } from "./http";
 
@@ -75,7 +78,7 @@ export async function fetchTaskDetail(id: number): Promise<BoardDetail> {
     !data ||
     !validBoardTask(data.task) ||
     (data.orders !== undefined && (!Array.isArray(data.orders) || !data.orders.every(order =>
-      record(order) && typeof order.id === "string" && typeof order.words === "string" &&
+      isRecord(order) && typeof order.id === "string" && typeof order.words === "string" &&
       (order.target_service === undefined || typeof order.target_service === "string")
     ))) ||
     (data.body !== undefined && typeof data.body !== "string") ||
@@ -83,9 +86,9 @@ export async function fetchTaskDetail(id: number): Promise<BoardDetail> {
     (data.body_ko_stale !== undefined && typeof data.body_ko_stale !== "boolean") ||
     !Array.isArray(data.events) ||
     !Array.isArray(data.dwell) ||
-    !Array.isArray(data.documents) || !data.documents.every(d => record(d) && typeof d.key === "string" && typeof d.kind === "string" && typeof d.origin_class === "string") ||
+    !Array.isArray(data.documents) || !data.documents.every(d => isRecord(d) && typeof d.key === "string" && typeof d.kind === "string" && typeof d.origin_class === "string") ||
     typeof data.documents_truncated !== "boolean" ||
-    (data.doc_refs !== undefined && (!Array.isArray(data.doc_refs) || !data.doc_refs.every(d => record(d) && typeof d.key === "string" && typeof d.kind === "string" && typeof d.origin_class === "string"))) ||
+    (data.doc_refs !== undefined && (!Array.isArray(data.doc_refs) || !data.doc_refs.every(d => isRecord(d) && typeof d.key === "string" && typeof d.kind === "string" && typeof d.origin_class === "string"))) ||
     (data.doc_refs_truncated !== undefined && typeof data.doc_refs_truncated !== "boolean") ||
     !Array.isArray(data.origins) || !data.origins.every(validOrigin) ||
     !Array.isArray(data.changes) || !data.changes.every(validChange) ||
@@ -109,7 +112,7 @@ export async function fetchDocumentAttachments(key: string): Promise<BoardAttach
 }
 
 function validAttachment(a: unknown): boolean {
-  return record(a) && typeof a.sha256 === "string" && typeof a.original_name === "string" && typeof a.size_bytes === "number" && typeof a.mime === "string" && typeof a.created_at === "string" && typeof a.created_by === "string" && (a.archived_at === null || typeof a.archived_at === "string") && typeof a.archive_location === "string";
+  return isRecord(a) && typeof a.sha256 === "string" && typeof a.original_name === "string" && typeof a.size_bytes === "number" && typeof a.mime === "string" && typeof a.created_at === "string" && typeof a.created_by === "string" && (a.archived_at === null || typeof a.archived_at === "string") && typeof a.archive_location === "string";
 }
 
 async function readAttachments(path: string): Promise<BoardAttachments> {
@@ -125,7 +128,7 @@ export type ReferencedAttachments = { groups: ReferencedGroup[]; truncated: bool
 export async function fetchReferencedAttachments(id: number): Promise<ReferencedAttachments> {
   const data = await getJSON<ReferencedAttachments>(`/ui/api/board/tasks/${id}/referenced-attachments`);
   const validFile = (a: ReferencedAttachment) => validAttachment(a) && typeof a.cited === "boolean";
-  if (!data || typeof data.truncated !== "boolean" || !Array.isArray(data.groups) || !data.groups.every(g => record(g) && typeof g.task_id === "number" && typeof g.title === "string" && typeof g.truncated === "boolean" && Array.isArray(g.attachments) && g.attachments.every(validFile))) throw new Error("malformed referenced attachment response");
+  if (!data || typeof data.truncated !== "boolean" || !Array.isArray(data.groups) || !data.groups.every(g => isRecord(g) && typeof g.task_id === "number" && typeof g.title === "string" && typeof g.truncated === "boolean" && Array.isArray(g.attachments) && g.attachments.every(validFile))) throw new Error("malformed referenced attachment response");
   return data;
 }
 
@@ -139,7 +142,7 @@ export async function fetchTaskComments(id: number): Promise<TaskComments> {
     const page = await getJSON<BoardCommentsResponse>(
       `/ui/api/board/tasks/${id}/comments${query}`,
     );
-    if (!page || !Array.isArray(page.comments) || typeof page.truncated !== "boolean" || !page.comments.every(c => record(c) && typeof c.id === "number" && typeof c.task_id === "number" && typeof c.body === "string" && typeof c.author === "string" && typeof c.created_at === "string" && (c.body_ko === undefined || typeof c.body_ko === "string") && (c.body_ko_stale === undefined || typeof c.body_ko_stale === "boolean"))) throw new Error("malformed comments response");
+    if (!page || !Array.isArray(page.comments) || typeof page.truncated !== "boolean" || !page.comments.every(c => isRecord(c) && typeof c.id === "number" && typeof c.task_id === "number" && typeof c.body === "string" && typeof c.author === "string" && typeof c.created_at === "string" && (c.body_ko === undefined || typeof c.body_ko === "string") && (c.body_ko_stale === undefined || typeof c.body_ko_stale === "boolean"))) throw new Error("malformed comments response");
     comments.push(...page.comments);
     if (!page.truncated) {
       return { comments, truncated: false };
@@ -152,59 +155,11 @@ export async function fetchTaskComments(id: number): Promise<TaskComments> {
   }
 }
 
-/** A refused or failed comment write: the HTTP status and the server's error
- * code (empty when the response carried none, e.g. an auth gate's bare 401). */
-export class CommentWriteError extends Error {
-  readonly status: number;
-  readonly code: string;
-  constructor(status: number, code: string) {
-    super(`comment write failed: ${status} ${code}`);
-    this.name = "CommentWriteError";
-    this.status = status;
-    this.code = code;
-  }
-}
-
-/** The session CSRF token the queue page carries for its one write form. The
- * cookie it pairs with is HttpOnly, so the page hands the token over in a
- * meta tag; null when the page has none. */
-export function readCsrfToken(): string | null {
-  const value =
-    document.querySelector<HTMLMetaElement>('meta[name="hk-csrf"]')?.content ??
-    "";
-  return value === "" ? null : value;
-}
-
 /** Appends a comment through the console's form-write path — the same
  * authentication, origin and CSRF checks as the decision answers. Only the
  * body and the CSRF token are sent: the author is whoever is signed in. */
-export async function postTaskComment(
-  id: number,
-  body: string,
-  csrf: string,
-): Promise<BoardComment> {
-  let response: Response;
-  try {
-    response = await fetch(`/ui/tasks/${id}/comments`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ body, csrf }).toString(),
-    });
-  } catch {
-    throw new CommentWriteError(0, "network");
-  }
-  if (response.status === 201) {
-    return (await response.json()) as BoardComment;
-  }
-  let code = "";
-  try {
-    const parsed = (await response.json()) as { error?: unknown };
-    code = typeof parsed.error === "string" ? parsed.error : "";
-  } catch {
-    // an auth gate answers with an empty body; the status still says why
-  }
-  throw new CommentWriteError(response.status, code);
+export async function postTaskComment(id: number, body: string): Promise<BoardComment> {
+  return (await postForm(`/ui/tasks/${id}/comments`, { body })) as BoardComment;
 }
 
 function validBoardTask(value: unknown): value is BoardTask {
@@ -236,9 +191,9 @@ function validBoardTask(value: unknown): value is BoardTask {
     "refs" in value &&
     typeof value.refs === "object" &&
     value.refs !== null &&
-    (!("closure" in value.refs) || (record(value.refs.closure) && typeof value.refs.closure.type === "string" && typeof value.refs.closure.evidence === "string")) &&
+    (!("closure" in value.refs) || (isRecord(value.refs.closure) && typeof value.refs.closure.type === "string" && typeof value.refs.closure.evidence === "string")) &&
     (!("work_board" in value) || validWorkBoard(value.work_board)) &&
-    (!("active_job" in value) || (record(value.active_job) && [value.active_job.role, value.active_job.model, value.active_job.profile, value.active_job.host].every(v => typeof v === "string") && [value.active_job.harness, value.active_job.effort].every(v => v === null || typeof v === "string")))
+    (!("active_job" in value) || (isRecord(value.active_job) && [value.active_job.role, value.active_job.model, value.active_job.profile, value.active_job.host].every(v => typeof v === "string") && [value.active_job.harness, value.active_job.effort].every(v => v === null || typeof v === "string")))
   );
 }
 
@@ -294,50 +249,40 @@ export async function fetchProjectIndex(): Promise<ProjectIndex> {
   const data = await getJSON<{ projects: unknown; owners?: unknown }>("/ui/api/board/projects");
   if (!data || !Array.isArray(data.projects) || !data.projects.every((p) => typeof p === "string")) throw new Error("malformed projects");
   if (data.owners === undefined) return { projects: data.projects, owners: [] };
-  if (!Array.isArray(data.owners) || !data.owners.every((o) => record(o) && typeof o.name === "string" && typeof o.design_lane === "string" && typeof o.effective_owner === "string")) throw new Error("malformed project owners");
+  if (!Array.isArray(data.owners) || !data.owners.every((o) => isRecord(o) && typeof o.name === "string" && typeof o.design_lane === "string" && typeof o.effective_owner === "string")) throw new Error("malformed project owners");
   return {
     projects: data.projects,
     owners: data.owners.map((o) => ({ name: o.name as string, design_lane: o.design_lane as string, effective_owner: o.effective_owner as string })),
   };
 }
 
-function record(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
 function optionalString(value: unknown): boolean { return value === undefined || value === null || typeof value === "string"; }
 function optionalNumber(value: unknown): boolean { return value === undefined || value === null || typeof value === "number"; }
 function validOrigin(value: unknown): boolean {
-  return record(value) && typeof value.provider === "string" && typeof value.namespace === "string" && optionalString(value.display_ref) && optionalString(value.url);
+  return isRecord(value) && typeof value.provider === "string" && typeof value.namespace === "string" && optionalString(value.display_ref) && optionalString(value.url);
 }
 function validReview(value: unknown): boolean {
-  return record(value) && typeof value.id === "number" && typeof value.lens === "string" && typeof value.round === "number" && typeof value.pass === "number" && optionalString(value.family) && optionalString(value.model) && optionalString(value.verdict) && optionalNumber(value.critical) && optionalNumber(value.high) && optionalNumber(value.medium) && optionalNumber(value.low);
+  return isRecord(value) && typeof value.id === "number" && typeof value.lens === "string" && typeof value.round === "number" && typeof value.pass === "number" && optionalString(value.family) && optionalString(value.model) && optionalString(value.verdict) && optionalNumber(value.critical) && optionalNumber(value.high) && optionalNumber(value.medium) && optionalNumber(value.low);
 }
 function validChange(value: unknown): boolean {
-  return record(value) && typeof value.id === "number" && typeof value.pr === "string" && typeof value.state === "string" && optionalString(value.head_sha) && optionalString(value.merged_at) && optionalString(value.hold_reason) && optionalNumber(value.depends_on_change_id) && optionalString(value.depends_on_state) && (value.tasks === null || Array.isArray(value.tasks)) && (value.reviews === null || (Array.isArray(value.reviews) && value.reviews.every(validReview)));
+  return isRecord(value) && typeof value.id === "number" && typeof value.pr === "string" && typeof value.state === "string" && optionalString(value.head_sha) && optionalString(value.merged_at) && optionalString(value.hold_reason) && optionalNumber(value.depends_on_change_id) && optionalString(value.depends_on_state) && (value.tasks === null || Array.isArray(value.tasks)) && (value.reviews === null || (Array.isArray(value.reviews) && value.reviews.every(validReview)));
 }
 function validJob(value: unknown): boolean {
-  if (!record(value)) return false;
+  if (!isRecord(value)) return false;
   const diff = value.diff_stat;
-  return typeof value.job_id === "string" && typeof value.role === "string" && typeof value.state === "string" && typeof value.host === "string" && typeof value.family === "string" && typeof value.profile === "string" && typeof value.model === "string" && optionalString(value.harness) && optionalString(value.effort) && optionalString(value.claimed_at) && optionalString(value.spawned_at) && optionalString(value.ready_at) && optionalString(value.ended_at) && optionalString(value.end_reason) && (diff === null || (record(diff) && typeof diff.files === "number" && typeof diff.insertions === "number" && typeof diff.deletions === "number")) && (value.skills_supported === null || typeof value.skills_supported === "boolean") && (value.skills === null || (Array.isArray(value.skills) && value.skills.every(s => record(s) && typeof s.name === "string" && typeof s.calls === "number")));
-}
-
-/** A refused or failed lifecycle write: the HTTP status and the server's
- * error code. taskActionMessage turns the code into the Korean toast. */
-export class TaskActionError extends Error {
-  readonly status: number;
-  readonly code: string;
-  constructor(status: number, code: string) {
-    super(`task action failed: ${status} ${code}`);
-    this.name = "TaskActionError";
-    this.status = status;
-    this.code = code;
-  }
+  return typeof value.job_id === "string" && typeof value.role === "string" && typeof value.state === "string" && typeof value.host === "string" && typeof value.family === "string" && typeof value.profile === "string" && typeof value.model === "string" && optionalString(value.harness) && optionalString(value.effort) && optionalString(value.claimed_at) && optionalString(value.spawned_at) && optionalString(value.ready_at) && optionalString(value.ended_at) && optionalString(value.end_reason) && (diff === null || (isRecord(diff) && typeof diff.files === "number" && typeof diff.insertions === "number" && typeof diff.deletions === "number")) && (value.skills_supported === null || typeof value.skills_supported === "boolean") && (value.skills === null || (Array.isArray(value.skills) && value.skills.every(s => isRecord(s) && typeof s.name === "string" && typeof s.calls === "number")));
 }
 
 const TASK_ACTION_MESSAGES: Record<string, string> = {
+  ...STORE_FAILURE_MESSAGES,
   operator_only: "운영자만 실행할 수 있습니다.",
   origin_rejected: "다른 출처의 요청이라 거부했습니다.",
   csrf_rejected: "보안 토큰이 만료되었습니다. 새로고침한 뒤 다시 시도하세요.",
   event_key_required: "요청 키가 없습니다. 다시 시도하세요.",
   invalid_request: "입력값을 확인하세요.",
+  invalid_context: "입력값을 확인하세요.",
+  invalid_task_priority: "우선순위 값이 올바르지 않습니다.",
+  order_invalid: "지시 내용을 확인하세요.",
   task_merge_path: "이 상태에서는 머지됨으로 닫을 수 없습니다.",
   task_conflict: "작업 상태가 바뀌어 실행할 수 없습니다. 새로고침한 뒤 다시 시도하세요.",
   task_terminal: "종결된 작업은 변경할 수 없습니다.",
@@ -356,7 +301,7 @@ const TASK_ACTION_MESSAGES: Record<string, string> = {
   missing_csrf: "보안 토큰이 없습니다. 새로고침한 뒤 다시 시도하세요.",
   comment_empty: "코멘트 내용이 필요합니다.",
   comment_too_long: "코멘트가 너무 깁니다.",
-  comment_invalid: "코멘트를 저장할 수 없습니다.",
+  invalid_comment: "코멘트를 저장할 수 없습니다.",
   internal_error: "저장하지 못했습니다. 잠시 후 다시 시도하세요.",
 };
 
@@ -365,38 +310,10 @@ export function taskActionMessage(code: string): string {
   return TASK_ACTION_MESSAGES[code] ?? "저장하지 못했습니다.";
 }
 
-/** A fresh idempotency key for one user intent. randomUUID needs a secure
- * context; the capture harness serves the bundle over plain http, so fall
- * back to random hex there. */
-export function newEventKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
 /** eventKey is minted once per user intent (when its dialog opens), so a
  * retry of a request whose response was lost replays the recorded write. */
 async function postTaskAction<T>(id: number, action: string, body: Record<string, unknown>, eventKey: string): Promise<T> {
-  const csrf = readCsrfToken();
-  if (!csrf) throw new TaskActionError(0, "missing_csrf");
-  let response: Response;
-  try {
-    response = await fetch(`/ui/api/tasks/${id}/${action}`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-      body: JSON.stringify({ ...body, event_key: eventKey }),
-    });
-  } catch {
-    throw new TaskActionError(0, "network");
-  }
-  const data: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const code = record(data) && typeof data.error === "string" ? data.error : "";
-    throw new TaskActionError(response.status, code);
-  }
-  return data as T;
+  return (await postJSON(`/ui/api/tasks/${id}/${action}`, { ...body, event_key: eventKey })) as T;
 }
 
 export type CloseMergedResult = { state: string; path: string[] };
@@ -440,15 +357,8 @@ export async function fetchLanes(): Promise<string[]> {
 type PriorityResult = { previous: number; priority: number };
 /** eventKey is minted once per change; a replay with the same key returns the
  * recorded write instead of changing the priority twice. */
-export async function setTaskPriority(id: number, priority: number, eventKey = newEventKey()): Promise<PriorityResult> {
-  const csrf = readCsrfToken();
-  if (!csrf) throw new Error("missing csrf");
-  const response = await fetch(`/ui/api/tasks/${id}/priority`, { method: "POST", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body: JSON.stringify({ priority, event_key: eventKey }) });
-  const data: unknown = await response.json().catch(() => null);
-  if (!response.ok) {
-    const code = record(data) && typeof data.error === "string" ? data.error : "";
-    throw new TaskActionError(response.status, code);
-  }
-  if (typeof data !== "object" || data === null || !("previous" in data) || typeof data.previous !== "number" || !("priority" in data) || typeof data.priority !== "number") throw new TaskActionError(0, "malformed_response");
+export async function setTaskPriority(id: number, priority: number, eventKey = randomID()): Promise<PriorityResult> {
+  const data = await postTaskAction<unknown>(id, "priority", { priority }, eventKey);
+  if (!isRecord(data) || typeof data.previous !== "number" || typeof data.priority !== "number") throw new WriteError(0, "malformed_response");
   return { previous: data.previous, priority: data.priority };
 }

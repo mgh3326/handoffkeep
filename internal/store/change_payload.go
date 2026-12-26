@@ -12,8 +12,6 @@ import (
 const maxEventReviews = 16
 
 var (
-	// gitSHARE is a full git object id: head, base and merge SHAs.
-	gitSHARE = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	// patchIDRE is a git patch-id, which may be shortened.
 	patchIDRE = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 	// reviewTokenRE is a lens, verdict or family: a short lower-case token.
@@ -99,7 +97,7 @@ func (h ReviewHistory) check() error {
 // source is already known to be a mergewake one.
 func checkEventChangeFields(in TaskSourceEvent) error {
 	for name, v := range map[string]string{"head_sha": in.HeadSHA, "base_sha": in.BaseSHA, "merge_sha": in.MergeSHA} {
-		if v != "" && !gitSHARE.MatchString(v) {
+		if v != "" && !ValidGitSHA(v) {
 			return invalidChangeWrite("%s must be 40 lower-case hex digits", name)
 		}
 	}
@@ -121,10 +119,10 @@ func checkEventChangeFields(in TaskSourceEvent) error {
 }
 
 func checkEventReview(rv TaskEventReview) error {
-	if !gitSHARE.MatchString(rv.ReviewedHead) {
+	if !ValidGitSHA(rv.ReviewedHead) {
 		return errors.New("reviewed_head must be 40 lower-case hex digits")
 	}
-	if rv.ReviewedBase != "" && !gitSHARE.MatchString(rv.ReviewedBase) {
+	if rv.ReviewedBase != "" && !ValidGitSHA(rv.ReviewedBase) {
 		return errors.New("reviewed_base must be 40 lower-case hex digits")
 	}
 	if rv.PatchID != "" && !patchIDRE.MatchString(rv.PatchID) {

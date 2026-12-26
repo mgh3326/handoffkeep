@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { formatAge, formatRemaining, groupDecisions, parseQuestion, summarizeQuestion, urgency } from "./format";
+import { formatAgeShort } from "../shared/time";
+import { formatRemaining, groupDecisions, parseQuestion, summarizeQuestion, urgency } from "./format";
 import type { DecisionRecord } from "./types";
 
 describe("summarizeQuestion", () => {
@@ -27,7 +28,7 @@ describe("summarizeQuestion", () => {
   });
 });
 
-describe("formatAge and formatRemaining", () => {
+describe("formatAgeShort and formatRemaining", () => {
   const now = "2026-11-06T12:00:00Z";
   it.each([
     ["2026-11-06T11:59:40Z", "방금"],
@@ -35,11 +36,11 @@ describe("formatAge and formatRemaining", () => {
     ["2026-11-06T09:00:00Z", "3시간"],
     ["2026-11-04T12:00:00Z", "2일"],
   ])("age of %s is %s", (iso, want) => {
-    expect(formatAge(now, iso)).toBe(want);
+    expect(formatAgeShort(now, iso)).toBe(want);
   });
   it("is null when a time cannot be read", () => {
-    expect(formatAge("now", "2026-11-06T09:00:00Z")).toBeNull();
-    expect(formatAge(now, "later")).toBeNull();
+    expect(formatAgeShort("now", "2026-11-06T09:00:00Z")).toBeNull();
+    expect(formatAgeShort(now, "later")).toBeNull();
   });
   it.each([
     ["2026-11-06T12:30:00Z", "30분"],

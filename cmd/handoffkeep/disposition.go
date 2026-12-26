@@ -19,8 +19,7 @@ import (
 const dispositionUsage = "usage: tasks disposition add|summary|apply"
 
 var (
-	ghMergeSHARE = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	ghPRURLRE    = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/([0-9]+)$`)
+	ghPRURLRE = regexp.MustCompile(`^https://github\.com/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/([0-9]+)$`)
 )
 
 // ghPRView is the subset of `gh pr view --json url,state,mergeCommit,mergedAt`
@@ -49,7 +48,7 @@ func readGHPRView(path, originPR string) (string, *time.Time, error) {
 	if view.State != "MERGED" {
 		return "", nil, errors.New("--gh-json state is not MERGED")
 	}
-	if view.MergeCommit == nil || !ghMergeSHARE.MatchString(view.MergeCommit.Oid) || view.MergedAt == nil {
+	if view.MergeCommit == nil || !store.ValidGitSHA(view.MergeCommit.Oid) || view.MergedAt == nil {
 		return "", nil, errors.New("--gh-json lacks a merge commit sha or mergedAt")
 	}
 	return view.MergeCommit.Oid, view.MergedAt, nil

@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"regexp"
 	"time"
 )
 
@@ -42,8 +41,6 @@ type AttachmentUpload struct {
 	ClaimNonce       string
 }
 
-var attachmentUploadIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
-
 // uploadColumns is the one column list for reading an upload row.
 const uploadColumns = `id,staging_key,name,mime,size_bytes,sha256,ref_kind,ref_id,created_by,status,reason,created_at,expires_at,updated_at,staging_deleted_at,claim_nonce`
 
@@ -64,7 +61,7 @@ func scanUpload(row interface{ Scan(...any) error }) (AttachmentUpload, error) {
 // CreateAttachmentUpload records a begun upload in the pending state without
 // the staging budget check. Direct uploads use ReserveAttachmentUpload.
 func (s *Store) CreateAttachmentUpload(ctx context.Context, u AttachmentUpload) error {
-	if !attachmentUploadIDPattern.MatchString(u.ID) {
+	if !ValidAttachmentUploadID(u.ID) {
 		return errors.New("invalid attachment upload id")
 	}
 	_, e := s.db().Exec(ctx, s.q(`INSERT INTO attachment_uploads(id,staging_key,name,mime,size_bytes,sha256,ref_kind,ref_id,created_by,status,reason,created_at,expires_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending','',$10,$11,$10)`, `INSERT INTO attachment_uploads(id,staging_key,name,mime,size_bytes,sha256,ref_kind,ref_id,created_by,status,reason,created_at,expires_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,'pending','',?,?,?)`), attachmentUploadInsertArgs(s.dialect, u)...)
@@ -73,7 +70,7 @@ func (s *Store) CreateAttachmentUpload(ctx context.Context, u AttachmentUpload) 
 
 // GetAttachmentUpload reads one upload by id; found is false when none exists.
 func (s *Store) GetAttachmentUpload(ctx context.Context, id string) (AttachmentUpload, bool, error) {
-	if !attachmentUploadIDPattern.MatchString(id) {
+	if !ValidAttachmentUploadID(id) {
 		return AttachmentUpload{}, false, nil
 	}
 	u, e := scanUpload(s.db().QueryRow(ctx, s.q(`SELECT `+uploadColumns+` FROM attachment_uploads WHERE id=$1`, `SELECT `+uploadColumns+` FROM attachment_uploads WHERE id=?`), id))
@@ -214,7 +211,7 @@ func (s *Store) ReserveAttachmentUpload(ctx context.Context, u AttachmentUpload,
 
 // reserveAttachmentUploadOnce is one attempt of ReserveAttachmentUpload's transaction.
 func (s *Store) reserveAttachmentUploadOnce(ctx context.Context, u AttachmentUpload, stagingCap, clientCap, storageCap int64) error {
-	if !attachmentUploadIDPattern.MatchString(u.ID) {
+	if !ValidAttachmentUploadID(u.ID) {
 		return errors.New("invalid attachment upload id")
 	}
 	tx, release, err := s.begin(ctx)

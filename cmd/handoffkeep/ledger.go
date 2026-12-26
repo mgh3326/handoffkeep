@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
@@ -131,11 +132,7 @@ func ledgerAge(d time.Duration) string {
 
 // ledgerLine keeps one line of free text short.
 func ledgerLine(s string, max int) string {
-	s = strings.Join(strings.Fields(s), " ")
-	if r := []rune(s); len(r) > max {
-		return string(r[:max-1]) + "…"
-	}
-	return s
+	return clip.RunesWithin(strings.Join(strings.Fields(s), " "), max)
 }
 
 func ledgerProject(x store.LedgerTask) string {

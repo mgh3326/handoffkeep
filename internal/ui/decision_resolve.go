@@ -1,15 +1,11 @@
 package ui
 
 import (
-	"encoding/json"
-	"errors"
-	"io"
 	"log"
 	"net/http"
 
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
-	"github.com/mgh3326/handoffkeep/internal/guard"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
@@ -44,7 +40,7 @@ func (h *Handler) decisionResolve(w http.ResponseWriter, r *http.Request, identi
 		EventKey: input.EventKey, Channel: store.DecisionChannelConsole, Actor: apiIdentity(identity), Verified: true,
 	})
 	if err != nil {
-		outcome.result = decisionResolveError(w, err)
+		outcome.result = decisionResolveError(w, r, err)
 		return
 	}
 	outcome.result = out.Result
@@ -79,7 +75,7 @@ func (h *Handler) decisionDeny(w http.ResponseWriter, r *http.Request, identity 
 		EventKey: input.EventKey, Channel: store.DecisionChannelConsole, Actor: apiIdentity(identity), Verified: true,
 	})
 	if err != nil {
-		outcome.result = decisionResolveError(w, err)
+		outcome.result = decisionResolveError(w, r, err)
 		return
 	}
 	outcome.result = out.Result
@@ -113,15 +109,7 @@ func (h *Handler) decodeOperatorWriteLimited(w http.ResponseWriter, r *http.Requ
 		writeJSONError(w, http.StatusForbidden, "csrf_rejected")
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(input); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid_request")
-		return false
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		writeJSONError(w, http.StatusBadRequest, "invalid_request")
+	if !decodeStrict(w, r, input, limit) {
 		return false
 	}
 	if *eventKey == "" {
@@ -141,29 +129,10 @@ func auditTarget(value string) string {
 }
 
 // decisionResolveError answers a failure of ResolveDecision and returns the
-// audit result. A rejected request keeps the store's code; anything else is
-// an infrastructure failure, logged and answered 500.
-func decisionResolveError(w http.ResponseWriter, err error) string {
-	switch {
-	case errors.Is(err, store.ErrTaskNotFound):
-		writeJSONError(w, http.StatusNotFound, "not_found")
-	case errors.Is(err, store.ErrDecisionEventKeyConflict):
-		writeJSONError(w, http.StatusConflict, "decision_event_key_conflict")
-	case errors.Is(err, store.ErrDecisionAttemptNotFound):
-		writeJSONError(w, http.StatusNotFound, "not_found")
-	case errors.Is(err, store.ErrDecisionAttemptNotPending):
-		writeJSONError(w, http.StatusConflict, "decision_attempt_not_pending")
-	case errors.Is(err, store.ErrDecisionAttemptDenied):
-		writeJSONError(w, http.StatusConflict, "decision_attempt_denied")
-	case errors.Is(err, store.ErrInvalidDecisionRequest):
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-	default:
-		if _, ok := guard.SecretPattern(err); ok {
-			writeJSONError(w, http.StatusBadRequest, "secret_like_content")
-			return "invalid"
-		}
-		log.Printf("ui.decision_resolve_failed err=%q", err.Error())
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+// audit result.
+func decisionResolveError(w http.ResponseWriter, r *http.Request, err error) string {
+	if writeStoreError(w, r, err) {
+		log.Printf("ui.decision_resolve_failed err=%q", err)
 		return "error"
 	}
 	return "invalid"

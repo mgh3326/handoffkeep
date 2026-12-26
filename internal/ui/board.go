@@ -59,7 +59,7 @@ type boardAttachmentsResponse struct {
 
 func (h *Handler) boardTaskAttachments(w http.ResponseWriter, r *http.Request, taskID int64) {
 	if _, found, err := h.store.GetTask(r.Context(), taskID); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		readFailed(w, r, err)
 		return
 	} else if !found {
 		writeJSONError(w, http.StatusNotFound, "not_found")
@@ -75,7 +75,7 @@ func (h *Handler) boardDocumentAttachments(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if _, found, err := h.store.GetDocument(r.Context(), key); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		readFailed(w, r, err)
 		return
 	} else if !found {
 		writeJSONError(w, http.StatusNotFound, "not_found")
@@ -87,7 +87,7 @@ func (h *Handler) boardDocumentAttachments(w http.ResponseWriter, r *http.Reques
 func (h *Handler) writeBoardAttachments(w http.ResponseWriter, r *http.Request, kind, ref string) {
 	rows, truncated, err := h.store.OwnAttachments(r.Context(), kind, ref)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		readFailed(w, r, err)
 		return
 	}
 	out := make([]boardAttachment, 0, len(rows))
@@ -123,7 +123,7 @@ type boardReferencedResponse struct {
 func (h *Handler) boardTaskReferencedAttachments(w http.ResponseWriter, r *http.Request, taskID int64) {
 	task, found, err := h.store.GetTask(r.Context(), taskID)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		readFailed(w, r, err)
 		return
 	}
 	if !found {
@@ -132,7 +132,7 @@ func (h *Handler) boardTaskReferencedAttachments(w http.ResponseWriter, r *http.
 	}
 	files, err := h.store.ReferencedAttachments(r.Context(), task)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		readFailed(w, r, err)
 		return
 	}
 	out := boardReferencedResponse{Groups: make([]boardReferencedGroup, 0, len(files.Groups)), Truncated: files.Truncated}
@@ -363,7 +363,7 @@ func (h *Handler) boardTasks(w http.ResponseWriter, r *http.Request) {
 	if raw := strings.TrimSpace(q.Get("after_id")); raw != "" {
 		parsed, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || parsed < 1 {
-			http.Error(w, "invalid board query", http.StatusBadRequest)
+			writeJSONError(w, http.StatusBadRequest, "invalid_context")
 			return
 		}
 		afterID = parsed
@@ -372,7 +372,7 @@ func (h *Handler) boardTasks(w http.ResponseWriter, r *http.Request) {
 	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
 		parsed, err := strconv.Atoi(raw)
 		if err != nil || parsed < 1 || parsed > boardTasksPageLimit {
-			http.Error(w, "invalid board query", http.StatusBadRequest)
+			writeJSONError(w, http.StatusBadRequest, "invalid_context")
 			return
 		}
 		limit = parsed
@@ -382,7 +382,7 @@ func (h *Handler) boardTasks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if (lane != "" && !boardNameRE.MatchString(lane)) || (parentLane != "" && !boardNameRE.MatchString(parentLane)) || (state != "" && !boardStates[state]) || !setOK {
-		http.Error(w, "invalid board query", http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "invalid_context")
 		return
 	}
 	if h.ytTasks != nil {
@@ -399,7 +399,7 @@ func (h *Handler) boardTasks(w http.ResponseWriter, r *http.Request) {
 	tasks, err := h.store.ListTasksFiltered(r.Context(), store.TaskQuery{Lane: lane, State: state, ParentLane: parentLane, Project: projectFilter, Set: set, AfterID: &afterID, Limit: limit + 1})
 	timing.tasks = timing.stepSince(stepStart)
 	if err != nil {
-		http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
+		readFailed(w, r, err)
 		return
 	}
 	truncated := len(tasks) > limit
@@ -509,7 +509,7 @@ func (h *Handler) boardTasksYouTrack(w http.ResponseWriter, r *http.Request, tim
 	}
 	if err := h.store.MarkTasksStalled(r.Context(), tasks); err != nil {
 		log.Printf("ui.board_stalled_failed err=%q", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return
 	}
 	h.writeBoardTasks(w, r, timing, tasks, truncated, project, issues)
@@ -532,7 +532,7 @@ func (h *Handler) writeBoardTasks(w http.ResponseWriter, r *http.Request, timing
 	workBoards, err := h.store.ReadTaskWorkBoards(r.Context(), tasks)
 	timing.boards = timing.stepSince(stepStart)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		readFailed(w, r, err)
 		return
 	}
 	ids := make([]int64, 0, len(tasks))
@@ -544,7 +544,7 @@ func (h *Handler) writeBoardTasks(w http.ResponseWriter, r *http.Request, timing
 	timing.jobs = timing.stepSince(stepStart)
 	if err != nil {
 		log.Printf("ui.board_jobs_failed err=%q", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return
 	}
 	titleSources := make([]store.TranslationSource, 0, len(tasks))
@@ -555,7 +555,7 @@ func (h *Handler) writeBoardTasks(w http.ResponseWriter, r *http.Request, timing
 	translations, err := h.store.ListTranslations(r.Context(), "task", titleSources)
 	timing.tr = timing.stepSince(stepStart)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		readFailed(w, r, err)
 		return
 	}
 	translatedTitles := make(map[string]store.Translation, len(translations))
@@ -587,13 +587,13 @@ func (h *Handler) boardProjects(w http.ResponseWriter, r *http.Request) {
 	projects, err := h.store.ListTaskProjects(r.Context())
 	if err != nil {
 		log.Printf("ui.board_projects_failed err=%q", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return
 	}
 	owners, err := h.store.ListProjectOwners(r.Context())
 	if err != nil {
 		log.Printf("ui.board_projects_failed err=%q", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return
 	}
 	// projects keeps its string array so existing readers are unchanged; owners
@@ -610,7 +610,7 @@ func (h *Handler) boardLanes(w http.ResponseWriter, r *http.Request) {
 	lanes, err := h.store.ListKnownTaskLanes(r.Context())
 	if err != nil {
 		log.Printf("ui.board_lanes_failed err=%q", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return
 	}
 	writeBoardJSON(w, struct {
@@ -840,16 +840,16 @@ func (h *Handler) boardTaskDetail(w http.ResponseWriter, r *http.Request) {
 	rawID := strings.TrimPrefix(r.URL.Path, "/ui/api/board/tasks/")
 	id, err := strconv.ParseInt(rawID, 10, 64)
 	if err != nil || id < 1 {
-		http.Error(w, "invalid task id", http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "invalid_context")
 		return
 	}
 	task, found, err := h.store.GetTask(r.Context(), id)
 	if err != nil {
-		http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
+		readFailed(w, r, err)
 		return
 	}
 	if !found {
-		http.NotFound(w, r)
+		writeJSONError(w, http.StatusNotFound, "not_found")
 		return
 	}
 	overlay := []store.Task{task}
@@ -857,25 +857,25 @@ func (h *Handler) boardTaskDetail(w http.ResponseWriter, r *http.Request) {
 	origins, err := h.store.ListTaskOriginsPage(r.Context(), id, 101)
 	if err != nil {
 		log.Printf("ui.board_detail_error err=%q", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return
 	}
 	changes, err := h.store.ListChangesByTask(r.Context(), id, nil, 101)
 	if err != nil {
 		log.Printf("ui.board_detail_error err=%q", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return
 	}
 	jobs, err := h.store.ListJobsByTask(r.Context(), id, 101)
 	if err != nil {
 		log.Printf("ui.board_detail_error err=%q", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return
 	}
 	documents, err := h.store.ListDocuments(r.Context(), "", "", "", id, nil, 101)
 	if err != nil {
 		log.Printf("ui.board_detail_error err=%q", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return
 	}
 	documentsTruncated := len(documents) > 100
@@ -890,7 +890,7 @@ func (h *Handler) boardTaskDetail(w http.ResponseWriter, r *http.Request) {
 	docRefs, err := h.store.ListTaskDocRefs(r.Context(), id)
 	if err != nil {
 		log.Printf("ui.board_detail_error err=%q", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return
 	}
 	docRefsTruncated := len(docRefs) > 100
@@ -924,7 +924,7 @@ func (h *Handler) boardTaskDetail(w http.ResponseWriter, r *http.Request) {
 	orders, err := h.store.ListTaskOrders(r.Context(), id, false)
 	if err != nil {
 		log.Printf("ui.board_task_orders_failed task_id=%d err=%q", id, err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return
 	}
 	projectedOrders := make([]boardTaskOrder, 0, len(orders))
@@ -946,12 +946,12 @@ func (h *Handler) boardTaskDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	workBoards, err := h.store.ReadTaskWorkBoards(r.Context(), []store.Task{task})
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		readFailed(w, r, err)
 		return
 	}
 	translations, err := h.store.ListTranslations(r.Context(), "task", []store.TranslationSource{{EntityID: strconv.FormatInt(task.ID, 10), Field: "title", Original: task.Title}})
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		readFailed(w, r, err)
 		return
 	}
 	if len(translations) > 0 {
@@ -961,14 +961,14 @@ func (h *Handler) boardTaskDetail(w http.ResponseWriter, r *http.Request) {
 	if task.BodyDoc != "" {
 		doc, found, e := h.store.GetDocument(r.Context(), strings.SplitN(task.BodyDoc, "#", 2)[0])
 		if e != nil {
-			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+			readFailed(w, r, e)
 			return
 		}
 		if found {
 			response.Body = doc.Body
 			bodyTranslations, e := h.store.ListTranslations(r.Context(), "task", []store.TranslationSource{{EntityID: strconv.FormatInt(task.ID, 10), Field: "body", Original: doc.Body}})
 			if e != nil {
-				writeJSONError(w, http.StatusInternalServerError, "internal_error")
+				readFailed(w, r, e)
 				return
 			}
 			if len(bodyTranslations) > 0 {
@@ -980,7 +980,7 @@ func (h *Handler) boardTaskDetail(w http.ResponseWriter, r *http.Request) {
 	response.Task.WorkBoard = projectWorkBoard(workBoards[task.ID])
 	response.DecisionRequests, response.DecisionLegacy = taskDecisionViews(task, now)
 	if err := h.translateDecisionViews(r.Context(), response.DecisionRequests); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		readFailed(w, r, err)
 		return
 	}
 	for _, event := range task.Events {
@@ -993,7 +993,7 @@ func (h *Handler) boardTaskDetail(w http.ResponseWriter, r *http.Request) {
 	// hit". Beyond the bound the totals are partial and must say so.
 	reps, err := h.store.ListBenchRepsByTaskRef(r.Context(), taskRef(id), boardDetailRepsLimit+1)
 	if err != nil {
-		http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
+		readFailed(w, r, err)
 		return
 	}
 	truncated := len(reps) > boardDetailRepsLimit
@@ -1039,16 +1039,16 @@ func boardDocFormat(body string) (string, string) {
 func (h *Handler) boardDoc(w http.ResponseWriter, r *http.Request) {
 	key := r.URL.Query().Get("key")
 	if !validDocumentKey(key) {
-		http.Error(w, "invalid document key", http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "invalid_context")
 		return
 	}
 	document, found, err := h.store.GetDocument(r.Context(), key)
 	if err != nil {
-		http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
+		readFailed(w, r, err)
 		return
 	}
 	if !found {
-		http.NotFound(w, r)
+		writeJSONError(w, http.StatusNotFound, "not_found")
 		return
 	}
 	format, reason := boardDocFormat(document.Body)
@@ -1076,7 +1076,7 @@ func (h *Handler) boardDocDownload(w http.ResponseWriter, r *http.Request) {
 	}
 	document, found, err := h.store.GetDocument(r.Context(), key)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		readFailed(w, r, err)
 		return
 	}
 	if !found {
@@ -1123,7 +1123,7 @@ func writeJSONError(w http.ResponseWriter, status int, code string) {
 func writeBoardJSONStatus(w http.ResponseWriter, status int, response any) {
 	body, err := json.Marshal(response)
 	if err != nil {
-		http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

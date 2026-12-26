@@ -1,6 +1,5 @@
 import type { WorkJob } from "../shared/boardTypes";
-
-const docHref = (key: string) => `/ui/doc/${key.split("/").map(encodeURIComponent).join("/")}`;
+import { docHref } from "../shared/links";
 
 /** One job of the 작업 실행 section: 무엇 / 왜 / 다른 후보 / 결과. The text is
  * the server's `run` summary; a job with no recorded selection says so. */

@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { DeploysPage } from "./DeploysPage";
-import { deployElapsed, deployPRLabel, deployStamp, shortDeployedRef, type DeployPendingResponse } from "./deploy";
+import { deployElapsed, deployPRLabel, shortDeployedRef, type DeployPendingResponse } from "./deploy";
 
 const SHA = "92ee9e2d0ddc47593677adcc9e83040dd9873463";
 const DIGEST = "sha256:e0580273a4c31cd56a1028389212a1e101c40f130231f6dd2c49b3b5bc0214f6";
@@ -102,7 +102,7 @@ describe("DeployPanel", () => {
     await waitFor(() => expect(screen.getByText("92ee9e2d0ddc")).toBeTruthy());
     expect(screen.getAllByText("현재 판").length).toBeGreaterThan(0);
     expect(screen.getAllByText("성공").length).toBeGreaterThan(0);
-    expect(screen.getByText("14시간 전").getAttribute("title")).toBe("22/09, 22:40 KST");
+    expect(screen.getByText("14시간 전").getAttribute("title")).toBe("09-22 22:40 KST");
   });
 
   it("renders a record-less service as 기록 없음 — never as 최신 (mutant: no fake current)", async () => {
@@ -485,8 +485,6 @@ describe("deploy helpers", () => {
   });
 
   it("stamp and PR label degrade honestly", () => {
-    expect(deployStamp(null)).toBeNull();
-    expect(deployStamp("junk")).toBeNull();
     expect(deployPRLabel("https://github.com/mgh3326/handoffkeep/pull/24")).toBe("#24");
     expect(deployPRLabel("handoffkeep#24")).toBe("handoffkeep#24");
   });

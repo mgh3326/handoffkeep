@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { newEventKey, setTaskPriority } from "../boardApi";
+import { setTaskPriority } from "../boardApi";
+import { randomID } from "../id";
 import { isTypingTarget } from "../search";
 import { priorityLabel } from "../command/grammar";
 import { actions, type Action, type ActionTarget } from "./index";
@@ -110,7 +111,7 @@ export function TaskActions({
     try { const result = await setTaskPriority(target.id, value); onPriority(result.priority); window.dispatchEvent(new CustomEvent("hk-priority-undo", { detail: { id: target.id, previous: result.previous, current: result.priority, onPriority } })); }
     catch { onPriority(before); window.dispatchEvent(new Event("hk-priority-error")); } finally { setPending(false); }
   };
-  const launch = (action: Action) => { setMenu(false); setPalette(false); if (action.id === "priority") setOpen(true); else setRunning({ action, key: newEventKey() }); };
+  const launch = (action: Action) => { setMenu(false); setPalette(false); if (action.id === "priority") setOpen(true); else setRunning({ action, key: randomID() }); };
   const closeAll = () => { setOpen(false); setPalette(false); setMenu(false); };
   const activate = () => {
     if (!target) { onLoad?.("menu"); return; }

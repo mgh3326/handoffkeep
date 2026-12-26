@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/ytwrite"
 )
 
@@ -252,9 +253,9 @@ func (s *Store) RetryYTBindingIntent(ctx context.Context, taskID int64, state YT
 	// MySQL assigns SET columns left to right, so attempts moves after
 	// next_attempt_at, which is written from the pre-update value; PostgreSQL
 	// reads every right-hand side of the old row.
-	args := []any{taskID, string(state), clipText(reason, 200), clipText(detail, 2000), now.UTC()}
+	args := []any{taskID, string(state), clip.Bytes(reason, 200), clip.Bytes(detail, 2000), now.UTC()}
 	if s.dialect == mysqlDialect {
-		args = []any{string(state), clipText(reason, 200), clipText(detail, 2000), now.UTC(), now.UTC(), taskID}
+		args = []any{string(state), clip.Bytes(reason, 200), clip.Bytes(detail, 2000), now.UTC(), now.UTC(), taskID}
 	}
 	_, err := s.db().Exec(ctx, sqlFor(s, `UPDATE yt_binding_intents SET
 			state=$2, reason=$3, last_error=$4,
@@ -284,9 +285,9 @@ func (s *Store) ExcludeYTBindingIntent(ctx context.Context, taskID int64, reason
 	if taskID < 1 {
 		return errors.New("invalid binding intent task")
 	}
-	args := []any{taskID, clipText(reason, 200), now.UTC()}
+	args := []any{taskID, clip.Bytes(reason, 200), now.UTC()}
 	if s.dialect == mysqlDialect {
-		args = []any{clipText(reason, 200), now.UTC(), now.UTC(), taskID}
+		args = []any{clip.Bytes(reason, 200), now.UTC(), now.UTC(), taskID}
 	}
 	_, err := s.db().Exec(ctx, sqlFor(s, `UPDATE yt_binding_intents SET state='excluded', reason=$2, last_error='', next_attempt_at=$3::timestamptz, recorded_at=$3::timestamptz
 		WHERE task_id=$1 AND state <> 'excluded'`, `UPDATE yt_binding_intents SET state='excluded', reason=?, last_error='', next_attempt_at=?, recorded_at=?

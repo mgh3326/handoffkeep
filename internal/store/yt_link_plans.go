@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/ytwrite"
 )
 
@@ -476,7 +477,7 @@ func (l *YTWriteLedger) settleLinksOnce(ctx context.Context, now time.Time, id i
 			return ytwrite.Op{}, err
 		}
 	}
-	reason, detail := clipText(st.Reason, 200), clipText(st.Detail, 2000)
+	reason, detail := clip.Bytes(st.Reason, 200), clip.Bytes(st.Detail, 2000)
 	switch st.To {
 	case ytwrite.StateApplied:
 		if st.Read {

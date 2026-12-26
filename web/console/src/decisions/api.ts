@@ -1,5 +1,5 @@
-import { getJSON } from "../shared/http";
-import { readCsrfToken } from "../shared/boardApi";
+import { getJSON, sendJSON } from "../shared/http";
+import { isRecord } from "../shared/payload";
 import type {
   DecisionListData,
   Detail,
@@ -8,9 +8,6 @@ import type {
   Tab,
 } from "./types";
 
-function obj(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
 function str(v: unknown): v is string {
   return typeof v === "string";
 }
@@ -25,7 +22,7 @@ function optionalString(v: unknown): boolean {
 }
 function attachment(v: unknown): boolean {
   return (
-    obj(v) &&
+    isRecord(v) &&
     str(v.sha256) &&
     optionalString(v.caption) &&
     optionalString(v.mime) &&
@@ -34,7 +31,7 @@ function attachment(v: unknown): boolean {
 }
 function option(v: unknown): boolean {
   return (
-    obj(v) &&
+    isRecord(v) &&
     str(v.key) &&
     str(v.label) &&
     (v.recommended === undefined || typeof v.recommended === "boolean") &&
@@ -44,7 +41,7 @@ function option(v: unknown): boolean {
 }
 function pointerLink(v: unknown): boolean {
   return (
-    obj(v) &&
+    isRecord(v) &&
     (v.kind === "task" || v.kind === "document" || v.kind === "attachment") &&
     str(v.ref) &&
     [v.url, v.title, v.title_ko, v.state, v.mime].every(optionalString) &&
@@ -55,12 +52,12 @@ function pointerLink(v: unknown): boolean {
 }
 function pointer(v: unknown): boolean {
   return (
-    obj(v) && str(v.text) && Array.isArray(v.links) && v.links.every(pointerLink)
+    isRecord(v) && str(v.text) && Array.isArray(v.links) && v.links.every(pointerLink)
   );
 }
 function record(v: unknown): boolean {
   return (
-    obj(v) &&
+    isRecord(v) &&
     num(v.id) &&
     str(v.source) &&
     str(v.source_ref) &&
@@ -83,7 +80,7 @@ function record(v: unknown): boolean {
 }
 function request(v: unknown): boolean {
   return (
-    obj(v) &&
+    isRecord(v) &&
     str(v.id) &&
     num(v.revision) &&
     str(v.state) &&
@@ -113,7 +110,7 @@ function request(v: unknown): boolean {
       v.pointers === null ||
       (Array.isArray(v.pointers) && v.pointers.every(pointer))) &&
     (v.resolution === undefined ||
-      (obj(v.resolution) &&
+      (isRecord(v.resolution) &&
         str(v.resolution.kind) &&
         [v.resolution.option, v.resolution.text, v.resolution.receipt].every(
           optionalString,
@@ -123,10 +120,10 @@ function request(v: unknown): boolean {
 export async function loadList(tab: Tab): Promise<DecisionListData> {
   const v = await getJSON<unknown>(`/ui/api/decisions?tab=${tab}`);
   if (
-    !obj(v) ||
+    !isRecord(v) ||
     !str(v.generated_at) ||
     v.tab !== tab ||
-    !obj(v.counts) ||
+    !isRecord(v.counts) ||
     !num(v.counts.open) ||
     !num(v.counts.overdue) ||
     typeof v.truncated !== "boolean" ||
@@ -134,7 +131,7 @@ export async function loadList(tab: Tab): Promise<DecisionListData> {
     !v.items.every(
       (x) =>
         record(x) &&
-        obj(x) &&
+        isRecord(x) &&
         str(x.request_state) &&
         str(x.request_id) &&
         num(x.revision),
@@ -148,12 +145,12 @@ export async function loadDetail(id: string): Promise<Detail> {
     `/ui/api/decisions/${encodeURIComponent(id)}`,
   );
   if (
-    !obj(v) ||
+    !isRecord(v) ||
     !str(v.generated_at) ||
     !record(v.record) ||
     !(
       v.task === null ||
-      (obj(v.task) &&
+      (isRecord(v.task) &&
         num(v.task.id) &&
         str(v.task.title) &&
         optionalString(v.task.title_ko) &&
@@ -165,7 +162,7 @@ export async function loadDetail(id: string): Promise<Detail> {
     !(
       v.request === null ||
       (request(v.request) &&
-        obj(v.request) &&
+        isRecord(v.request) &&
         typeof v.request.human_only === "boolean" &&
         str(v.request.answer_policy))
     ) ||
@@ -174,7 +171,7 @@ export async function loadDetail(id: string): Promise<Detail> {
     !Array.isArray(v.attempts) ||
     !v.attempts.every(
       (x) =>
-        obj(x) &&
+        isRecord(x) &&
         num(x.id) &&
         str(x.channel) &&
         str(x.provenance) &&
@@ -194,23 +191,17 @@ export async function loadDetail(id: string): Promise<Detail> {
 export async function postResolve(
   body: ResolveBody,
 ): Promise<{ status: number; result: SubmitResult; raw: string }> {
-  const csrf = readCsrfToken();
-  if (!csrf) throw new Error("missing csrf");
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), 15_000);
   try {
-    const response = await fetch("/ui/api/decision-requests/resolve", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    const v: unknown = await response.json();
-    if (!obj(v) || !str(v.result))
+    const { status, data: v } = await sendJSON("/ui/api/decision-requests/resolve", body, controller.signal);
+    // Without a readable answer the write's outcome is unknown.
+    if (v === undefined) throw new Error("unreadable resolve answer");
+    if (!isRecord(v) || !str(v.result))
       return {
-        status: response.status,
+        status,
         result: "unknown",
-        raw: obj(v) && str(v.error) ? v.error : "unknown",
+        raw: isRecord(v) && str(v.error) ? v.error : "unknown",
       };
     const known: string[] = [
       "answered",
@@ -221,7 +212,7 @@ export async function postResolve(
       "superseded",
     ];
     return {
-      status: response.status,
+      status,
       result: known.includes(v.result) ? (v.result as SubmitResult) : "unknown",
       raw: v.result,
     };

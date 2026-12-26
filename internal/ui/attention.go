@@ -107,7 +107,7 @@ func (h *Handler) attention(w http.ResponseWriter, r *http.Request, identity cfa
 	now := time.Now().UTC()
 	waiting, err := h.store.Attention(r.Context(), now)
 	if err != nil {
-		h.attentionFailed(w, err)
+		attentionFailed(w, r, err)
 		return
 	}
 	if h.ytTasks != nil {
@@ -121,14 +121,14 @@ func (h *Handler) attention(w http.ResponseWriter, r *http.Request, identity cfa
 		}
 		candidates, err := h.store.AttentionTaskCandidates(r.Context(), now, snap.startedIDs())
 		if err != nil {
-			h.attentionFailed(w, err)
+			attentionFailed(w, r, err)
 			return
 		}
 		waiting.Tasks = youTrackAttentionTasks(candidates, snap)
 	}
 	deploys, err := h.pendingDeploys(r)
 	if err != nil {
-		h.attentionFailed(w, err)
+		attentionFailed(w, r, err)
 		return
 	}
 	deployKeys := make([]string, 0, len(deploys.Services))
@@ -143,7 +143,7 @@ func (h *Handler) attention(w http.ResponseWriter, r *http.Request, identity cfa
 	// next poll.
 	states, err := h.store.InboxStates(r.Context(), deployKeys)
 	if err != nil {
-		h.attentionFailed(w, err)
+		attentionFailed(w, r, err)
 		return
 	}
 
@@ -187,7 +187,7 @@ func (h *Handler) attention(w http.ResponseWriter, r *http.Request, identity cfa
 	}
 	taskTranslations, err := h.store.ListTranslations(r.Context(), "task", taskSources)
 	if err != nil {
-		h.attentionFailed(w, err)
+		attentionFailed(w, r, err)
 		return
 	}
 	for i := range response.Tasks.Items {
@@ -214,7 +214,7 @@ func (h *Handler) attention(w http.ResponseWriter, r *http.Request, identity cfa
 	}
 	decisionTranslations, err := h.store.ListTranslations(r.Context(), "decision_request", decisionSources)
 	if err != nil {
-		h.attentionFailed(w, err)
+		attentionFailed(w, r, err)
 		return
 	}
 	for i, x := range waiting.Decisions.Items {
@@ -228,9 +228,9 @@ func (h *Handler) attention(w http.ResponseWriter, r *http.Request, identity cfa
 	writeBoardJSON(w, response)
 }
 
-func (h *Handler) attentionFailed(w http.ResponseWriter, err error) {
+func attentionFailed(w http.ResponseWriter, r *http.Request, err error) {
 	log.Printf("ui.attention_error err=%q", err)
-	writeJSONError(w, http.StatusInternalServerError, "internal_error")
+	writeStoreError(w, r, err)
 }
 
 // attentionDeploys counts every task merged since its service's last deploy

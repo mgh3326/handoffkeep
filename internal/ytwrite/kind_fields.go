@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mgh3326/handoffkeep/internal/clip"
 )
 
 // The issue_fields kind (hk 4003, docs/youtrack-write-protocol.md "Kind
@@ -291,7 +293,7 @@ func positiveDecimal(s string) (int64, bool) {
 // TaskSummary is a task issue's summary: "#<task> <title>", whitespace
 // collapsed, cut to IssueSummaryLimit runes.
 func TaskSummary(taskID int64, title string) string {
-	return strings.TrimRight(truncateRunes("#"+strconv.FormatInt(taskID, 10)+" "+oneLine(title), IssueSummaryLimit), " ")
+	return strings.TrimRight(clip.Runes("#"+strconv.FormatInt(taskID, 10)+" "+oneLine(title), IssueSummaryLimit), " ")
 }
 
 // TaskIssueSnapshot is the snapshot of t's issue with the import's value

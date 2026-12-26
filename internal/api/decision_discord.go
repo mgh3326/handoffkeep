@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
@@ -262,17 +263,6 @@ const (
 	decisionDigestLineRunes = 100
 )
 
-// clipRunes cuts s to at most n runes, marking the cut with an ellipsis.
-func clipRunes(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	if n < 1 {
-		return ""
-	}
-	return string([]rune(s)[:n-1]) + "…"
-}
-
 func decisionTime(t time.Time) string {
 	return t.In(decisionDeadlineZone).Format("2006-01-02 15:04 MST")
 }
@@ -313,7 +303,7 @@ func decisionContext(x store.DecisionNotice) string {
 	if r.TaskID != nil {
 		task := fmt.Sprintf("task #%d", *r.TaskID)
 		if x.TaskTitle != "" {
-			task += ": " + clipRunes(x.TaskTitle, decisionTitleMaxRunes)
+			task += ": " + clip.RunesWithin(x.TaskTitle, decisionTitleMaxRunes)
 		}
 		parts = append(parts, task)
 	}
@@ -334,7 +324,7 @@ func decisionNoticeText(x store.DecisionNotice, console string, now time.Time, p
 	case store.DecisionStatusAnswered:
 		closed = "✅ " + ref + " answered"
 		if r.AnsweredBy != "" {
-			closed += " by " + clipRunes(r.AnsweredBy, decisionTitleMaxRunes)
+			closed += " by " + clip.RunesWithin(r.AnsweredBy, decisionTitleMaxRunes)
 		}
 		at := r.UpdatedAt
 		if r.AnsweredAt != nil {
@@ -342,12 +332,12 @@ func decisionNoticeText(x store.DecisionNotice, console string, now time.Time, p
 		}
 		closed += " at " + decisionTime(at)
 		if r.Answer != "" {
-			closed += ": " + clipRunes(r.Answer, decisionAnswerMaxRunes)
+			closed += ": " + clip.RunesWithin(r.Answer, decisionAnswerMaxRunes)
 		}
 	case store.DecisionStatusSuperseded:
 		closed = "♻️ " + ref + " superseded"
 		if r.SupersededBy != "" {
-			closed += " (" + clipRunes(r.SupersededBy, decisionTitleMaxRunes) + ")"
+			closed += " (" + clip.RunesWithin(r.SupersededBy, decisionTitleMaxRunes) + ")"
 		}
 		closed += " at " + decisionTime(r.UpdatedAt)
 	case store.DecisionStatusExpired:
@@ -357,7 +347,7 @@ func decisionNoticeText(x store.DecisionNotice, console string, now time.Time, p
 		}
 	}
 	if closed != "" {
-		return prefix + clipRunes(closed+"\n"+decisionContext(x)+"\n"+link, discordContentMaxRunes-utf8.RuneCountInString(prefix))
+		return prefix + clip.RunesWithin(closed+"\n"+decisionContext(x)+"\n"+link, discordContentMaxRunes-utf8.RuneCountInString(prefix))
 	}
 	head := prefix + "❓ " + ref + " · " + decisionContext(x) + "\n"
 	asked := fmt.Sprintf("Asked %s (<t:%d:R>), open %s", decisionTime(r.CreatedAt), r.CreatedAt.Unix(), decisionAge(now.Sub(r.CreatedAt)))
@@ -366,7 +356,7 @@ func decisionNoticeText(x store.DecisionNotice, console string, now time.Time, p
 	}
 	tail := "\n" + asked + "\n" + link
 	room := discordContentMaxRunes - utf8.RuneCountInString(head) - utf8.RuneCountInString(tail)
-	return clipRunes(head+clipRunes(r.Question, max(room, 0))+tail, discordContentMaxRunes)
+	return clip.RunesWithin(head+clip.RunesWithin(r.Question, max(room, 0))+tail, discordContentMaxRunes)
 }
 
 // decisionDigestText lists the stale requests oldest first, one line each,
@@ -381,8 +371,8 @@ func decisionDigestText(d store.DecisionDigest, console string, now time.Time) s
 	for _, x := range d.Items {
 		r := x.Record
 		question, _, _ := strings.Cut(strings.TrimSpace(r.Question), "\n")
-		line := fmt.Sprintf("\n• #%d · open %s · %s: %s", r.ID, decisionAge(now.Sub(r.CreatedAt)), decisionContext(x), clipRunes(question, decisionDigestLineRunes))
-		line = clipRunes(line, discordContentMaxRunes/4)
+		line := fmt.Sprintf("\n• #%d · open %s · %s: %s", r.ID, decisionAge(now.Sub(r.CreatedAt)), decisionContext(x), clip.RunesWithin(question, decisionDigestLineRunes))
+		line = clip.RunesWithin(line, discordContentMaxRunes/4)
 		// Keep room for the "+N more" line the rest would need.
 		more := 0
 		if rest := d.Total - shown - 1; rest > 0 {

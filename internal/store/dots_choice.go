@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/guard"
 )
 
@@ -190,7 +191,7 @@ func (s *Store) reconcileDotsChoiceTx(ctx context.Context, tx transaction, x Tas
 		answer += " — " + request.Resolution.Text
 	}
 	evidence := "decision " + request.ID + " " + request.Status + ": "
-	evidence += clipBytes(answer, closureEvidenceMaxBytes-len(evidence))
+	evidence += clip.Bytes(answer, closureEvidenceMaxBytes-len(evidence))
 	lanes := []string{}
 	if x.ParentLane != "" {
 		lanes = append(lanes, x.ParentLane)
@@ -200,7 +201,7 @@ func (s *Store) reconcileDotsChoiceTx(ctx context.Context, tx transaction, x Tas
 		return Task{}, err
 	}
 	lanes = append(lanes, notified...)
-	text := dotsLaneText("[dots] RESULT hk-" + strconv.FormatInt(x.ID, 10) + " " + firstRunes(x.Title, 60) + " :: 결정 " + request.ID + ": " + firstRunes(answer, 220) + " → hk:doc " + declared.ResultDoc)
+	text := dotsLaneText("[dots] RESULT hk-" + strconv.FormatInt(x.ID, 10) + " " + clip.Runes(x.Title, 60) + " :: 결정 " + request.ID + ": " + clip.Runes(answer, 220) + " → hk:doc " + declared.ResultDoc)
 	if base := s.decisionConsoleURL(); base != "" {
 		text += " | " + base + "/ui/tasks/" + strconv.FormatInt(x.ID, 10)
 	}
@@ -226,18 +227,4 @@ func (s *Store) reconcileDotsChoiceTx(ctx context.Context, tx transaction, x Tas
 		return Task{}, err
 	}
 	return completed, nil
-}
-
-// clipBytes cuts s to at most n bytes without splitting a UTF-8 rune.
-func clipBytes(s string, n int) string {
-	if n <= 0 {
-		return ""
-	}
-	if len(s) <= n {
-		return s
-	}
-	for n > 0 && !utf8.RuneStart(s[n]) {
-		n--
-	}
-	return s[:n]
 }

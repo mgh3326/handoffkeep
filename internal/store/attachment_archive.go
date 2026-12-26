@@ -200,7 +200,7 @@ LIMIT ?`
 // the sha to pass as after for the following page, or "" when this page is
 // the last.
 func (s *Store) ListAttachmentArchiveCandidates(ctx context.Context, limit int, after string, now time.Time) ([]AttachmentArchiveCandidate, string, error) {
-	if after != "" && !attachmentSHARE.MatchString(after) {
+	if after != "" && !ValidSHA256(after) {
 		return nil, "", errors.New("invalid attachment archive cursor")
 	}
 	if limit < 1 {
@@ -268,7 +268,7 @@ func (s *Store) RecordAttachmentArchive(ctx context.Context, sha, location strin
 
 // recordAttachmentArchiveOnce is one attempt of RecordAttachmentArchive's transaction.
 func (s *Store) recordAttachmentArchiveOnce(ctx context.Context, sha, location string, size int64, now time.Time) (AttachmentArchive, error) {
-	if !attachmentSHARE.MatchString(sha) || location == "" || !validText(location, 2048) || size < 0 {
+	if !ValidSHA256(sha) || location == "" || !validText(location, 2048) || size < 0 {
 		return AttachmentArchive{}, errors.New("invalid attachment archive")
 	}
 	now = now.UTC()
@@ -323,7 +323,7 @@ func (s *Store) recordAttachmentArchiveOnce(ctx context.Context, sha, location s
 // MarkAttachmentHotDeleted records that the object store copy of sha is gone.
 // It is idempotent: a row already marked stays on its first timestamp.
 func (s *Store) MarkAttachmentHotDeleted(ctx context.Context, sha string, now time.Time) error {
-	if !attachmentSHARE.MatchString(sha) {
+	if !ValidSHA256(sha) {
 		return errors.New("invalid attachment sha")
 	}
 	query, args := `UPDATE attachments SET hot_deleted_at=$2 WHERE sha256=$1 AND hot_deleted_at IS NULL`, []any{sha, now.UTC()}

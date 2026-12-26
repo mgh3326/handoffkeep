@@ -539,7 +539,7 @@ func checkDecisionOptionAttachments(option DecisionOption) error {
 	}
 	seen := map[string]bool{}
 	for _, attachment := range option.Attachments {
-		if !attachmentSHARE.MatchString(attachment.SHA256) {
+		if !ValidSHA256(attachment.SHA256) {
 			return invalidDecisionRequest("option " + option.Key + " attachment sha256 must be 64 lower-case hex characters")
 		}
 		if seen[attachment.SHA256] {

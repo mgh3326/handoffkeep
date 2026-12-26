@@ -4,9 +4,9 @@ import (
 	"context"
 	"strconv"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/mgh3326/handoffkeep/internal/clip"
 )
 
 // decisionAnswerNoticeEventID is the outbox id of one answered decision
@@ -173,8 +173,6 @@ func decisionAnswerNoticeChoice(options *DecisionOptions, in ResolveDecisionInpu
 // clipAnswerNoticeText cuts s to decisionAnswerNoticeTextMaxRunes code
 // points, marking the cut with "…", and reports whether it cut.
 func clipAnswerNoticeText(s string) (string, bool) {
-	if utf8.RuneCountInString(s) <= decisionAnswerNoticeTextMaxRunes {
-		return s, false
-	}
-	return string([]rune(s)[:decisionAnswerNoticeTextMaxRunes]) + "…", true
+	clipped := clip.RunesMarked(s, decisionAnswerNoticeTextMaxRunes)
+	return clipped, clipped != s
 }

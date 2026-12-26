@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/ytwrite"
 )
 
@@ -58,7 +58,7 @@ var ErrYTArticleBindingConflict = errors.New("yt_article_binding_conflict")
 // bytes was imported as an index article and its parts.
 const YTArticleSafePartBytes = ytwrite.MaxArticleBytes
 
-// ytArticleSummaryRunes is the import's summary cut (truncateRunes(..., 250)).
+// ytArticleSummaryRunes is the import's summary cut (250 code points).
 const ytArticleSummaryRunes = 250
 
 // ytArticleIndexSuffix ends the summary of a split document's index article.
@@ -69,11 +69,7 @@ const ytArticleIndexSuffix = " (분할 문서)"
 // is the key's first path component (client.js documentArticles).
 func YTArticleSummary(key, kind string) string {
 	prefix, _, _ := strings.Cut(key, "/")
-	r := []rune("[" + prefix + "] " + key + " [" + kind + "]")
-	if len(r) > ytArticleSummaryRunes {
-		r = r[:ytArticleSummaryRunes]
-	}
-	return string(r)
+	return clip.Runes("["+prefix+"] "+key+" ["+kind+"]", ytArticleSummaryRunes)
 }
 
 // ytArticleIndexSuffixRunes is the length of ytArticleIndexSuffix in code
@@ -309,8 +305,6 @@ func lockYTArticleSourcesTx(ctx context.Context, tx transaction, documentID int6
 	return err
 }
 
-var ytSHA256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
 // AddYTArticleBinding publishes a verified binding (origin import_verified).
 // verified is the document as it was when its article was verified: the
 // transaction reads it again and refuses with ErrYTArticleBindingConflict if
@@ -354,7 +348,7 @@ func (s *Store) AddYTArticleBinding(ctx context.Context, b YTArticleBinding, ver
 func (s *Store) addYTArticleBindingOnce(ctx context.Context, b YTArticleBinding, verified YTArticleCandidate) (YTArticleBinding, error) {
 	if b.DocumentID < 1 || verified.DocumentID != b.DocumentID || b.Tenant == "" || len(b.Tenant) > 255 || b.ArticleID == "" || len(b.ArticleID) > 64 ||
 		len(b.ArticleReadable) > 64 || b.ProjectID == "" || len(b.ProjectID) > 64 || b.Part < 0 || b.Generation != 0 ||
-		(b.ContentSHA != "" && !ytSHA256Hex.MatchString(b.ContentSHA)) || b.BoundBy == "" || !validText(b.BoundBy, 200) {
+		(b.ContentSHA != "" && !ValidSHA256(b.ContentSHA)) || b.BoundBy == "" || !validText(b.BoundBy, 200) {
 		return YTArticleBinding{}, errors.New("invalid article binding")
 	}
 	if YTArticleExcluded(verified.Key, verified.TaskID) {

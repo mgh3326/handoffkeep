@@ -60,7 +60,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request, identity cfacce
 	rows, err := h.searchRows(r.Context(), q, scope, limit)
 	if err != nil {
 		log.Printf("ui.search_error err=%q", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return
 	}
 	writeBoardJSON(w, searchResponseFor(rows))

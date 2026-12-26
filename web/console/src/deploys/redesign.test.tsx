@@ -120,7 +120,7 @@ describe("service card", () => {
     expect(chip.textContent).toBe("실패");
     expect(chip.getAttribute("data-group")).toBe("failed");
     expect(chip.querySelector('[data-icon="warning"]')).toBeTruthy();
-    expect(within(status).getByText("1시간 전").getAttribute("title")).toBe("01/11, 20:00 KST");
+    expect(within(status).getByText("1시간 전").getAttribute("title")).toBe("11-01 20:00 KST");
   });
 
   it("a success is the done group and still prints its word", async () => {
@@ -261,8 +261,8 @@ describe("operator-facing copy", () => {
     const item = (await screen.findByText("A change")).closest("li") as HTMLElement;
     const time = item.querySelector("time") as HTMLElement;
     expect(time.textContent).toBe("2시간 전");
-    expect(time.getAttribute("title")).toBe("01/11, 19:00 KST");
-    expect(item.textContent).not.toMatch(/\d\d\/\d\d, \d\d:\d\d/);
+    expect(time.getAttribute("title")).toBe("11-01 19:00 KST");
+    expect(item.textContent).not.toMatch(/\d\d-\d\d \d\d:\d\d/);
   });
 
   it("the footnote names no internal field or issue number", async () => {

@@ -146,7 +146,7 @@ type deployPendingResponse struct {
 func (h *Handler) deployPending(w http.ResponseWriter, r *http.Request) {
 	response, err := h.pendingDeploys(r)
 	if err != nil {
-		http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
+		readFailed(w, r, err)
 		return
 	}
 	writeBoardJSON(w, response)

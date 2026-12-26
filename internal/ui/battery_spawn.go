@@ -3,7 +3,6 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 
@@ -59,17 +58,13 @@ func (h *Handler) batterySpawn(w http.ResponseWriter, r *http.Request, identity 
 	}
 	outcome.target = machine
 
-	r.Body = http.MaxBytesReader(w, r.Body, batterySpawnBodyLimit)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
 	var input struct {
 		Allow *bool `json:"allow"`
 	}
-	if err := decoder.Decode(&input); err != nil || input.Allow == nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid_request")
+	if !decodeStrict(w, r, &input, batterySpawnBodyLimit) {
 		return
 	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+	if input.Allow == nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}

@@ -240,7 +240,7 @@ func (s *Store) RecoverHeldYTOps(ctx context.Context, tenant string, now time.Ti
 // task's held ops.
 func (s *Store) RecoverHeldYTOpsForTask(ctx context.Context, tenant string, taskID int64, now time.Time, grace time.Duration) (YTRecovery, error) {
 	if taskID < 1 {
-		return YTRecovery{}, errors.New("invalid task id")
+		return YTRecovery{}, invalidTask("invalid task id")
 	}
 	return s.recoverHeldYTOps(ctx, tenant, taskID, now, grace)
 }

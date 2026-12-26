@@ -2,6 +2,7 @@ package ui
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -65,18 +66,14 @@ func (h *Handler) boardTaskComments(w http.ResponseWriter, r *http.Request, task
 	if raw := r.URL.Query().Get("after_id"); raw != "" {
 		parsed, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || parsed < 0 {
-			http.Error(w, "invalid after_id", http.StatusBadRequest)
+			writeJSONError(w, http.StatusBadRequest, "invalid_context")
 			return
 		}
 		afterID = parsed
 	}
 	xs, err := h.store.ListTaskComments(r.Context(), taskID, afterID, boardCommentsPage+1)
-	if errors.Is(err, store.ErrTaskNotFound) {
-		http.NotFound(w, r)
-		return
-	}
 	if err != nil {
-		http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
+		readFailed(w, r, err)
 		return
 	}
 	response := boardCommentsResponse{Comments: make([]boardComment, 0, min(len(xs), boardCommentsPage))}
@@ -91,7 +88,7 @@ func (h *Handler) boardTaskComments(w http.ResponseWriter, r *http.Request, task
 	}
 	translations, err := h.store.ListTranslations(r.Context(), "task_comment", sources)
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		readFailed(w, r, err)
 		return
 	}
 	for _, x := range xs {
@@ -158,49 +155,23 @@ func (h *Handler) createTaskComment(w http.ResponseWriter, r *http.Request, emai
 		}
 	}
 	comment, err := h.store.CreateTaskComment(r.Context(), taskID, "operator:"+email, r.PostForm.Get("body"))
-	switch {
-	case err == nil:
-	case errors.Is(err, store.ErrTaskCommentEmpty):
-		writeJSONError(w, http.StatusBadRequest, "comment_empty")
-		return
-	case errors.Is(err, store.ErrTaskCommentTooLong):
-		outcome.result = "too_long"
-		writeJSONError(w, http.StatusRequestEntityTooLarge, "comment_too_long")
-		return
-	case errors.Is(err, store.ErrTaskNotFound):
-		outcome.result = "not_found"
-		writeJSONError(w, http.StatusNotFound, "not_found")
-		return
-	case errors.Is(err, store.ErrTaskCommentInvalid):
-		writeJSONError(w, http.StatusBadRequest, "comment_invalid")
-		return
-	case errors.Is(err, store.ErrYTCommentUnsendable):
-		writeBoardJSONStatus(w, http.StatusBadRequest, map[string]string{
-			"error":  "yt_comment_unsendable",
-			"reason": ytCommentUnsendableReason(err),
-		})
-		return
-	case isSecretReject(err):
-		outcome.result = "secret_reject"
-		writeJSONError(w, http.StatusBadRequest, "comment_secret_like")
-		return
-	default:
-		outcome.result = "store_error"
-		writeJSONError(w, http.StatusInternalServerError, "unavailable")
+	if err != nil {
+		switch internal := writeStoreError(w, r, err); {
+		case internal:
+			log.Printf("ui.comment_create_failed task_id=%d err=%q", taskID, err)
+			outcome.result = "store_error"
+		case errors.Is(err, store.ErrTaskCommentTooLong):
+			outcome.result = "too_long"
+		case errors.Is(err, store.ErrTaskNotFound):
+			outcome.result = "not_found"
+		case isSecretReject(err):
+			outcome.result = "secret_reject"
+		}
 		return
 	}
 	outcome.result = "ok"
 	outcome.eventID = "comment-" + strconv.FormatInt(comment.ID, 10)
 	writeBoardJSONStatus(w, http.StatusCreated, projectBoardComment(comment))
-}
-
-// ytCommentUnsendableReason is the store-authored text after the sentinel
-// prefix, the console's second key beside yt_comment_unsendable.
-func ytCommentUnsendableReason(err error) string {
-	if reason, ok := strings.CutPrefix(err.Error(), store.ErrYTCommentUnsendable.Error()+": "); ok {
-		return reason
-	}
-	return err.Error()
 }
 
 func isSecretReject(err error) bool {

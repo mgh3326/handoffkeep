@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"hash"
 	"io"
-	"regexp"
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/guard"
@@ -54,10 +53,7 @@ var (
 // It is a var so tests can shorten it.
 var uploadHeartbeat = 30 * time.Second
 
-var (
-	shaPattern      = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	uploadIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
-)
+var ()
 
 // UploadTicket is what BeginUpload returns: the upload id to complete with and
 // the presigned PUT URL for the staging object.
@@ -97,7 +93,7 @@ func (m *Manager) BeginUpload(ctx context.Context, client, name, mime string, si
 	if size > BufferedCompletionMaxBytes && isText(declared) {
 		return UploadTicket{}, fmt.Errorf("%w: upload_completion_buffer_limit_exceeded", ErrUploadRefused)
 	}
-	if !shaPattern.MatchString(sha) {
+	if !store.ValidSHA256(sha) {
 		return UploadTicket{}, errors.New("sha256 must be 64 lowercase hex characters")
 	}
 	kind, id, err := ParseRef(ref)
@@ -136,7 +132,7 @@ func (m *Manager) CompleteUpload(ctx context.Context, client, uploadID string) (
 	if !m.Enabled {
 		return store.Attachment{}, false, ErrDisabled
 	}
-	if !uploadIDPattern.MatchString(uploadID) {
+	if !store.ValidAttachmentUploadID(uploadID) {
 		return store.Attachment{}, false, ErrUploadNotFound
 	}
 	row, ok, err := m.Store.GetAttachmentUpload(ctx, uploadID)

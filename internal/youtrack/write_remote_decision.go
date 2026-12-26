@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/ytwrite"
 )
 
@@ -116,7 +117,7 @@ func VerifyDecisionIssue(issue Issue, decisionID int64, decProjectID, wantReadab
 	case issue.Project == nil || issue.Project.ID != decProjectID:
 		return "not in the " + DecisionProject + " project"
 	case !ytwrite.SummaryNamesDecision(issue.Summary, decisionID):
-		return fmt.Sprintf("summary %q does not name decision %d", truncateRunes(issue.Summary, 80), decisionID)
+		return fmt.Sprintf("summary %q does not name decision %d", clip.Runes(issue.Summary, 80), decisionID)
 	}
 	f, ok := IssueFieldByName(issue.CustomFields, ytwrite.FieldDecisionID)
 	if !ok {

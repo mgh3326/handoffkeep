@@ -50,7 +50,7 @@ func scanTaskEvent(row interface{ Scan(...any) error }, e *TaskEvent) error {
 // cursor the MCP task_events tool pages on. A missing task is ErrTaskNotFound.
 func (s *Store) ListTaskEvents(ctx context.Context, taskID, afterID int64, limit int) ([]TaskEvent, error) {
 	if taskID < 1 || afterID < 0 || limit < 1 || limit > TaskEventListMax {
-		return nil, errors.New("invalid task event query")
+		return nil, invalidTask("invalid task event query")
 	}
 	tx, err := s.beginReportRead(ctx, false)
 	if err != nil {
@@ -117,7 +117,7 @@ func (s *Store) TaskBriefs(ctx context.Context, ids []int64) (map[int64]TaskChil
 		return out, nil
 	}
 	if len(ids) > 1000 {
-		return nil, errors.New("invalid task brief query")
+		return nil, invalidTask("invalid task brief query")
 	}
 	rows, err := s.queryByIDs(ctx, `SELECT id,title,state FROM tasks WHERE id=ANY($1) ORDER BY id`, `SELECT id,title,state FROM tasks WHERE id IN (%s) ORDER BY id`, ids)
 	if err != nil {
@@ -142,7 +142,7 @@ func (s *Store) TasksByIDs(ctx context.Context, ids []int64) ([]Task, error) {
 		return []Task{}, nil
 	}
 	if len(ids) > 1000 {
-		return nil, errors.New("invalid task id batch")
+		return nil, invalidTask("invalid task id batch")
 	}
 	rows, err := s.queryByIDs(ctx, `SELECT `+taskColumns+` FROM tasks WHERE id=ANY($1) ORDER BY id`, `SELECT `+taskColumns+` FROM tasks WHERE id IN (%s) ORDER BY id`, ids)
 	if err != nil {

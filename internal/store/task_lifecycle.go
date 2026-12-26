@@ -58,7 +58,7 @@ func validLifecycleKey(key string) bool {
 func (s *Store) CloseTaskMerged(ctx context.Context, id int64, evidence, by, note, key string) (Task, []string, error) {
 	evidence = strings.TrimSpace(evidence)
 	if !validLifecycleKey(key) || by == "" || !validText(by, 128) || !validText(note, MaxBytes) || !validText(evidence, 1024) {
-		return Task{}, nil, errors.New("invalid task lifecycle action")
+		return Task{}, nil, invalidTask("invalid task lifecycle action")
 	}
 	if err := guard.Reject(evidence); err != nil {
 		return Task{}, nil, err
@@ -188,7 +188,7 @@ func (s *Store) DropTask(ctx context.Context, id int64, closure, reason, by, key
 // writes as a duplicate_of relation and the closure evidence names.
 func (s *Store) DuplicateTask(ctx context.Context, id, duplicateOf int64, reason, by, key string) (Task, error) {
 	if duplicateOf < 0 {
-		return Task{}, errors.New("invalid task lifecycle action")
+		return Task{}, invalidTask("invalid task lifecycle action")
 	}
 	return s.operatorTransition(ctx, id, lifecycleSourceDuplicate, key, TransitionInput{
 		To: StateDuplicate, Closure: "superseded", DuplicateOf: duplicateOf, By: by, Note: reason,
@@ -201,7 +201,7 @@ func (s *Store) DuplicateTask(ctx context.Context, id, duplicateOf int64, reason
 // exact previous one.
 func (s *Store) HoldTask(ctx context.Context, id int64, held bool, to, by, note, key string) (HoldResult, error) {
 	if !validLifecycleKey(key) || by == "" || !validText(by, 128) || !validText(note, MaxBytes) {
-		return HoldResult{}, errors.New("invalid task lifecycle action")
+		return HoldResult{}, invalidTask("invalid task lifecycle action")
 	}
 	if err := guard.Reject(note); err != nil {
 		return HoldResult{}, err
@@ -257,7 +257,7 @@ func (s *Store) holdTaskOnce(ctx context.Context, id int64, held bool, to, by, n
 			target = StateBacklog
 		}
 		if target != StateBacklog && target != StateUnstarted {
-			return HoldResult{}, errors.New("invalid task lifecycle action: hold release targets backlog or unstarted")
+			return HoldResult{}, invalidTask("invalid task lifecycle action: hold release targets backlog or unstarted")
 		}
 	}
 	if _, err := s.transitionTaskTx(ctx, tx, id, TransitionInput{
@@ -286,7 +286,7 @@ func (s *Store) ReopenTaskBy(ctx context.Context, id int64, by, reason, key stri
 // unknown lane is still refused.
 func (s *Store) OperatorRelaneTask(ctx context.Context, id int64, to, by, note, key, restoreKey string) (RelaneResult, error) {
 	if !validLifecycleKey(key) || by == "" || !validText(by, 128) {
-		return RelaneResult{}, errors.New("invalid task lifecycle action")
+		return RelaneResult{}, invalidTask("invalid task lifecycle action")
 	}
 	var out RelaneResult
 	err := s.retryTx(ctx, func() (err error) {
@@ -356,7 +356,7 @@ func (s *Store) operatorRelaneOnce(ctx context.Context, id int64, to, by, note, 
 // without writing a second event.
 func (s *Store) operatorTransition(ctx context.Context, id int64, source, key string, in TransitionInput, reopen bool) (Task, error) {
 	if !validLifecycleKey(key) || in.By == "" || !validText(in.By, 128) {
-		return Task{}, errors.New("invalid task lifecycle action")
+		return Task{}, invalidTask("invalid task lifecycle action")
 	}
 	var out Task
 	err := s.retryTx(ctx, func() (err error) {

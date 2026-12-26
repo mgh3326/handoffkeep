@@ -35,7 +35,6 @@ var (
 	ErrDispositionOperatorOnly = errors.New("disposition_operator_only")
 	ErrDispositionStale        = errors.New("disposition_stale")
 	originPRRE                 = regexp.MustCompile(`^https://github\.com/[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}/pull/[1-9][0-9]{0,9}$`)
-	mergeSHARE                 = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	operatorEmailRE            = regexp.MustCompile(`^[^\s@]{1,128}@[^\s@]{1,128}$`)
 )
 
@@ -118,7 +117,7 @@ func validDisposition(refs TaskRefs) bool {
 	f := d.Facts
 	switch f.FactsSource {
 	case "gh-pr-view":
-		if refs.OriginPR == "" || !mergeSHARE.MatchString(f.MergeSHA) || f.MergedAt == nil {
+		if refs.OriginPR == "" || !ValidGitSHA(f.MergeSHA) || f.MergedAt == nil {
 			return false
 		}
 	case "hk-task":

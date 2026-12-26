@@ -1,15 +1,12 @@
 package ui
 
 import (
-	"errors"
 	"log"
 	"net/http"
 	"regexp"
 	"strconv"
 
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
-	"github.com/mgh3326/handoffkeep/internal/guard"
-	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
 var taskPriorityPathRE = regexp.MustCompile(`^/ui/api/tasks/([1-9][0-9]{0,14})/priority$`)
@@ -41,20 +38,8 @@ func (h *Handler) taskPriority(w http.ResponseWriter, r *http.Request, identity 
 	// write, so a YouTrack outage never blocks the priority change.
 	result, err := h.store.SetTaskPriority(r.Context(), id, *input.Priority, apiIdentity(identity), input.Reason, input.EventKey)
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrInvalidTaskPriority):
-			writeJSONError(w, http.StatusBadRequest, "invalid_request")
-		case errors.Is(err, store.ErrTaskNotFound):
-			writeJSONError(w, http.StatusNotFound, "not_found")
-		case errors.Is(err, store.ErrTaskTerminal):
-			writeJSONError(w, http.StatusConflict, "task_terminal")
-		default:
-			if _, ok := guard.SecretPattern(err); ok {
-				writeJSONError(w, http.StatusBadRequest, "secret_like_content")
-				return
-			}
-			log.Printf("ui.task_priority_failed err=%q", err.Error())
-			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		if writeStoreError(w, r, err) {
+			log.Printf("ui.task_priority_failed err=%q", err)
 			outcome.result = "error"
 		}
 		return

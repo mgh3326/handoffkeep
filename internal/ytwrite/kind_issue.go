@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/mgh3326/handoffkeep/internal/clip"
 )
 
 // The issue_create kind (hk 3898, docs/youtrack-write-protocol.md "Kind
@@ -151,7 +153,7 @@ const (
 //
 //	<!-- hk-op:<op> -->
 func RenderIssue(x IssueText) (summary, description string) {
-	summary = truncateRunes("#"+strconv.FormatInt(x.TaskID, 10)+" "+strings.Join(strings.Fields(x.Title), " "), IssueSummaryLimit)
+	summary = clip.Runes("#"+strconv.FormatInt(x.TaskID, 10)+" "+strings.Join(strings.Fields(x.Title), " "), IssueSummaryLimit)
 	description = ProvenanceLine(x.Actor, x.At, x.OpID) + "\n" +
 		issueTaskPrefix + strconv.FormatInt(x.TaskID, 10) + " · project: " + x.Project + "\n" +
 		issueTitlePrefix + x.Title + "\n\n" + OpMarker(x.OpID)
@@ -187,15 +189,6 @@ func ParseIssue(description string) (x IssueText, ok bool) {
 		return IssueText{}, false
 	}
 	return IssueText{Actor: actor, At: at, OpID: opID, TaskID: taskID, Project: project, Title: strings.TrimPrefix(body, issueTitlePrefix)}, true
-}
-
-// truncateRunes cuts s to at most n runes.
-func truncateRunes(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
-	}
-	r := []rune(s)
-	return string(r[:n])
 }
 
 // issueCreate is the issue_create kind. Its text (Render) is the description,

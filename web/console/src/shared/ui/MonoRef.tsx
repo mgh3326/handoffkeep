@@ -5,15 +5,12 @@
 // the button's name never changes.
 
 import { useEffect, useRef, useState } from "react";
+import { announce } from "../announce";
 import { IconButton } from "../Icon";
 import { Mono } from "./Mono";
 import "./MonoRef.css";
 
 const COPIED_MS = 1600;
-
-function announce(text: string) {
-  window.dispatchEvent(new CustomEvent("hk-console-announce", { detail: text }));
-}
 
 export function MonoRef({ value, short, label = "전체 값 복사" }: { value: string; short: string; label?: string }) {
   const [copied, setCopied] = useState(false);

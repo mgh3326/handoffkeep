@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/store"
 	"github.com/mgh3326/handoffkeep/internal/youtrack"
 	"github.com/mgh3326/handoffkeep/internal/ytwrite"
@@ -443,11 +444,11 @@ func diffDecision(want ytwrite.DecisionText, description string) string {
 	case x.DecisionID != want.DecisionID:
 		return fmt.Sprintf("description names D-%d", x.DecisionID)
 	case x.Question != want.Question:
-		return fmt.Sprintf("question %q", truncateRunes(x.Question, 80))
+		return fmt.Sprintf("question %q", clip.RunesMarked(x.Question, 80))
 	case !slices.Equal(x.Options, want.Options):
 		return fmt.Sprintf("options %v, hk %v", x.Options, want.Options)
 	case x.Answer != want.Answer:
-		return fmt.Sprintf("answer %q, hk %q", truncateRunes(x.Answer, 80), truncateRunes(want.Answer, 80))
+		return fmt.Sprintf("answer %q, hk %q", clip.RunesMarked(x.Answer, 80), clip.RunesMarked(want.Answer, 80))
 	}
 	return ""
 }
@@ -574,19 +575,11 @@ func diffTask(t store.YTRebuildTask, issue youtrack.Issue) string {
 	case x.ID != t.TaskID:
 		return fmt.Sprintf("hk ID %d", x.ID)
 	case x.Title != want:
-		return fmt.Sprintf("title %q", truncateRunes(x.Title, 80))
+		return fmt.Sprintf("title %q", clip.RunesMarked(x.Title, 80))
 	case x.Project != t.Project:
 		return fmt.Sprintf("project %q, hk %q", x.Project, t.Project)
 	}
 	return ""
-}
-
-func truncateRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "…"
 }
 
 // comments compares the sampled tasks' comments.

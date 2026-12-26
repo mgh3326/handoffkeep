@@ -87,7 +87,7 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request, identity cfac
 		// Documents are operator reading material: a service principal has no
 		// /ui/doc access, and this JSON view must not widen that.
 		if identity.ServiceName != "" {
-			w.WriteHeader(http.StatusForbidden)
+			writeJSONError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 		h.boardDoc(w, r)
@@ -110,7 +110,7 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request, identity cfac
 		// Deploy status is assembled from deploy-record documents and task
 		// events — the same operator-only reading material as /ui/api/board/doc.
 		if identity.ServiceName != "" {
-			w.WriteHeader(http.StatusForbidden)
+			writeJSONError(w, http.StatusForbidden, "forbidden")
 			return
 		}
 		h.deployPending(w, r)
@@ -158,17 +158,17 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request, identity cfac
 func (h *Handler) glance(w http.ResponseWriter, r *http.Request) {
 	counts, active, err := h.store.GlanceTasks(r.Context())
 	if err != nil {
-		http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
+		readFailed(w, r, err)
 		return
 	}
 	laneDecisions, err := h.store.ListOpenLaneDecisions(r.Context(), 1000)
 	if err != nil {
-		http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
+		readFailed(w, r, err)
 		return
 	}
 	taskDecisions, dispositionsOpen, err := h.store.CountNeedsDecision(r.Context())
 	if err != nil {
-		http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
+		readFailed(w, r, err)
 		return
 	}
 	byState := make(map[string]int, len(glanceStates))
@@ -272,7 +272,7 @@ func glanceHubError(status int) string {
 func (h *Handler) writeGlance(w http.ResponseWriter, response glanceResponse) {
 	body, err := json.Marshal(response)
 	if err != nil {
-		http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
 	for len(body) > glanceBodyLimit && len(response.Tasks.Active) > 0 {
@@ -280,7 +280,7 @@ func (h *Handler) writeGlance(w http.ResponseWriter, response glanceResponse) {
 		response.Tasks.Active = response.Tasks.Active[:len(response.Tasks.Active)-1]
 		body, err = json.Marshal(response)
 		if err != nil {
-			http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
+			writeJSONError(w, http.StatusInternalServerError, "internal_error")
 			return
 		}
 	}
@@ -288,7 +288,7 @@ func (h *Handler) writeGlance(w http.ResponseWriter, response glanceResponse) {
 		response.Truncated = true
 		body, err = json.Marshal(response)
 		if err != nil {
-			http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
+			writeJSONError(w, http.StatusInternalServerError, "internal_error")
 			return
 		}
 	}

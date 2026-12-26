@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/mgh3326/handoffkeep/internal/clip"
 )
 
 // Document copies (hk 4xxx, docs/youtrack-write-protocol.md "Document
@@ -55,7 +57,7 @@ func DocComments(key, kind, body string) (bodies []string, ok bool, err error) {
 	case "report":
 		return docReportBodies(key, body)
 	case "brief":
-		title := truncateRunes("["+path[0]+"] "+key+" ["+kind+"]", docArticleTitleRunes)
+		title := clip.Runes("["+path[0]+"] "+key+" ["+kind+"]", docArticleTitleRunes)
 		return []string{"Article: " + title + " (hk document key: " + key + ")"}, true, nil
 	}
 	return nil, false, nil

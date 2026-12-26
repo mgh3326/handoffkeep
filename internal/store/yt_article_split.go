@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/ytwrite"
 )
 
@@ -234,7 +235,7 @@ func (l *YTWriteLedger) settleSplitOnce(ctx context.Context, now time.Time, id i
 	if st.YTID != "" {
 		index = st.YTID
 	}
-	reason, detail := clipText(st.Reason, 200), clipText(st.Detail, 2000)
+	reason, detail := clip.Bytes(st.Reason, 200), clip.Bytes(st.Detail, 2000)
 	switch st.To {
 	case ytwrite.StateRejected:
 		op, err = settleYTOpTx(ctx, tx, id, `UPDATE yt_write_ops SET state='rejected', reason=$2, last_error=$3, resolved_at=$4, yt_result_id=$5

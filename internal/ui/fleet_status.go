@@ -230,7 +230,7 @@ func (h *Handler) fleetStatusAPI(w http.ResponseWriter, r *http.Request, identit
 	doc, found, err := h.store.GetDocument(r.Context(), fleetStatusDocKey)
 	if err != nil {
 		log.Printf("ui.fleet_status_error err=%q", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return
 	}
 	if !found {

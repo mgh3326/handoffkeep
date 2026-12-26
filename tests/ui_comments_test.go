@@ -236,7 +236,7 @@ func TestUITaskCommentWrite(t *testing.T) {
 		{"missing body", assertion, cookie, url.Values{"csrf": {csrf}}, h.URL, "", http.StatusBadRequest, "comment_empty"},
 		{"over the form fuse", assertion, cookie, url.Values{"body": {strings.Repeat("a", 400<<10)}, "csrf": {csrf}}, h.URL, "", http.StatusRequestEntityTooLarge, "comment_too_long"},
 		{"far over the form fuse", assertion, cookie, url.Values{"body": {strings.Repeat("%", 3*store.MaxBytes)}, "csrf": {csrf}}, h.URL, "", http.StatusRequestEntityTooLarge, "comment_too_long"},
-		{"secret-like", assertion, cookie, url.Values{"body": {"see ghp_" + strings.Repeat("a", 36)}, "csrf": {csrf}}, h.URL, "", http.StatusBadRequest, "comment_secret_like"},
+		{"secret-like", assertion, cookie, url.Values{"body": {"see ghp_" + strings.Repeat("a", 36)}, "csrf": {csrf}}, h.URL, "", http.StatusBadRequest, "secret_like_content"},
 		{"missing task", assertion, cookie, url.Values{"body": {"x"}, "csrf": {csrf}}, h.URL, uiCommentURL(h.URL, 999999999999), http.StatusNotFound, "not_found"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

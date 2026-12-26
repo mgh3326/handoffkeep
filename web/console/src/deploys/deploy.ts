@@ -242,19 +242,6 @@ export function deployElapsed(nowIso: string, iso: string | null): string | null
   return `${Math.floor(hours / 24)}일 전`;
 }
 
-/** ISO instant → local "MM-DD HH:MM" for the record line; unparseable input
- * stays null instead of rendering a guess. */
-export function deployStamp(iso: string | null): string | null {
-  if (iso === null) {
-    return null;
-  }
-  const t = Date.parse(iso);
-  if (!Number.isFinite(t)) {
-    return null;
-  }
-  return new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Seoul", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(t);
-}
-
 /** PR number from a github pull URL for display; the href stays the full URL. */
 export function deployPRLabel(pr: string): string {
   const m = /\/pull\/(\d+)$/.exec(pr);

@@ -33,24 +33,20 @@ function tokenize(input: string): Token[] {
   return tokens;
 }
 
-function lower(value: string): string {
-  return value.toLowerCase();
-}
-
 function valuedAttribute(word: string): "state" | "priority" | "lane" | null {
-  return VALUED_ATTRIBUTES[word] ?? VALUED_ATTRIBUTES[lower(word)] ?? null;
+  return VALUED_ATTRIBUTES[word] ?? VALUED_ATTRIBUTES[word.toLowerCase()] ?? null;
 }
 
 function commandWord(word: string): "hold" | "unpark" | "merged" | "drop" | "comment" | null {
-  return COMMAND_WORDS[word] ?? COMMAND_WORDS[lower(word)] ?? null;
+  return COMMAND_WORDS[word] ?? COMMAND_WORDS[word.toLowerCase()] ?? null;
 }
 
 function isEvidence(word: string): boolean {
-  return EVIDENCE_WORDS.has(word) || EVIDENCE_WORDS.has(lower(word));
+  return EVIDENCE_WORDS.has(word) || EVIDENCE_WORDS.has(word.toLowerCase());
 }
 
 function isReason(word: string): boolean {
-  return REASON_WORDS.has(word) || REASON_WORDS.has(lower(word));
+  return REASON_WORDS.has(word) || REASON_WORDS.has(word.toLowerCase());
 }
 
 /** A phrase of up to three tokens that names a state, longest first. */
@@ -172,7 +168,7 @@ export function parseCommand(input: string, context: CommandContext = { lanes: [
     if (command === "drop") {
       let next = index + 1;
       const closureToken = tokens[next];
-      const closure = closureToken ? CLOSURES[closureToken.text] ?? CLOSURES[lower(closureToken.text)] : undefined;
+      const closure = closureToken ? CLOSURES[closureToken.text] ?? CLOSURES[closureToken.text.toLowerCase()] : undefined;
       if (!closure) {
         errors.push({ message: "드롭 종료 유형이 필요합니다 (취소·불필요·대체).", token: closureToken?.text ?? token.text });
         index = closureToken ? next + 1 : next;
@@ -292,7 +288,7 @@ export function commandSuggestions(input: string, context: CommandContext = { la
   const start = input.length - prefix.length;
   const before = input.slice(0, start).trimEnd();
   const previous = before === "" ? "" : before.slice(before.search(/\S*$/));
-  const needle = lower(prefix);
+  const needle = prefix.toLowerCase();
 
   let items: CommandSuggestion[];
   if (valuedAttribute(previous) === "state") {

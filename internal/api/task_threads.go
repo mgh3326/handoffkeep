@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
@@ -215,7 +216,7 @@ func (p *TaskThreadPoster) send(ctx context.Context, x store.TaskThreadItem) (re
 		if x.Mention && p.OperatorUserID != "" {
 			users, mention = []string{p.OperatorUserID}, "<@"+p.OperatorUserID+"> "
 		}
-		msg := DiscordMessage{Content: clipRunes(mention+taskThreadLineText(x, p.ConsoleURL), discordContentMaxRunes), Flags: discordSuppressEmbeds, Users: users}
+		msg := DiscordMessage{Content: clip.RunesWithin(mention+taskThreadLineText(x, p.ConsoleURL), discordContentMaxRunes), Flags: discordSuppressEmbeds, Users: users}
 		return taskThreadResult(p.Discord.PostThreadMessage(ctx, x.ThreadID, msg)), false
 	}
 	if x.Lookup {
@@ -357,7 +358,7 @@ func taskThreadStartText(x store.TaskThreadItem, console string) string {
 	if x.Tier != "" {
 		parts = append(parts, "티어 "+x.Tier)
 	}
-	return clipRunes(strings.Join(parts, " · ")+"\n"+taskThreadTaskLink(console, x.TaskID), discordContentMaxRunes)
+	return clip.RunesWithin(strings.Join(parts, " · ")+"\n"+taskThreadTaskLink(console, x.TaskID), discordContentMaxRunes)
 }
 
 // withLink appends ": <link>" when there is one.
@@ -374,7 +375,7 @@ func taskThreadWho(by string) string {
 	if role, _, ok := strings.Cut(by, ":"); ok && role == "operator" {
 		return role
 	}
-	return clipRunes(by, taskThreadWhoMaxRunes)
+	return clip.RunesWithin(by, taskThreadWhoMaxRunes)
 }
 
 // taskThreadLineText is one line, without its mention.
@@ -408,7 +409,7 @@ func taskThreadLineText(x store.TaskThreadItem, console string) string {
 			parts = append(parts, "답변자 "+who)
 		}
 		if x.Channel != "" {
-			parts = append(parts, "경로 "+clipRunes(x.Channel, taskThreadWhoMaxRunes))
+			parts = append(parts, "경로 "+clip.RunesWithin(x.Channel, taskThreadWhoMaxRunes))
 		}
 		if !x.At.IsZero() {
 			parts = append(parts, decisionTime(x.At))

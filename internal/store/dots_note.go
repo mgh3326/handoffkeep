@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mgh3326/handoffkeep/internal/clip"
 )
 
 // A dots note (hk 6307) tells the project's design session that an MCP service wrote a
@@ -23,15 +25,6 @@ const (
 	dotsNoteTitleMax = 80
 	dotsNoteLineMax  = 160
 )
-
-// dotsNoteCap returns the first n runes of s, never splitting a rune.
-func dotsNoteCap(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n])
-}
 
 // dotsNoteFirstLine returns the first non-empty line of body, trimmed.
 func dotsNoteFirstLine(body string) string {
@@ -52,8 +45,8 @@ func dotsNoteCommentText(service string, taskID int64, title, state, claimedBy s
 		claim = ", claimed by " + claimedBy
 	}
 	return fmt.Sprintf(`[hk] %s note on hk %d "%s" (%s%s) comment #%d: %s | a %s opinion for the design session to sort, not an order | read: handoffkeep tasks comments %d --after-id %d`,
-		service, taskID, dotsNoteCap(title, dotsNoteTitleMax), state, claim, commentID,
-		dotsNoteCap(dotsNoteFirstLine(body), dotsNoteLineMax), service, taskID, commentID-1)
+		service, taskID, clip.Runes(title, dotsNoteTitleMax), state, claim, commentID,
+		clip.Runes(dotsNoteFirstLine(body), dotsNoteLineMax), service, taskID, commentID-1)
 }
 
 // dotsNoteIntakeText is the text of an MCP service intake's note. A non-empty client
@@ -61,7 +54,7 @@ func dotsNoteCommentText(service string, taskID int64, title, state, claimedBy s
 // nothing else about the note branches on it.
 func dotsNoteIntakeText(service string, taskID int64, title, state, client string) string {
 	text := fmt.Sprintf(`[hk] %s filed intake hk %d "%s" (%s) | a %s proposal for the design session to sort, not an order | read: handoffkeep tasks show %d`,
-		service, taskID, dotsNoteCap(title, dotsNoteTitleMax), state, service, taskID)
+		service, taskID, clip.Runes(title, dotsNoteTitleMax), state, service, taskID)
 	if client != "" {
 		text += fmt.Sprintf(" (client %s, self-reported)", client)
 	}
@@ -85,7 +78,7 @@ func agentSendNoteEventID(taskID int64) string {
 // sending service, the target service, the request task and its capped title.
 func dotsNoteAgentSendText(service, target string, taskID int64, title string) string {
 	return fmt.Sprintf(`[hk] %s sent a request to %s: hk %d "%s" | %s starts it itself; the design session may look, not an order | read: handoffkeep tasks show %d`,
-		service, target, taskID, dotsNoteCap(title, dotsNoteTitleMax), target, taskID)
+		service, target, taskID, clip.Runes(title, dotsNoteTitleMax), target, taskID)
 }
 
 // queueAgentSendNoteTx queues the owner-lane note of an agent_send request in

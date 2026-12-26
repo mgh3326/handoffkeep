@@ -70,7 +70,7 @@ func (h *Handler) dispositionsAPI(w http.ResponseWriter, r *http.Request, identi
 	}
 	section, err := h.dispositionData(r, h.csrfForForm(w, r, email), email, h.hub.configured())
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		readFailed(w, r, err)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

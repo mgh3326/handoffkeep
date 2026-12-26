@@ -32,7 +32,7 @@ type TaskDocRef struct {
 // ErrTaskNotFound.
 func (s *Store) AddTaskDocRef(ctx context.Context, taskID int64, key, by string) (bool, error) {
 	if taskID < 1 || !ValidDocKey(key) || !ValidActor(by) {
-		return false, errors.New("invalid task doc ref")
+		return false, invalidTask("invalid task doc ref")
 	}
 	var changed bool
 	err := s.retryTx(ctx, func() error {
@@ -59,7 +59,7 @@ func (s *Store) AddTaskDocRef(ctx context.Context, taskID int64, key, by string)
 // It reports changed=false when no such reference exists.
 func (s *Store) RemoveTaskDocRef(ctx context.Context, taskID int64, key string) (bool, error) {
 	if taskID < 1 || !ValidDocKey(key) {
-		return false, errors.New("invalid task doc ref")
+		return false, invalidTask("invalid task doc ref")
 	}
 	var changed bool
 	err := s.retryTx(ctx, func() error {
@@ -88,7 +88,7 @@ func (s *Store) RemoveTaskDocRef(ctx context.Context, taskID int64, key string) 
 // removed document is not returned.
 func (s *Store) ListTaskDocRefs(ctx context.Context, taskID int64) ([]TaskDocRef, error) {
 	if taskID < 1 {
-		return nil, errors.New("invalid task doc ref")
+		return nil, invalidTask("invalid task doc ref")
 	}
 	var n int64
 	if err := s.db().QueryRow(ctx, s.q(`SELECT COUNT(*) FROM tasks WHERE id=$1`, "SELECT COUNT(*) FROM tasks WHERE id=?"), taskID).Scan(&n); err != nil {

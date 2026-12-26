@@ -1,14 +1,12 @@
 package ui
 
 import (
-	"errors"
 	"log"
 	"net/http"
 	"regexp"
 	"strconv"
 
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
-	"github.com/mgh3326/handoffkeep/internal/guard"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
@@ -45,26 +43,8 @@ func (h *Handler) taskOrder(w http.ResponseWriter, r *http.Request, identity cfa
 		TargetService: input.TargetService,
 	})
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrTaskNotFound):
-			writeJSONError(w, http.StatusNotFound, "not_found")
-		case errors.Is(err, store.ErrOrderTaskStarted):
-			writeJSONError(w, http.StatusConflict, "order_task_started")
-		case errors.Is(err, store.ErrOrderNoLane):
-			writeJSONError(w, http.StatusConflict, "order_no_lane")
-		case errors.Is(err, store.ErrOrderKeyConflict):
-			writeJSONError(w, http.StatusConflict, "order_key_conflict")
-		default:
-			if _, ok := guard.SecretPattern(err); ok {
-				writeJSONError(w, http.StatusBadRequest, "secret_like_content")
-				return
-			}
-			if errors.Is(err, store.ErrOrderInvalid) {
-				writeJSONError(w, http.StatusBadRequest, "invalid_request")
-				return
-			}
-			log.Printf("ui.task_order_failed err=%q", err.Error())
-			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		if writeStoreError(w, r, err) {
+			log.Printf("ui.task_order_failed err=%q", err)
 			outcome.result = "error"
 		}
 		return

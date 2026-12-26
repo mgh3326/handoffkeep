@@ -192,17 +192,17 @@ func writeTaskTx(ctx context.Context, tx transaction, x Task) (Task, error) {
 // no-job reason.
 func (s *Store) claimTaskTx(ctx context.Context, tx transaction, id int64, by, jobID, noJob, service string) (Task, error) {
 	if !validText(by, 128) || by == "" {
-		return Task{}, errors.New("invalid task claimant")
+		return Task{}, invalidTask("invalid task claimant")
 	}
 	if !validText(jobID, 4096) {
-		return Task{}, errors.New("invalid task claim job_id")
+		return Task{}, invalidTask("invalid task claim job_id")
 	}
 	noJob = taskReasonText(noJob)
 	if !validText(noJob, MaxBytes) {
-		return Task{}, errors.New("invalid task claim no_job")
+		return Task{}, invalidTask("invalid task claim no_job")
 	}
 	if jobID != "" && noJob != "" {
-		return Task{}, errors.New("invalid task claim: job_id and no_job are exclusive")
+		return Task{}, invalidTask("invalid task claim: job_id and no_job are exclusive")
 	}
 	if err := guard.Reject(jobID); err != nil {
 		return Task{}, err
@@ -389,7 +389,7 @@ func (s *Store) ReturnTaskFromClosedChanges(ctx context.Context, taskID int64, b
 
 func (s *Store) returnTaskFromClosedChanges(ctx context.Context, taskID int64, by string, closed *ChangeRef, reason string) (Task, bool, error) {
 	if taskID < 1 || by == "" || !validText(by, 128) {
-		return Task{}, false, errors.New("invalid task return")
+		return Task{}, false, invalidTask("invalid task return")
 	}
 	var out Task
 	var changed bool
@@ -472,7 +472,7 @@ func (s *Store) returnTaskFromClosedChangesTx(ctx context.Context, tx transactio
 		note += "; reason: " + reason
 	}
 	if !validText(note, MaxBytes) {
-		return false, errors.New("invalid task return: note is too long")
+		return false, invalidTask("invalid task return: note is too long")
 	}
 	if err := guard.Reject(note); err != nil {
 		return false, err
@@ -569,7 +569,7 @@ func resolveTransitionTarget(x Task, to string) (transitionAction, string, error
 		return actMove, StateIcebox, nil
 	}
 	if !taskStates[to] {
-		return actMove, "", errors.New("invalid task transition")
+		return actMove, "", invalidTask("invalid task transition")
 	}
 	return actMove, to, nil
 }
@@ -600,10 +600,10 @@ func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, 
 	noJob := taskReasonText(in.NoJob)
 	by, note, refs := in.By, in.Note, in.Refs
 	if in.To == "" || !validText(by, 128) || by == "" || !validText(note, MaxBytes) || !validText(noJob, MaxBytes) || (refs != nil && !validTaskRefs(*refs)) || in.DuplicateOf < 0 {
-		return Task{}, errors.New("invalid task transition")
+		return Task{}, invalidTask("invalid task transition")
 	}
 	if (in.Priority != nil && *in.Priority < 0) || (in.Kind != "" && !taskKinds[in.Kind]) || (in.Project != nil && !validName(*in.Project)) {
-		return Task{}, errors.New("invalid task transition: priority must not be negative, kind must be one of " + strings.Join(TaskKinds(), ", ") + ", and project a project name")
+		return Task{}, invalidTask("invalid task transition: priority must not be negative, kind must be one of " + strings.Join(TaskKinds(), ", ") + ", and project a project name")
 	}
 	if err := guard.Reject(note); err != nil {
 		return Task{}, err
@@ -621,16 +621,16 @@ func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, 
 		// The disposition object (and its answer) is written only by
 		// CreateDisposition and AnswerDisposition(Batch).
 		if refs.Disposition != nil {
-			return Task{}, errors.New("invalid task transition: disposition refs are not patchable")
+			return Task{}, invalidTask("invalid task transition: disposition refs are not patchable")
 		}
 		if refs.DecisionRequest != nil {
-			return Task{}, errors.New("invalid task transition: decision_request is written by tasks decision-request only")
+			return Task{}, invalidTask("invalid task transition: decision_request is written by tasks decision-request only")
 		}
 		// The declared choice is fixed at creation: a transition that could
 		// re-point it would let a RESULT open a decision the request never
 		// declared.
 		if refs.DotsChoice != nil {
-			return Task{}, errors.New("invalid task transition: dots_choice is written by dots request creation only")
+			return Task{}, invalidTask("invalid task transition: dots_choice is written by dots request creation only")
 		}
 	}
 	if err := s.lockTx(ctx, tx, flowTaskMutationLockID); err != nil {
@@ -726,7 +726,7 @@ func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, 
 
 	from := x.State
 	if in.DuplicateOf != 0 && (action != actMove || to != StateDuplicate) {
-		return Task{}, errors.New("invalid task transition: duplicate_of applies only to a duplicate transition")
+		return Task{}, invalidTask("invalid task transition: duplicate_of applies only to a duplicate transition")
 	}
 	// An old-name transition on a task that is already there changes no state,
 	// but a caller's refs patch (PR, head, report) still lands and is recorded.
@@ -847,10 +847,10 @@ func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, 
 	accepting := leavingTriage && (to == StateBacklog || to == StateUnstarted)
 	triageFields := in.Priority != nil || in.Kind != "" || in.Project != nil
 	if triageFields && !accepting {
-		return Task{}, errors.New("invalid task transition: priority, kind and project apply only to leaving triage for backlog or unstarted")
+		return Task{}, invalidTask("invalid task transition: priority, kind and project apply only to leaving triage for backlog or unstarted")
 	}
 	if in.Set && !leavingTriage {
-		return Task{}, errors.New("invalid task transition: set applies only to leaving triage")
+		return Task{}, invalidTask("invalid task transition: set applies only to leaving triage")
 	}
 	before := x
 	if triageFields {
@@ -873,7 +873,7 @@ func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, 
 		// A patch is validated alone above; a disposition item's merged refs
 		// must still be a valid disposition (one origin, closed options).
 		if x.Refs.Disposition != nil && !validTaskRefs(x.Refs) {
-			return Task{}, errors.New("invalid task transition: disposition refs")
+			return Task{}, invalidTask("invalid task transition: disposition refs")
 		}
 	}
 	// Re-asking reopens the question: the previous answer no longer describes
@@ -1061,7 +1061,7 @@ var deliveredOpenStates = map[string]bool{
 func mergedChangeTx(ctx context.Context, tx transaction, pr string) (int64, error) {
 	repo, n, ok := parsePRURL(pr)
 	if !ok {
-		return 0, errors.New("invalid task transition: --pr must be a GitHub pull request URL to close a task as merged")
+		return 0, invalidTask("invalid task transition: --pr must be a GitHub pull request URL to close a task as merged")
 	}
 	var id int64
 	var state string

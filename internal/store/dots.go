@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/guard"
 )
 
@@ -1227,27 +1228,18 @@ func DotsKindRecorded(kind string) bool {
 	return ok
 }
 
-// firstRunes is Python's s[:n]: n code points, not n bytes.
-func firstRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n])
-}
-
 // dotsSummaryLine is the verdict on a "[dots] KIND: <verdict>" heading, else
 // the first substantive line after the heading, skipping a "결론" heading and
 // table rows.
 func dotsSummaryLine(body string) string {
 	if _, verdict, _ := dotsHeading(body); verdict != "" {
-		return firstRunes(verdict, 220)
+		return clip.Runes(verdict, 220)
 	}
 	lines := strings.Split(strings.TrimSpace(body), "\n")
 	for _, line := range lines[1:] {
 		s := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "#"))
 		if s != "" && s != "결론" && !strings.HasPrefix(s, "|") {
-			return firstRunes(s, 220)
+			return clip.Runes(s, 220)
 		}
 	}
 	return ""
@@ -1273,7 +1265,7 @@ func dotsLaneText(text string) string {
 }
 
 func dotsResultText(kind, key string, issue DotsIssue, c DotsComment) string {
-	return dotsLaneText("[dots] " + kind + " " + issue.Identifier + " " + firstRunes(issue.Title, 60) + " :: " + dotsSummaryLine(c.Body) + " → hk:doc " + key + " · " + issue.URL)
+	return dotsLaneText("[dots] " + kind + " " + issue.Identifier + " " + clip.Runes(issue.Title, 60) + " :: " + dotsSummaryLine(c.Body) + " → hk:doc " + key + " · " + issue.URL)
 }
 
 func checkDotsResult(kind string, issue DotsIssue, c DotsComment, allowProgress bool) error {
