@@ -799,6 +799,9 @@ html:has(.decision-toolbar) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  overflow-wrap: anywhere;
   gap: var(--hk-space-1);
   color: var(--hk-text-muted);
   font-size: var(--hk-type-meta);
@@ -811,12 +814,6 @@ html:has(.decision-toolbar) {
   font-size: var(--hk-type-meta);
   line-height: var(--hk-line-meta);
   overflow-wrap: anywhere;
-}
-.decision-material-line[data-alone="true"] {
-  padding: var(--hk-space-3) var(--hk-space-3) var(--hk-space-3) var(--hk-space-10);
-  color: var(--hk-text-primary);
-  font-size: var(--hk-type-row);
-  line-height: var(--hk-line-row);
 }
 @media (max-width: 767.98px) {
   .decision-page .decision-materials-jump {

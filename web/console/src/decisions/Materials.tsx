@@ -51,11 +51,12 @@ function restates(pointer: Pointer): boolean {
 
 function MaterialLink({
   link,
-  label,
+  own,
   original,
 }: {
   link: PointerLink;
-  label: string;
+  /** The request's own document, as the request names it. */
+  own?: string;
   original: boolean;
 }) {
   const kind = kinds[link.kind];
@@ -80,14 +81,16 @@ function MaterialLink({
     >
       <Icon name={kind.icon} />
       <span className="decision-material-text">
-        <span className="decision-material-title">{titleOf(link, original)}</span>
+        <span className="decision-material-title">{own ? "요청 문서" : titleOf(link, original)}</span>
         <span className="decision-material-meta">
+          <span>
+            {own ?? kind.label}
+            {link.kind === "task" && ` ${link.ref}`}
+            {file && ` · ${file}`}
+          </span>
           {link.kind === "task" && link.state && (
             <Chip kind="status" state={link.state} />
           )}
-          {label}
-          {link.kind === "task" && ` ${link.ref}`}
-          {file && ` · ${file}`}
         </span>
       </span>
       <Icon name="arrow-square-out" />
@@ -110,27 +113,30 @@ export function Materials({
   if (pointers.length === 0) return null;
   return (
     <section className="decision-materials" aria-labelledby={MATERIALS_ID}>
-      <h2 id={MATERIALS_ID}>자료 {pointers.length}개</h2>
+      <h2 id={MATERIALS_ID} tabIndex={-1}>자료 {pointers.length}개</h2>
       <ul>
         {pointers.map((pointer, index) => {
-          const own = index === 0 && Boolean(doc) && pointer.text === doc;
+          const own = index === 0 && doc && pointer.text === doc ? doc : undefined;
           return (
             <li key={index}>
               {pointer.links.map((link) => (
                 <MaterialLink
                   key={`${link.kind}:${link.ref}:${link.url ?? ""}`}
                   link={link}
-                  label={own ? "요청 문서" : kinds[link.kind].label}
+                  own={own}
                   original={original}
                 />
               ))}
-              {!restates(pointer) && (
-                <p
-                  className="decision-material-line"
-                  data-alone={pointer.links.length === 0 ? "true" : undefined}
-                >
-                  {pointer.text}
-                </p>
+              {pointer.links.length === 0 ? (
+                <span className="decision-material">
+                  <Icon name="text-align-left" />
+                  <span className="decision-material-title">{pointer.text}</span>
+                </span>
+              ) : (
+                !(own && !pointer.links[0].missing) &&
+                !restates(pointer) && (
+                  <p className="decision-material-line">{pointer.text}</p>
+                )
               )}
             </li>
           );

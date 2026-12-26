@@ -55,6 +55,7 @@ export const ICON_SHAPES = {
     </>
   ),
   paperclip: <path d="M18.5 11.5l-6.8 6.8a4 4 0 0 1-5.7-5.7l7.3-7.3a2.7 2.7 0 0 1 3.8 3.8l-7.2 7.2a1.3 1.3 0 0 1-1.9-1.9l6.3-6.3" />,
+  "text-align-left": <path d="M5 7h14M5 12h14M5 17h9" />,
   sun: (
     <>
       <circle cx="12" cy="12" r="4" />
