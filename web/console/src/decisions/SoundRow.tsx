@@ -158,6 +158,8 @@ export function SoundRow({
           setLength(Number.isFinite(seconds) ? seconds : null);
         }}
         onPlaying={(event) => {
+          // Queued before a pause that has already stopped this sound.
+          if (event.currentTarget.paused) return;
           hear(event.currentTarget);
           setPhase("playing");
         }}

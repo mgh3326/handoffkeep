@@ -123,6 +123,8 @@ it("a sound asked for later is not dropped by an earlier one that starts late", 
   fireEvent.click(button(/slide 재생/));
   expect(audio("a").paused).toBe(true); // still loading, so it gives way at once
   expect(button(/wood 재생/)).toBeTruthy();
+  fireEvent.playing(audio("a")); // queued before it was stopped
+  expect(button(/wood 재생/)).toBeTruthy();
   fireEvent.playing(audio("b"));
   expect(audio("b").paused).toBe(false);
   expect(button(/slide 멈추기/).textContent).toContain("재생 중");
@@ -211,6 +213,15 @@ it("every named target is a visible link and the rest stays text", async () => {
   expect(within(list).queryByText(/hk:attachment/)).toBeNull();
   expect(within(list).getByText("example commit 1a2b3c").closest("a")).toBeNull();
   expect(screen.getByRole("link", { name: "자료 4개" }).getAttribute("href")).toBe("#decision-materials");
+});
+it("a section the link's title leaves out stays readable", async () => {
+  const link = { kind: "document", ref: "notes/guide", url: "/ui/doc/notes/guide#task", title: "Guide" };
+  await start({ pointers: [
+    { text: "notes/guide#task", links: [link] },
+    { text: "hk:doc notes/guide", links: [{ ...link, url: "/ui/doc/notes/guide" }] },
+  ] });
+  expect(screen.getByText("notes/guide#task")).toBeTruthy();
+  expect(screen.queryByText("hk:doc notes/guide")).toBeNull();
 });
 it("eleven lines are all shown, and none leaves no list", async () => {
   await start({ pointers: Array.from({ length: 11 }, (_, i) => ({ text: `line ${i}`, links: [] })) });
