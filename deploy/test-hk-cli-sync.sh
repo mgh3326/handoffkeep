@@ -33,7 +33,7 @@ write_fakes() {
 echo "gh $*" >>"$FIX/calls"
 case "$1" in
 api)
-	f="$FIX/gh/$(printf '%s' "$2" | tr '/' '_')"
+	f="$FIX/gh/$(printf '%s' "$2" | tr '/?' '__')"
 	[[ -f "$f" ]] && cat "$f" || exit 1
 	;;
 release)
@@ -114,10 +114,14 @@ sums() { # <dir>: write SHA256SUMS for the assets in <dir>
 
 # version_script <release-tag>: a CLI that prints the version line.
 version_script() {
-	printf '#!/usr/bin/env bash\necho "handoffkeep rev=%s time=x modified=false module=x go=x release=%s"\n' "$SHA" "$1"
+	printf '#!/usr/bin/env bash\n'
+	# The installed CLI also records the backup list on hk.
+	# shellcheck disable=SC2016
+	printf 'if [ "$1" = doc ]; then echo "hk $*" >>"$FIX/calls"; while [ $# -gt 0 ]; do [ "$1" != --file ] || cp "$2" "$FIX/recorded"; shift; done; [ ! -f "$FIX/record_fail" ]; exit; fi\n'
+	printf 'echo "handoffkeep rev=%s time=x modified=false module=x go=x release=%s"\n' "$SHA" "$1"
 }
 
-fx_gh() { printf '%s' "$2" >"$FIX/gh/$(printf '%s' "$1" | tr '/' '_')"; }
+fx_gh() { printf '%s' "$2" >"$FIX/gh/$(printf '%s' "$1" | tr '/?' '__')"; }
 
 # green: a tag that is on main, deploy-ok success, a complete release, and
 # the serving host serving the tag's commit. Every failure case changes one of these.
@@ -134,7 +138,22 @@ green() {
 	done
 	sums "$FIX/release"
 	printf '{"vcs_revision":"%s"}' "$SHA" >"$FIX/server_healthz"
+	fx_gh "repos/$REPO/releases?per_page=100" '[]'
 }
+
+# backups <host home>: five old per-tag backups; v0.0.99 matches no release.
+backups() {
+	local v digests=""
+	mkdir -p "$1/.local/bin"
+	for v in 0.0.98 0.0.99 0.0.100 0.0.101 0.0.102; do
+		echo "binary $v" >"$1/.local/bin/handoffkeep.bak-pre-v$v"
+		[[ $v == 0.0.99 ]] || digests="$digests{\"digest\":\"sha256:$( (sha256sum "$1/.local/bin/handoffkeep.bak-pre-v$v" 2>/dev/null || shasum -a 256 "$1/.local/bin/handoffkeep.bak-pre-v$v") | cut -d' ' -f1)\"},"
+	done
+	echo "binary 0.0.98" >"$1/.local/bin/handoffkeep.bak-old"
+	fx_gh "repos/$REPO/releases?per_page=100" "[{\"assets\":[${digests%,}]}]"
+}
+left() { (cd "$1/.local/bin" && echo handoffkeep.bak*); } # left <host home>
+left_is() { [[ "$(left "$1")" == "$2" ]]; }
 
 # setup: a fresh fixture directory for one case.
 setup() {
@@ -434,6 +453,55 @@ run "$TAG"
 check "exit 0" rc_is 0
 check "m1b CLI ok" has "$FIX/out" "CLI m1b ok"
 check "original backup kept" has "$FIX/remote/m1b/.local/bin/handoffkeep.bak-pre-$TAG" "echo original"
+
+echo "== old backups: the newest two stay, a release copy goes, the rest is left alone"
+setup
+backups "$FIX/remote/m1b"
+backups "$FIX/home"
+run "$TAG"
+check "exit 0" rc_is 0
+# m1b had no CLI, so this run adds no backup of its own.
+check "m1b keeps two, the unmatched one and the other name" left_is "$FIX/remote/m1b" \
+	"handoffkeep.bak-old handoffkeep.bak-pre-v0.0.101 handoffkeep.bak-pre-v0.0.102 handoffkeep.bak-pre-v0.0.99"
+check "local pruned as well" left_is "$FIX/home" \
+	"handoffkeep.bak-old handoffkeep.bak-pre-v0.0.101 handoffkeep.bak-pre-v0.0.102 handoffkeep.bak-pre-v0.0.99"
+check "count reported" has "$FIX/out" "pruned backups=4 bytes=58"
+check "unmatched named" has "$FIX/out" "keep m1b handoffkeep.bak-pre-v0.0.99 matches no release asset"
+check "recorded on hk" has "$FIX/calls" "hk doc put --kind note"
+check "record lists the file" has "$FIX/recorded" "handoffkeep.bak-pre-v0.0.98"
+check "record has the free space" has "$FIX/recorded" "m1b free before:"
+
+echo "== old backups: no hk record, no removal"
+setup
+backups "$FIX/remote/m1b"
+: >"$FIX/record_fail"
+run "$TAG"
+check "exit 0" rc_is 0
+check "warned" has "$FIX/out" "WARN the list could not be recorded"
+check "nothing removed" test -e "$FIX/remote/m1b/.local/bin/handoffkeep.bak-pre-v0.0.98"
+
+echo "== old backups: unreadable releases remove nothing"
+setup
+backups "$FIX/remote/m1b"
+rm "$FIX/gh/$(printf '%s' "repos/$REPO/releases?per_page=100" | tr '/?' '__')"
+run "$TAG"
+check "exit 0" rc_is 0
+check "nothing removed" test -e "$FIX/remote/m1b/.local/bin/handoffkeep.bak-pre-v0.0.98"
+
+echo "== old backups: dry-run plans only, a failed host is skipped"
+setup
+backups "$FIX/remote/m1b"
+run "$TAG" --dry-run
+check "plan line" has "$FIX/out" "plan prune m1b"
+check "nothing removed" test -e "$FIX/remote/m1b/.local/bin/handoffkeep.bak-pre-v0.0.98"
+check "nothing recorded" lacks "$FIX/calls" "hk doc put"
+setup
+backups "$FIX/remote/m1b"
+mkdir -p "$FIX/tamper"
+: >"$FIX/tamper/m1b"
+run "$TAG"
+check "exit 8" rc_is 8
+check "failed host keeps its backups" test -e "$FIX/remote/m1b/.local/bin/handoffkeep.bak-pre-v0.0.98"
 
 echo "== usage errors"
 setup
