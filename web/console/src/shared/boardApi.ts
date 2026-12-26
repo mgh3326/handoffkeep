@@ -159,7 +159,15 @@ export async function fetchTaskComments(id: number): Promise<TaskComments> {
  * authentication, origin and CSRF checks as the decision answers. Only the
  * body and the CSRF token are sent: the author is whoever is signed in. */
 export async function postTaskComment(id: number, body: string): Promise<BoardComment> {
-  return (await postForm(`/ui/tasks/${id}/comments`, { body })) as BoardComment;
+  const answer = await postForm(`/ui/tasks/${id}/comments`, { body });
+  // A 2xx that is not this task's stored comment (an HTML page, a cut-off body,
+  // another task's comment) does not show the write failed: it may be stored.
+  if (!isStoredComment(answer, id)) throw new WriteError(0, "store_outcome_unknown");
+  return answer;
+}
+
+function isStoredComment(value: unknown, taskID: number): value is BoardComment {
+  return isRecord(value) && typeof value.id === "number" && value.task_id === taskID && typeof value.body === "string" && typeof value.author === "string" && typeof value.created_at === "string";
 }
 
 function validBoardTask(value: unknown): value is BoardTask {

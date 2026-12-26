@@ -872,6 +872,35 @@ it("keeps comment text and shows the error when the write fails", async () => {
   expect(fetcher.mock.calls.filter(call => String(call[0]).endsWith("/comments") && !(call[1] as RequestInit | undefined)?.method)).toHaveLength(1);
 });
 
+it.each([
+  ["a 200 HTML page", () => new Response("<!doctype html><html><body>login</body></html>", { status: 200, headers: { "Content-Type": "text/html" } })],
+  ["a 201 with a cut-off JSON body", () => new Response('{"id":7,"task_id":101,"bo', { status: 201 })],
+  ["a 201 for another task", () => new Response(JSON.stringify({ id: 7, task_id: 102, body: "새 코멘트", author: "operator:test", created_at: "2026-11-05T02:00:00Z" }), { status: 201 })],
+])("keeps the comment and asks the reader to check when the answer is %s", async (_label, answer) => {
+  csrfMeta();
+  let commentsLoaded = 0;
+  const fetcher = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (init?.method === "POST") return Promise.resolve(answer());
+    if (url.endsWith("/referenced-attachments")) return Promise.resolve(json({ groups: [], truncated: false }));
+    if (url.endsWith("/attachments")) return Promise.resolve(json({ attachments: [], truncated: false }));
+    if (url.endsWith("/comments")) {
+      commentsLoaded += 1;
+      return Promise.resolve(json({ comments: [], truncated: false }));
+    }
+    return Promise.resolve(json(detail));
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<TaskRecord id={101} />);
+  const textarea = await screen.findByLabelText("코멘트") as HTMLTextAreaElement;
+  fireEvent.change(textarea, { target: { value: "새 코멘트" } });
+  fireEvent.click(screen.getByRole("button", { name: "코멘트 등록" }));
+  const alert = await screen.findByText("저장되었는지 확인하지 못했습니다. 새로고침해 확인한 뒤 다시 시도하세요.");
+  expect(alert.getAttribute("role")).toBe("alert");
+  expect(textarea.value).toBe("새 코멘트");
+  expect(commentsLoaded).toBe(1);
+});
+
 function stubRecord(overrides: Record<string, unknown> = {}, options: { comments?: unknown[]; afterPostComments?: unknown[] } = {}) {
   let comments = options.comments ?? [];
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

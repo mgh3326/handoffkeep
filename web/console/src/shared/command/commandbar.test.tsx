@@ -25,7 +25,8 @@ beforeEach(() => {
       return new Response(JSON.stringify({ previous: "console-demo", lane: "fleet-status", changed: true, relay: "sent" }));
     }
     if (method === "POST" && path.endsWith("/comments")) {
-      return new Response(JSON.stringify({ id: 1, task_id: 101, body: "확인했습니다", author: "operator:test", created_at: "2026-11-07T00:00:00Z" }), { status: 201 });
+      const taskID = Number(path.match(/\/tasks\/(\d+)\/comments$/)?.[1]);
+      return new Response(JSON.stringify({ id: 1, task_id: taskID, body: "확인했습니다", author: "operator:test", created_at: "2026-11-07T00:00:00Z" }), { status: 201 });
     }
     return new Response("{}");
   });
@@ -120,4 +121,21 @@ it("reports a refused lane and a missing drop reason without sending", () => {
   fireEvent.change(screen.getByLabelText("명령 입력"), { target: { value: "드롭 취소 이유 필요 없음 우선순위 1" } });
   expect(screen.getByText("개발 중 → 종료됨 (취소) · 이유: 필요 없음 우선순위 1")).toBeTruthy();
   expect(fetcher).not.toHaveBeenCalled();
+});
+
+it("reports a comment whose answer is not the stored comment as failed, not applied", async () => {
+  fetcher.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if ((init?.method ?? "GET") === "POST" && String(input).endsWith("/comments")) {
+      return new Response("<!doctype html><html><body>login</body></html>", { status: 200, headers: { "Content-Type": "text/html" } });
+    }
+    return new Response("{}");
+  });
+  render(<CommandBar targets={[open(101, "작업 하나")]} lanes={lanes} onClose={() => {}} onApplied={() => {}} />);
+  fireEvent.change(screen.getByLabelText("명령 입력"), { target: { value: "코멘트 확인했습니다" } });
+  fireEvent.click(screen.getByRole("button", { name: "적용 (Enter)" }));
+
+  expect(await screen.findByText("명령 적용: 1건 실패")).toBeTruthy();
+  expect(screen.queryByText(/건 적용/)).toBeNull();
+  expect(screen.getByText(/저장되었는지 확인하지 못했습니다\. 새로고침해 확인한 뒤 다시 시도하세요\./)).toBeTruthy();
+  expect(String(fetcher.mock.calls[0][0])).toBe("/ui/tasks/101/comments");
 });
