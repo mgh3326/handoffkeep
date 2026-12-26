@@ -150,7 +150,7 @@ backups() {
 		[[ $v == 0.0.99 ]] || digests="$digests{\"digest\":\"sha256:$( (sha256sum "$1/.local/bin/handoffkeep.bak-pre-v$v" 2>/dev/null || shasum -a 256 "$1/.local/bin/handoffkeep.bak-pre-v$v") | cut -d' ' -f1)\"},"
 	done
 	echo "binary 0.0.98" >"$1/.local/bin/handoffkeep.bak-old"
-	fx_gh "repos/$REPO/releases?per_page=100" "[{\"assets\":[${digests%,}]}]"
+	fx_gh "repos/$REPO/releases?per_page=100" "[{\"draft\":${DRAFT:-false},\"assets\":[${digests%,}]}]"
 }
 left() { (cd "$1/.local/bin" && echo handoffkeep.bak*); } # left <host home>
 left_is() { [[ "$(left "$1")" == "$2" ]]; }
@@ -502,6 +502,56 @@ mkdir -p "$FIX/tamper"
 run "$TAG"
 check "exit 8" rc_is 8
 check "failed host keeps its backups" test -e "$FIX/remote/m1b/.local/bin/handoffkeep.bak-pre-v0.0.98"
+
+echo "== old backups: a rollback keeps the backup it just made"
+setup
+backups "$FIX/remote/m1b"
+# The replaced CLI and the newer backups: the installed tag is the lowest name.
+for v in 0.0.401 0.0.402; do cp "$FIX/remote/m1b/.local/bin/handoffkeep.bak-pre-v0.0.102" "$FIX/remote/m1b/.local/bin/handoffkeep.bak-pre-v$v"; done
+cp "$FIX/remote/m1b/.local/bin/handoffkeep.bak-pre-v0.0.102" "$FIX/remote/m1b/.local/bin/handoffkeep"
+run "$TAG"
+check "exit 0" rc_is 0
+check "own backup and the newest other stay" left_is "$FIX/remote/m1b" \
+	"handoffkeep.bak-old handoffkeep.bak-pre-v0.0.300 handoffkeep.bak-pre-v0.0.402 handoffkeep.bak-pre-v0.0.99"
+
+echo "== old backups: dry-run plans exactly what the run removes"
+setup
+backups "$FIX/remote/m1b"
+cp "$FIX/remote/m1b/.local/bin/handoffkeep.bak-pre-v0.0.102" "$FIX/remote/m1b/.local/bin/handoffkeep"
+run "$TAG" --dry-run
+planned=$(sed -n 's/^plan prune m1b .* //p' "$FIX/out" | sort | tr '\n' ' ')
+run "$TAG"
+check "three planned" test "$planned" = "handoffkeep.bak-pre-v0.0.100 handoffkeep.bak-pre-v0.0.101 handoffkeep.bak-pre-v0.0.98 "
+for f in $planned; do check "$f removed" test ! -e "$FIX/remote/m1b/.local/bin/$f"; done
+check "same count" has "$FIX/out" "pruned backups=3 "
+
+echo "== old backups: a draft release does not count"
+setup
+DRAFT=true backups "$FIX/remote/m1b"
+run "$TAG"
+check "exit 0" rc_is 0
+check "nothing removed" test -e "$FIX/remote/m1b/.local/bin/handoffkeep.bak-pre-v0.0.98"
+
+echo "== old backups: no free-space reading, no removal"
+setup
+backups "$FIX/remote/m1b"
+printf '#!/bin/sh\nexit 1\n' >"$FIX/bin/df"
+chmod +x "$FIX/bin/df"
+run "$TAG"
+check "exit 0" rc_is 0
+check "warned" has "$FIX/out" "WARN the list could not be recorded"
+check "nothing removed" test -e "$FIX/remote/m1b/.local/bin/handoffkeep.bak-pre-v0.0.98"
+
+if command -v zsh >/dev/null 2>&1; then
+	echo "== old backups: a zsh host without backups is not a warning"
+	setup
+	sed -i.bak 's/" bash -c "\$cmd"/" zsh -c "$cmd"/' "$FIX/bin/ssh"
+	check "fake ssh uses zsh" has "$FIX/bin/ssh" 'zsh -c'
+	run "$TAG" --dry-run
+	mkdir -p "$FIX/remote/m1b/.local/bin"
+	run "$TAG" --dry-run
+	check "no warning" lacks "$FIX/out" "backups unreadable"
+fi
 
 echo "== usage errors"
 setup
