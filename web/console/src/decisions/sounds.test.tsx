@@ -117,6 +117,30 @@ it("a sound stops the others once it is heard, and one that fails does not", asy
   expect(button(/wood 재생/)).toBeTruthy();
 });
 
+it("a sound asked for later is not dropped by an earlier one that starts late", async () => {
+  await start();
+  fireEvent.click(button(/wood 재생/));
+  fireEvent.click(button(/slide 재생/));
+  expect(audio("a").paused).toBe(true); // still loading, so it gives way at once
+  expect(button(/wood 재생/)).toBeTruthy();
+  fireEvent.playing(audio("b"));
+  expect(audio("b").paused).toBe(false);
+  expect(button(/slide 멈추기/).textContent).toContain("재생 중");
+});
+
+it("a sound that resumes after a stall does not drop the one being loaded", async () => {
+  await start();
+  fireEvent.click(button(/wood 재생/));
+  fireEvent.playing(audio("a"));
+  fireEvent.click(button(/slide 재생/));
+  expect(audio("a").paused).toBe(false); // heard until the next one is
+  fireEvent.playing(audio("a"));
+  expect(audio("b").paused).toBe(false);
+  expect(button(/slide 멈추기/).textContent).toContain("불러오는 중");
+  fireEvent.playing(audio("b"));
+  expect(audio("a").paused).toBe(true);
+});
+
 it("a sound says it was heard only after it ended, until it plays again", async () => {
   await start();
   Object.defineProperty(audio("a"), "duration", { value: 1.8, configurable: true });
