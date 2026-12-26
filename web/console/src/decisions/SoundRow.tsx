@@ -17,6 +17,31 @@ export function stopOtherMedia(current: HTMLMediaElement | null): void {
   }
 }
 
+// The sound asked for last, and the sounds asked for but not heard yet.
+let latest: HTMLMediaElement | null = null;
+const waiting = new WeakSet<HTMLMediaElement>();
+
+// Asking for a sound drops the ones still loading; one that is heard goes on
+// until this one is heard.
+function ask(current: HTMLAudioElement): void {
+  for (const other of document.querySelectorAll<HTMLAudioElement>(
+    ".decision-page audio",
+  )) {
+    if (other === current || !waiting.delete(other)) continue;
+    other.pause();
+    other.currentTime = 0;
+  }
+  latest = current;
+  waiting.add(current);
+}
+
+// `playing` also fires when an earlier sound resumes after a stall. Only the
+// sound asked for last may stop the others (hk 10891).
+function hear(current: HTMLAudioElement): void {
+  waiting.delete(current);
+  if (current === latest) stopOtherMedia(current);
+}
+
 // One sound of a decision option: a row that is one play button (hk 10825).
 // It sits beside the option's radio, never inside it, so playing does not pick
 // the option and picking does not play. The other sounds stop only once this
@@ -65,6 +90,7 @@ export function SoundRow({
       if (phase === "loading") setPhase("idle");
       return;
     }
+    ask(el);
     if (phase === "failed") el.load();
     setHeard(false);
     setPhase("loading");
@@ -132,12 +158,15 @@ export function SoundRow({
           setLength(Number.isFinite(seconds) ? seconds : null);
         }}
         onPlaying={(event) => {
-          stopOtherMedia(event.currentTarget);
+          // Queued before a pause that has already stopped this sound.
+          if (event.currentTarget.paused) return;
+          hear(event.currentTarget);
           setPhase("playing");
         }}
         onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
         onPause={(event) => {
           const el = event.currentTarget;
+          waiting.delete(el);
           if (el.ended) return;
           setTime(el.currentTime);
           // At 0 it was stopped for another sound, not paused by hand.
@@ -149,7 +178,10 @@ export function SoundRow({
           setHeard(true);
           setPhase("idle");
         }}
-        onError={() => setPhase("failed")}
+        onError={(event) => {
+          waiting.delete(event.currentTarget);
+          setPhase("failed");
+        }}
       />
     </div>
   );

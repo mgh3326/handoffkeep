@@ -43,10 +43,14 @@ function hrefOf(link: PointerLink): string | undefined {
 }
 
 // True when the line holds nothing but its one link: "hk 12", "hk:doc a/b".
+// "a/b#part" says more: the link's title does not name the section.
 function restates(pointer: Pointer): boolean {
   if (pointer.links.length !== 1) return false;
-  const rest = pointer.text.replace(pointer.links[0].ref, "");
-  return /^\s*(hk)?[\s:=/#]*(task|doc|attachment)?[\s:=/#]*$/i.test(rest);
+  const { ref } = pointer.links[0];
+  const text = pointer.text.trim();
+  if (!text.endsWith(ref)) return false;
+  const before = text.slice(0, text.length - ref.length);
+  return /^(hk)?[\s:=/#]*(task|doc|attachment)?[\s:=/#]*$/i.test(before);
 }
 
 function MaterialLink({
