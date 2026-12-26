@@ -152,3 +152,25 @@ export function groupDecisions(
   }
   return GROUP_ORDER.filter((key) => groups[key].length > 0).map((key) => ({ key, items: groups[key].sort(byDue) }));
 }
+
+/** A sound's time: "1.8초" for a sound under ten seconds, "42초", or "2:14"
+ * from one minute. `total` picks the form, so both halves of "1.1초 / 1.8초"
+ * match. */
+export function formatSeconds(seconds: number, total: number): string {
+  if (total < 10) return `${seconds.toFixed(1)}초`;
+  const whole = Math.floor(seconds);
+  if (total < 60) return `${whole}초`;
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
+
+/** A file's type and size: "WAV · 58 KB". A part that is not known is left out. */
+export function formatFile(mime?: string, bytes?: number): string {
+  const type = (mime ?? "").split(";")[0].split("/")[1]?.trim().toUpperCase();
+  const size =
+    bytes === undefined || bytes <= 0
+      ? ""
+      : bytes < 1024 * 1024
+        ? `${Math.max(1, Math.round(bytes / 1024))} KB`
+        : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return [type === "MPEG" ? "MP3" : type, size].filter(Boolean).join(" · ");
+}

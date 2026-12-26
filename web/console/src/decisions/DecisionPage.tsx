@@ -12,7 +12,9 @@ import { loadDetail, postResolve } from "./api";
 import { Icon } from "../shared/Icon";
 import { ConfirmSheet } from "./ConfirmSheet";
 import { DecisionChip, stateChip, stateShape } from "./DecisionChip";
+import { Materials, MATERIALS_ID, pointersOf } from "./Materials";
 import { OptionCard, hasInlineMedia } from "./OptionCard";
+import { stopOtherMedia } from "./SoundRow";
 import { readDraft, saveDraft, type Draft } from "./drafts";
 import { ResultBadge, resultLabel } from "./ResultBadge";
 import type {
@@ -449,6 +451,7 @@ export function DecisionPage({ id }: { id: string }) {
     (!chosen && !freeMemo);
   const closed = detail.answerable ? null : closedReason(detail, state);
   const hasPictures = Boolean(req?.options.some(hasInlineMedia));
+  const pointers = req ? pointersOf(req) : [];
   const overdueNote = state === "overdue" ? " · 기본값 미적용" : "";
   const optionClass = (base: string) =>
     `${base}${hasPictures ? " decision-options--pics" : ""}`;
@@ -520,6 +523,13 @@ export function DecisionPage({ id }: { id: string }) {
               <p>기본값 적용됨 {req.resolution.receipt}</p>
             )}
           </div>
+          {pointers.length > 0 && (
+            <a className="decision-materials-jump" href={`#${MATERIALS_ID}`}>
+              <Icon name="paperclip" />
+              자료 {pointers.length}개
+              <Icon name="caret-down" />
+            </a>
+          )}
           {detail.answerable ? (
             <div
               role="radiogroup"
@@ -581,6 +591,11 @@ export function DecisionPage({ id }: { id: string }) {
               })}
             </ul>
           )}
+          <Materials
+            pointers={pointers}
+            doc={req.doc}
+            original={globalOriginal}
+          />
         </>
       )}
       {detail.task ? (
@@ -666,10 +681,6 @@ export function DecisionPage({ id }: { id: string }) {
             <p>
               {detail.task?.title} · {detail.task ? stateLabel(detail.task.state) : ""}
             </p>
-            {req.doc && <a href={`/ui/doc/${req.doc}`}>{req.doc}</a>}
-            {req.refs?.map((ref) => (
-              <p key={ref}>{ref}</p>
-            ))}
           </details>
           <details id="decision-history">
             <summary>이력</summary>
@@ -760,6 +771,7 @@ export function DecisionPage({ id }: { id: string }) {
                     return;
                   }
                   setError("");
+                  stopOtherMedia(null);
                   setScreen("confirming");
                 }}
               >

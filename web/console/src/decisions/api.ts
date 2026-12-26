@@ -42,6 +42,22 @@ function option(v: unknown): boolean {
       (Array.isArray(v.attachments) && v.attachments.every(attachment)))
   );
 }
+function pointerLink(v: unknown): boolean {
+  return (
+    obj(v) &&
+    (v.kind === "task" || v.kind === "document" || v.kind === "attachment") &&
+    str(v.ref) &&
+    [v.url, v.title, v.title_ko, v.state, v.mime].every(optionalString) &&
+    (v.missing === undefined || typeof v.missing === "boolean") &&
+    (v.title_ko_stale === undefined || typeof v.title_ko_stale === "boolean") &&
+    (v.size_bytes === undefined || num(v.size_bytes))
+  );
+}
+function pointer(v: unknown): boolean {
+  return (
+    obj(v) && str(v.text) && Array.isArray(v.links) && v.links.every(pointerLink)
+  );
+}
 function record(v: unknown): boolean {
   return (
     obj(v) &&
@@ -93,6 +109,9 @@ function request(v: unknown): boolean {
       v.superseded_by,
     ].every(optionalString) &&
     (v.refs === undefined || (Array.isArray(v.refs) && v.refs.every(str))) &&
+    (v.pointers === undefined ||
+      v.pointers === null ||
+      (Array.isArray(v.pointers) && v.pointers.every(pointer))) &&
     (v.resolution === undefined ||
       (obj(v.resolution) &&
         str(v.resolution.kind) &&

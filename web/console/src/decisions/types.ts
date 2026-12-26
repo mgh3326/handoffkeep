@@ -47,7 +47,7 @@ export type DecisionRecord = {
   superseded_record_id?: number | null;
   answer: string;
 };
-// OptionAttachment is one picture or video shown with an option: the stored
+// OptionAttachment is one picture, video or sound shown with an option: the stored
 // content address and caption, plus the MIME type and original name the
 // server reads from the attachments table so the page can render it in place.
 export type OptionAttachment = {
@@ -69,6 +69,22 @@ export type Resolution = {
   text?: string;
   receipt?: string;
 };
+// PointerLink is one task, document or attachment a pointer line names. A
+// named target that is not there has `missing` and no `url`.
+export type PointerLink = {
+  kind: "task" | "document" | "attachment";
+  ref: string;
+  url?: string;
+  missing?: boolean;
+  title?: string;
+  title_ko?: string;
+  title_ko_stale?: boolean;
+  state?: string;
+  mime?: string;
+  size_bytes?: number;
+};
+/** One line the request points at: its document, or one of its refs. */
+export type Pointer = { text: string; links: PointerLink[] };
 export type Request = {
   id: string;
   revision: number;
@@ -91,6 +107,7 @@ export type Request = {
   due_at?: string;
   doc?: string;
   refs?: string[];
+  pointers?: Pointer[];
   superseded_by?: string;
   human_only: boolean;
   answer_policy: string;

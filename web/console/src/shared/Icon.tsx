@@ -40,6 +40,22 @@ export const ICON_SHAPES = {
       <circle cx="12" cy="17" r=".6" fill="currentColor" />
     </>
   ),
+  play: <path d="M8 5.5v13l10.5-6.5z" fill="currentColor" />,
+  pause: <path d="M9 6v12M15 6v12" strokeWidth="3" />,
+  "check-square": (
+    <>
+      <rect x="5" y="5" width="14" height="14" rx="2" />
+      <path d="M8.5 12.5l2.5 2.5 4.5-5.5" />
+    </>
+  ),
+  "file-text": (
+    <>
+      <path d="M13.5 4H7a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V8.5z" />
+      <path d="M13.5 4v4.5H18M9 12.5h6M9 16h6" />
+    </>
+  ),
+  paperclip: <path d="M18.5 11.5l-6.8 6.8a4 4 0 0 1-5.7-5.7l7.3-7.3a2.7 2.7 0 0 1 3.8 3.8l-7.2 7.2a1.3 1.3 0 0 1-1.9-1.9l6.3-6.3" />,
+  "text-align-left": <path d="M5 7h14M5 12h14M5 17h9" />,
   sun: (
     <>
       <circle cx="12" cy="12" r="4" />
