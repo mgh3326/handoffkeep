@@ -85,7 +85,7 @@ func (h *Handler) writeFleet(w http.ResponseWriter, response fleetResponse) {
 	}
 	body, err := json.Marshal(response)
 	if err != nil {
-		http.Error(w, "fleet console unavailable", http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

@@ -8,7 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	"github.com/mgh3326/handoffkeep/internal/clip"
 )
 
 // NoSelectionText is shown where a job has no recorded selection.
@@ -158,14 +159,14 @@ func jobWhyText(chosen, sel map[string]any) string {
 	case len(facts) > 0:
 		return strings.Join(facts, ", ") + "."
 	}
-	return clipRunes(why, 300)
+	return clip.RunesMarked(why, 300)
 }
 
 func jobOverrideText(sel map[string]any) string {
 	if reason := selStr(sel, "override_reason"); reason != "" {
-		return clipRunes(reason, 200)
+		return clip.RunesMarked(reason, 200)
 	}
-	return clipRunes(selStr(sel["override"], "reason"), 200)
+	return clip.RunesMarked(selStr(sel["override"], "reason"), 200)
 }
 
 func candidateName(c any) string {
@@ -190,9 +191,9 @@ func jobOthersText(sel, chosen map[string]any) []string {
 		}
 		label, known := candidateOutcomeLabel[outcome]
 		if !known {
-			label = clipRunes(outcome, 80)
+			label = clip.RunesMarked(outcome, 80)
 		}
-		line := clipRunes(name, 80) + " — " + label
+		line := clip.RunesMarked(name, 80) + " — " + label
 		if outcome == "below_choice" || outcome == "admitted" {
 			near = append(near, line)
 		} else {
@@ -274,11 +275,4 @@ func selNum(v any, key string) (float64, bool) {
 	m, _ := v.(map[string]any)
 	f, ok := m[key].(float64)
 	return f, ok && !math.IsNaN(f) && !math.IsInf(f, 0)
-}
-
-func clipRunes(s string, max int) string {
-	if utf8.RuneCountInString(s) <= max {
-		return s
-	}
-	return string([]rune(s)[:max]) + "…"
 }

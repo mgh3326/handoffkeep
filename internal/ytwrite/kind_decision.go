@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/mgh3326/handoffkeep/internal/clip"
 )
 
 // The decision kinds (hk 4054, docs/youtrack-write-protocol.md "Kinds
@@ -395,7 +397,7 @@ func decisionTextEqual(a, b DecisionText) bool {
 // DecisionSummary is a DEC issue's summary: "D-<id> <question>", the question
 // on one line, cut to IssueSummaryLimit runes (the import's form).
 func DecisionSummary(decisionID int64, question string) string {
-	return strings.TrimRight(truncateRunes("D-"+strconv.FormatInt(decisionID, 10)+" "+oneLine(question), IssueSummaryLimit), " ")
+	return strings.TrimRight(clip.Runes("D-"+strconv.FormatInt(decisionID, 10)+" "+oneLine(question), IssueSummaryLimit), " ")
 }
 
 // SummaryNamesDecision reports whether a summary names the decision, in the

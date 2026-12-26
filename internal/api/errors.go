@@ -189,64 +189,106 @@ var errorRules = []errorRule{
 	{store.ErrOrderNotFound, http.StatusNotFound, "not_found", false},
 	{store.ErrOrderInvalid, http.StatusBadRequest, "order_invalid", true},
 	{store.ErrOrderAckInvalid, http.StatusBadRequest, "invalid_context", true},
+	{store.ErrInvalidTask, http.StatusBadRequest, "invalid_context", false},
 }
 
-// appErr writes the response for an error returned by the store or a
-// service. Sentinels go through errorRules. An infrastructure failure (the
-// database or network, not the request) is logged and answered 500
-// internal_error. Anything else is a rejected request: 400 invalid_context.
-func appErr(w http.ResponseWriter, r *http.Request, e error) {
+// ErrorAnswer is the response to one error returned by the store or a service:
+// its status and JSON body ({"error": code} plus detail keys).
+type ErrorAnswer struct {
+	Status int
+	Body   map[string]any
+	// Internal marks a failure of the server or its store, not of the request:
+	// the route logs the error, which the client never sees.
+	Internal bool
+	// Retryable marks a write that was rolled back whole. The answer carries
+	// Retry-After: 1.
+	Retryable bool
+}
+
+// Code is the answer's wire code.
+func (a ErrorAnswer) Code() string {
+	code, _ := a.Body["error"].(string)
+	return code
+}
+
+func codeAnswer(status int, code string) ErrorAnswer {
+	return ErrorAnswer{Status: status, Body: map[string]any{"error": code}}
+}
+
+func internalAnswer(status int, code string) ErrorAnswer {
+	return ErrorAnswer{Status: status, Body: map[string]any{"error": code}, Internal: true}
+}
+
+// AnswerError sorts an error returned by the store or a service, for /v1 and
+// for the console's /ui/api, so both name one failure the same way. Sentinels
+// go through errorRules; a failure of the database or network is Internal.
+// known is false for an error nothing here names: /v1 answers it as a rejected
+// request, the console as a server fault.
+func AnswerError(r *http.Request, e error) (answer ErrorAnswer, known bool) {
 	// These codes are the error's own text: fixed strings or store-built
 	// validator messages, never echoed input.
 	if errors.Is(e, attachments.ErrMIME) || errors.Is(e, attachments.ErrExtension) || errors.Is(e, store.ErrInvalidDecisionRequest) {
-		writeError(w, http.StatusBadRequest, e.Error())
-		return
+		return codeAnswer(http.StatusBadRequest, e.Error()), true
+	}
+	detailed := func(status int, body map[string]any) (ErrorAnswer, bool) {
+		return ErrorAnswer{Status: status, Body: body}, true
 	}
 	var repConflict *store.BenchRepConflictError
 	if errors.As(e, &repConflict) {
-		jsonOut(w, http.StatusConflict, map[string]any{"error": "bench_rep_conflict", "conflicts": repConflict.Conflicts})
-		return
+		return detailed(http.StatusConflict, map[string]any{"error": "bench_rep_conflict", "conflicts": repConflict.Conflicts})
 	}
 	var outcomeConflict *store.BenchRepOutcomeConflictError
 	if errors.As(e, &outcomeConflict) {
-		jsonOut(w, http.StatusConflict, map[string]any{"error": "bench_rep_outcome_conflict", "field": outcomeConflict.Field})
-		return
+		return detailed(http.StatusConflict, map[string]any{"error": "bench_rep_outcome_conflict", "field": outcomeConflict.Field})
 	}
 	var similar *store.SimilarTasksError
 	if errors.As(e, &similar) {
-		jsonOut(w, http.StatusConflict, map[string]any{"error": "similar_tasks", "similar_tasks": similar.Tasks})
-		return
+		return detailed(http.StatusConflict, map[string]any{"error": "similar_tasks", "similar_tasks": similar.Tasks})
 	}
 	// The 409 names the record's current owner, so a stale writer can see who
 	// holds the job (hk 5276).
 	var ownerMismatch *store.JobOwnerMismatchError
 	if errors.As(e, &ownerMismatch) {
-		jsonOut(w, http.StatusConflict, map[string]any{"error": "job_owner_mismatch", "owner_node": ownerMismatch.Owner.Node, "owner_epoch": ownerMismatch.Owner.Epoch})
-		return
+		return detailed(http.StatusConflict, map[string]any{"error": "job_owner_mismatch", "owner_node": ownerMismatch.Owner.Node, "owner_epoch": ownerMismatch.Owner.Epoch})
 	}
 	for _, rule := range errorRules {
 		if !errors.Is(e, rule.err) {
 			continue
 		}
-		body := map[string]string{"error": rule.code}
+		answer := codeAnswer(rule.status, rule.code)
 		if rule.reason {
 			if reason, ok := strings.CutPrefix(e.Error(), rule.err.Error()+": "); ok && reason != "" {
-				body["reason"] = reason
+				answer.Body["reason"] = reason
 			}
 		}
-		jsonOut(w, rule.status, body)
-		return
+		return answer, true
 	}
 	if p, ok := guard.SecretPattern(e); ok {
-		jsonOut(w, http.StatusBadRequest, map[string]string{"error": "secret_like_content", "pattern": p})
-		return
+		return detailed(http.StatusBadRequest, map[string]any{"error": "secret_like_content", "pattern": p})
 	}
 	if outcome := classifyStoreFailure(e); outcome != storeNone {
-		writeStoreFailure(w, r, outcome, e)
-		return
+		return storeFailureAnswer(r, outcome), true
 	}
 	if isInternal(e) {
-		writeInternal(w, r, "internal_error", e)
+		return internalAnswer(http.StatusInternalServerError, "internal_error"), true
+	}
+	return ErrorAnswer{}, false
+}
+
+// appErr writes the response for an error returned by the store or a
+// service, as AnswerError sorts it. An Internal answer is logged. An error
+// AnswerError does not know is a rejected request: 400 invalid_context.
+func appErr(w http.ResponseWriter, r *http.Request, e error) {
+	answer, known := AnswerError(r, e)
+	switch {
+	case known && answer.Internal:
+		if answer.Retryable {
+			w.Header().Set("Retry-After", "1")
+		}
+		writeInternalStatus(w, r, answer.Status, answer.Code(), e)
+		return
+	case known:
+		jsonOut(w, answer.Status, answer.Body)
 		return
 	}
 	var decodeField *DecodeFieldError
@@ -425,23 +467,18 @@ func classifyStoreFailure(e error) storeFailure {
 	return storeNone
 }
 
-// writeStoreFailure answers a classified store failure. Every 503 is logged
-// with its code by writeInternalStatus. A store_retryable answer carries
-// Retry-After: 1; no other 503 does.
-func writeStoreFailure(w http.ResponseWriter, r *http.Request, outcome storeFailure, e error) {
-	switch outcome {
-	case storeRetryable:
-		w.Header().Set("Retry-After", "1")
-		writeInternalStatus(w, r, http.StatusServiceUnavailable, "store_retryable", e)
-	case storeSentUnknown:
-		if isWriteRequest(r) {
-			writeInternalStatus(w, r, http.StatusServiceUnavailable, "store_outcome_unknown", e)
-			return
-		}
-		writeInternalStatus(w, r, http.StatusServiceUnavailable, "store_unavailable", e)
-	default:
-		writeInternalStatus(w, r, http.StatusServiceUnavailable, "store_unavailable", e)
+// storeFailureAnswer is the 503 for a classified store failure. Only a
+// store_retryable answer is Retryable.
+func storeFailureAnswer(r *http.Request, outcome storeFailure) ErrorAnswer {
+	switch {
+	case outcome == storeRetryable:
+		answer := internalAnswer(http.StatusServiceUnavailable, "store_retryable")
+		answer.Retryable = true
+		return answer
+	case outcome == storeSentUnknown && isWriteRequest(r):
+		return internalAnswer(http.StatusServiceUnavailable, "store_outcome_unknown")
 	}
+	return internalAnswer(http.StatusServiceUnavailable, "store_unavailable")
 }
 
 // isWriteRequest reports whether the request may change stored data: every

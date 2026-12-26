@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/ytwrite"
 )
 
@@ -159,17 +160,6 @@ func lockYTEntity(ctx context.Context, tx transaction, kind, id string) error {
 	return err
 }
 
-func clipText(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
-	// Cut on a rune boundary so the column keeps valid UTF-8.
-	for n > 0 && s[n]&0xC0 == 0x80 {
-		n--
-	}
-	return s[:n]
-}
-
 func (l *YTWriteLedger) Prepare(ctx context.Context, now time.Time, n ytwrite.NewOp) (ytwrite.Op, bool, error) {
 	var out ytwrite.Op
 	var created bool
@@ -262,14 +252,14 @@ func prepareYTOpTx(ctx context.Context, tx transaction, now time.Time, n ytwrite
 func rejectYTOpTx(ctx context.Context, tx transaction, now time.Time, id int64, reason, detail string) (ytwrite.Op, error) {
 	if dialectFor(tx) == mysqlDialect {
 		_, err := tx.Exec(ctx, `UPDATE yt_write_ops SET state='rejected', reason=?, last_error=?, resolved_at=?
-			WHERE id=? AND state='prepared'`, clipText(reason, 200), clipText(detail, 2000), now.UTC(), id)
+			WHERE id=? AND state='prepared'`, clip.Bytes(reason, 200), clip.Bytes(detail, 2000), now.UTC(), id)
 		if err != nil {
 			return ytwrite.Op{}, err
 		}
 		return scanYTOp(tx.QueryRow(ctx, `SELECT `+ytOpColumns+` FROM yt_write_ops WHERE id=?`, id))
 	}
 	return scanYTOp(tx.QueryRow(ctx, `UPDATE yt_write_ops SET state='rejected', reason=$2, last_error=$3, resolved_at=$4
-		WHERE id=$1 AND state='prepared' RETURNING `+ytOpColumns, id, clipText(reason, 200), clipText(detail, 2000), now.UTC()))
+		WHERE id=$1 AND state='prepared' RETURNING `+ytOpColumns, id, clip.Bytes(reason, 200), clip.Bytes(detail, 2000), now.UTC()))
 }
 
 func (l *YTWriteLedger) Get(ctx context.Context, principal string, id int64) (ytwrite.Op, error) {
@@ -596,7 +586,7 @@ func (l *YTWriteLedger) applyOnce(ctx context.Context, now time.Time, id int64, 
 	}
 	if dialectFor(tx) == mysqlDialect {
 		if _, err = tx.Exec(ctx, `UPDATE yt_write_ops SET state='applied', yt_result_id=?, reason=?, last_error=?, resolved_at=?
-			WHERE id=?`, ytID, reason, clipText(detail, 2000), now.UTC(), id); err != nil {
+			WHERE id=?`, ytID, reason, clip.Bytes(detail, 2000), now.UTC(), id); err != nil {
 			return ytwrite.Op{}, err
 		}
 		op, err = scanYTOp(tx.QueryRow(ctx, `SELECT `+ytOpColumns+` FROM yt_write_ops WHERE id=?`, id))
@@ -606,7 +596,7 @@ func (l *YTWriteLedger) applyOnce(ctx context.Context, now time.Time, id int64, 
 		return op, tx.Commit(ctx)
 	}
 	op, err = scanYTOp(tx.QueryRow(ctx, `UPDATE yt_write_ops SET state='applied', yt_result_id=$2, reason=$4, last_error=$5, resolved_at=$3
-		WHERE id=$1 RETURNING `+ytOpColumns, id, ytID, now.UTC(), reason, clipText(detail, 2000)))
+		WHERE id=$1 RETURNING `+ytOpColumns, id, ytID, now.UTC(), reason, clip.Bytes(detail, 2000)))
 	if err != nil {
 		return ytwrite.Op{}, err
 	}
@@ -618,8 +608,8 @@ func (l *YTWriteLedger) Reject(ctx context.Context, now time.Time, id int64, rea
 		WHERE id=$1 AND state IN ('prepared','dispatched','remote_unknown') RETURNING `+ytOpColumns,
 		`UPDATE yt_write_ops SET state='rejected', reason=?, last_error=?, resolved_at=?
 		WHERE id=? AND state IN ('prepared','dispatched','remote_unknown')`,
-		[]any{id, clipText(reason, 200), clipText(detail, 2000), now.UTC()},
-		[]any{clipText(reason, 200), clipText(detail, 2000), now.UTC(), id})
+		[]any{id, clip.Bytes(reason, 200), clip.Bytes(detail, 2000), now.UTC()},
+		[]any{clip.Bytes(reason, 200), clip.Bytes(detail, 2000), now.UTC(), id})
 }
 
 func (l *YTWriteLedger) Defer(ctx context.Context, _ time.Time, id int64, next time.Time, reason, detail string) (ytwrite.Op, error) {
@@ -627,8 +617,8 @@ func (l *YTWriteLedger) Defer(ctx context.Context, _ time.Time, id int64, next t
 		WHERE id=$1 AND state='dispatched' RETURNING `+ytOpColumns,
 		`UPDATE yt_write_ops SET state='prepared', next_attempt_at=?, reason=?, last_error=?
 		WHERE id=? AND state='dispatched'`,
-		[]any{id, next.UTC(), clipText(reason, 200), clipText(detail, 2000)},
-		[]any{next.UTC(), clipText(reason, 200), clipText(detail, 2000), id})
+		[]any{id, next.UTC(), clip.Bytes(reason, 200), clip.Bytes(detail, 2000)},
+		[]any{next.UTC(), clip.Bytes(reason, 200), clip.Bytes(detail, 2000), id})
 }
 
 func (l *YTWriteLedger) MarkUnknown(ctx context.Context, _ time.Time, id int64, next time.Time, reason, detail string) (ytwrite.Op, error) {
@@ -636,8 +626,8 @@ func (l *YTWriteLedger) MarkUnknown(ctx context.Context, _ time.Time, id int64, 
 		WHERE id=$1 AND state='dispatched' RETURNING `+ytOpColumns,
 		`UPDATE yt_write_ops SET state='remote_unknown', next_attempt_at=?, reason=?, last_error=?
 		WHERE id=? AND state='dispatched'`,
-		[]any{id, next.UTC(), clipText(reason, 200), clipText(detail, 2000)},
-		[]any{next.UTC(), clipText(reason, 200), clipText(detail, 2000), id})
+		[]any{id, next.UTC(), clip.Bytes(reason, 200), clip.Bytes(detail, 2000)},
+		[]any{next.UTC(), clip.Bytes(reason, 200), clip.Bytes(detail, 2000), id})
 }
 
 func (l *YTWriteLedger) RecoverStale(ctx context.Context, id int64, attempts int, cutoff, next time.Time, detail string) (bool, error) {
@@ -654,16 +644,16 @@ func (l *YTWriteLedger) TouchUnknown(ctx context.Context, _ time.Time, id int64,
 		WHERE id=$1 AND state='remote_unknown' RETURNING `+ytOpColumns,
 		`UPDATE yt_write_ops SET reconciles=reconciles+1, next_attempt_at=?, reason=?, last_error=?
 		WHERE id=? AND state='remote_unknown'`,
-		[]any{id, next.UTC(), clipText(reason, 200), clipText(detail, 2000)},
-		[]any{next.UTC(), clipText(reason, 200), clipText(detail, 2000), id})
+		[]any{id, next.UTC(), clip.Bytes(reason, 200), clip.Bytes(detail, 2000)},
+		[]any{next.UTC(), clip.Bytes(reason, 200), clip.Bytes(detail, 2000), id})
 }
 
 // recoverStaleArgs orders RecoverStale's arguments for each dialect.
 func recoverStaleArgs(s *Store, id int64, attempts int, cutoff, next time.Time, detail string) []any {
 	if s.dialect == mysqlDialect {
-		return []any{next.UTC(), ytwrite.ReasonDispatcherLost, clipText(detail, 2000), id, attempts, cutoff.UTC()}
+		return []any{next.UTC(), ytwrite.ReasonDispatcherLost, clip.Bytes(detail, 2000), id, attempts, cutoff.UTC()}
 	}
-	return []any{id, attempts, cutoff.UTC(), next.UTC(), ytwrite.ReasonDispatcherLost, clipText(detail, 2000)}
+	return []any{id, attempts, cutoff.UTC(), next.UTC(), ytwrite.ReasonDispatcherLost, clip.Bytes(detail, 2000)}
 }
 
 func (l *YTWriteLedger) list(ctx context.Context, query string, args ...any) ([]ytwrite.Op, error) {

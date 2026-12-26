@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,8 +42,6 @@ func validTranslationEntityID(entity, id string) bool {
 	return err == nil && n > 0 && strconv.FormatInt(n, 10) == id
 }
 
-var translationHash = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
 func checkTranslation(t Translation) error {
 	fields := map[string]map[string]bool{
 		"task":             {"title": true, "body": true},
@@ -63,7 +60,7 @@ func checkTranslation(t Translation) error {
 	if !validTranslationEntityID(t.Entity, t.EntityID) {
 		return fmt.Errorf("invalid translation: entity_id is invalid for %s", t.Entity)
 	}
-	if !translationHash.MatchString(t.SourceSHA256) {
+	if !ValidSHA256(t.SourceSHA256) {
 		return fmt.Errorf("invalid translation: source_sha256 must be a lowercase SHA-256 digest")
 	}
 	// A task or comment body is task text: YouTrack's text bound, in

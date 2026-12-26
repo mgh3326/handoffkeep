@@ -155,7 +155,7 @@ func consolePointer(raw, host string) (kind, ref string, ok bool) {
 	if key, found := strings.CutPrefix(u.Path, "/ui/doc/"); found && validDocumentKey(key) {
 		return pointerDocument, key, true
 	}
-	if sha, found := strings.CutPrefix(u.Path, "/ui/files/"); found && attachmentSHA256RE.MatchString(sha) {
+	if sha, found := strings.CutPrefix(u.Path, "/ui/files/"); found && store.ValidSHA256(sha) {
 		return pointerAttachment, sha, true
 	}
 	return "", "", false

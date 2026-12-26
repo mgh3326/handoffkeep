@@ -116,6 +116,9 @@ on dispatch, never on a pull request.
   The wire code is the sentinel's text (a `x_not_found` sentinel may answer
   the shared `not_found`); `TestErrorRuleCodesMatchSentinels` enforces it.
   Set `reason: true` only when the text after `"x_code: "` is store-authored.
+- A plain refusal of a task call's input is `invalidTask("...")` in the store
+  (`errors.Is(err, store.ErrInvalidTask)`, `400 invalid_context`). Never branch
+  on an error's text.
 - Path ids are parsed with `pathID(r, "id")`; the handler checks the range.
   Cursor query parameters (`after_id`, `after`) go through `queryCursor`,
   limits through `queryLimit`.
@@ -133,7 +136,12 @@ on dispatch, never on a pull request.
 
 **Console errors** (`internal/ui`). `/ui/api/*` JSON routes answer with
 `writeJSONError(w, status, code)` and `writeBoardJSON`; HTML and form routes
-keep `http.Error` with a short text message.
+keep `http.Error` with a short text message. An error returned by the store
+goes through `writeStoreError(w, r, err)` (`internal/ui/errors.go`), which
+answers it as `/v1` does; when it reports an internal failure, the caller logs
+its own event. A read route without an event uses `readFailed(w, r, err)`. Never
+pick a wire code with a `switch` in a handler: a new sentinel is one row in
+`errorRules`, or in `consoleErrorRules` when `/v1` must not name it.
 
 **Request bodies.** Decode JSON with `decode(r, &v, max)` (or
 `decodeLimited`): size-capped, unknown fields and trailing data rejected.
@@ -163,7 +171,15 @@ with `scanJSONB` (SQL NULL and JSON null leave the target unset). Shared
 validators live in the store and are exported once (`ValidHostID`,
 `validText`); other packages call them instead of copying the regex. A
 validator that answers yes/no is `validX` and returns `bool`; one that
-explains a refusal is `checkX` and returns `error`.
+explains a refusal is `checkX` and returns `error`. Digests, git object ids and
+upload ids are checked with `ValidSHA256`, `ValidGitSHA` and
+`ValidAttachmentUploadID` (`hex_ids.go`).
+
+**Cutting text.** Use `internal/clip`, whose names say what the limit counts and
+whether the cut shows; do not write another truncate helper.
+
+`internal/codestyle` fails the build on a second copy of these patterns, here
+and in the console. Fix the copy; do not add an exception for it.
 
 **Time.** Go-side timestamps are `time.Now().UTC()`, and an injectable clock
 (`Now func() time.Time`) returns `.UTC()` too. One table or worker uses one
@@ -265,7 +281,12 @@ at run time; a failure event ends in `_failed`; ids use the column name
 
 - Reads go through `src/shared/http.ts`: `getJSON<T>(path)` rejects with
   `HttpError(status)` on non-2xx. Validate the payload shape in the caller and
-  throw on a malformed one; never render it as empty.
+  throw on a malformed one; never render it as empty. The field readers are in
+  `src/shared/payload.ts`; a parser runs inside `parsePayload(name, ...)`.
+- Writes go through `postJSON(path, body)` or `postForm(path, fields)` of the
+  same file, which add the CSRF token and reject with `WriteError(status,
+  code)`. No other file calls `fetch`. A surface's Korean messages are one table
+  keyed by code that spreads `STORE_FAILURE_MESSAGES`.
 - Board/task API calls and their types live in `src/shared/boardApi.ts` and
   `src/shared/boardTypes.ts`; an app's own endpoint types go in its `types.ts`.
 - Polling uses `usePoll(load, ms)` from `src/shared/usePoll.ts` with a stable
@@ -278,7 +299,8 @@ at run time; a failure event ends in `_failed`; ids use the column name
 - Keyboard shortcuts skip typing targets via `isTypingTarget`
   (`src/shared/search.ts`).
 - Task states come from `src/shared/states.ts` (`STATE_GROUP_ORDER`,
-  `stateLabel`); dates are formatted with `src/shared/time.ts`.
+  `stateLabel`); dates and ages are formatted
+  with `src/shared/time.ts`, in KST, never in the browser's timezone or locale.
 - Colors, spacing, type sizes, radii and fixed widths come from
   `src/design/tokens.css` (`var(--hk-*)`) whenever a token has the value.
 - `npm run typecheck` must pass. After any change under `src`, run

@@ -29,7 +29,7 @@ it("A8 aborts an unresolved submission after fifteen seconds", async () => {
     text: "memo",
     event_key: "console:42:dr-7-2:fixture",
   });
-  const rejected = expect(pending).rejects.toThrow("aborted");
+  const rejected = expect(pending).rejects.toMatchObject({ status: 0, code: "network" });
   await vi.advanceTimersByTimeAsync(15_000);
   await rejected;
 });

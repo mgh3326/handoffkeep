@@ -1,5 +1,6 @@
 import { useEffect, type KeyboardEvent, type ReactNode } from "react";
 import { isTypingTarget } from "../search";
+import { announce } from "../announce";
 
 /** Focus stays inside an open dialog; Escape closes it. */
 export function dialogKeys(e: KeyboardEvent<HTMLElement>, close: () => void) {
@@ -23,7 +24,7 @@ export function dialogKeys(e: KeyboardEvent<HTMLElement>, close: () => void) {
 }
 
 export function UndoToast({ undo, close, message = "우선순위를 변경했습니다" }: { undo: () => void; close: () => void; message?: string }) {
-  useEffect(() => { window.dispatchEvent(new CustomEvent("hk-console-announce", { detail: `${message}. 실행 취소하려면 z를 누르세요.` })); }, [message]);
+  useEffect(() => { announce(`${message}. 실행 취소하려면 z를 누르세요.`); }, [message]);
   useEffect(() => {
     const timer = window.setTimeout(close, 10000);
     const key = (e: globalThis.KeyboardEvent) => {

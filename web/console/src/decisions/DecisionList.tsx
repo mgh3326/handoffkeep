@@ -2,7 +2,6 @@ import { TranslationIndicator, translationAction, useShowOriginal } from "../sha
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../shared/Icon";
 import { readStored, writeStored } from "../shared/storage";
-import { formatMinuteKST } from "../shared/time";
 import { Chip } from "../shared/ui/Chip";
 import { Mono } from "../shared/ui/Mono";
 import { usePoll } from "../shared/usePoll";
@@ -10,7 +9,6 @@ import { loadList } from "./api";
 import { DecisionChip, sourceLabel, stateChip } from "./DecisionChip";
 import { DecisionPage } from "./DecisionPage";
 import {
-  formatAge,
   formatRemaining,
   groupDecisions,
   parseQuestion,
@@ -20,6 +18,7 @@ import {
 } from "./format";
 import type { DecisionRecord, Tab } from "./types";
 import "./decisions.css";
+import { formatAgeShort, formatMinuteKST } from "../shared/time";
 const tabs: { id: Tab; label: string }[] = [
   { id: "open", label: "열림" },
   { id: "overdue", label: "기한 경과" },
@@ -163,7 +162,7 @@ export function DecisionList() {
     const marked = seen[String(x.id)];
     const isNew = marked === undefined;
     const state = itemState(x);
-    const age = formatAge(now, x.created_at);
+    const age = formatAgeShort(now, x.created_at);
     const urgent = urgency(x, now);
     const remaining = x.status === "open" && urgent !== "overdue" && x.due_at ? formatRemaining(now, x.due_at) : null;
     const due: ReactNode =
@@ -276,7 +275,7 @@ export function DecisionList() {
         )}
         {failed && loaded && (
           <p className="decision-note">
-            마지막 확인 {at ? new Date(at).toLocaleString() : data.generated_at}
+            마지막 확인 {formatMinuteKST(at ? new Date(at).toISOString() : data.generated_at)}
           </p>
         )}
         {loaded && data.truncated && (

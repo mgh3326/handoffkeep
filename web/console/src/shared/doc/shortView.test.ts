@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   STATE_LABEL,
-  docHref,
   formatCount,
   fullDocHref,
   isShortViewKey,
@@ -15,6 +14,7 @@ import {
   tableSectionHref,
   tableState,
 } from "./shortView";
+import { docHref } from "../links";
 
 const DOC_KEY = "tbls/oci/mysql/handoffkeep/doc";
 

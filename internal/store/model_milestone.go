@@ -71,7 +71,7 @@ func (s *Store) SaveMilestone(ctx context.Context, m ProjectMilestone) (ProjectM
 
 func (s *Store) SetTaskMilestone(ctx context.Context, id int64, milestone *int64, by string) (Task, bool, error) {
 	if id < 1 || (milestone != nil && *milestone < 1) || by == "" || !validText(by, 128) {
-		return Task{}, false, errors.New("invalid task milestone")
+		return Task{}, false, invalidTask("invalid task milestone")
 	}
 	var x Task
 	changed := false

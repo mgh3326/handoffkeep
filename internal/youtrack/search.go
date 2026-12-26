@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
@@ -554,11 +555,7 @@ func excerpt(body, fallback string) string {
 	if text == "" {
 		text = strings.Join(strings.Fields(fallback), " ")
 	}
-	runes := []rune(text)
-	if len(runes) > searchExcerptRunes {
-		return string(runes[:searchExcerptRunes])
-	}
-	return text
+	return clip.Runes(text, searchExcerptRunes)
 }
 
 func issueIDs(issues []Issue) []string {

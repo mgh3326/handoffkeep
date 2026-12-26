@@ -10,15 +10,13 @@ import {
   closeTaskMerged,
   dropTask,
   holdTask,
-  newEventKey,
   postTaskComment,
-  readCsrfToken,
   relaneTask,
   setTaskPriority,
-  CommentWriteError,
-  TaskActionError,
   taskActionMessage,
 } from "../boardApi";
+import { WriteError } from "../http";
+import { randomID } from "../id";
 import type { ActionTarget } from "../actions";
 import type { CommandChange } from "./grammar";
 import { previewCommand, type PreviewContext, type PreviewRow } from "./preview";
@@ -37,7 +35,7 @@ export type ApplyResult = {
 };
 
 function commandErrorMessage(error: unknown): string {
-  if (error instanceof TaskActionError || error instanceof CommentWriteError) {
+  if (error instanceof WriteError) {
     const mapped = taskActionMessage(error.code);
     return mapped === "저장하지 못했습니다." && error.code !== "" ? `${mapped} (${error.code})` : mapped;
   }
@@ -54,7 +52,7 @@ async function applyOne(target: ActionTarget, change: CommandChange, key: string
         target,
         change,
         run: async () => {
-          await setTaskPriority(target.id, result.previous, newEventKey());
+          await setTaskPriority(target.id, result.previous, randomID());
         },
       };
     }
@@ -64,7 +62,7 @@ async function applyOne(target: ActionTarget, change: CommandChange, key: string
         target,
         change,
         run: async () => {
-          await relaneTask(target.id, result.previous, "명령 실행 취소", newEventKey(), key);
+          await relaneTask(target.id, result.previous, "명령 실행 취소", randomID(), key);
         },
       };
     }
@@ -74,8 +72,8 @@ async function applyOne(target: ActionTarget, change: CommandChange, key: string
         target,
         change,
         run: async () => {
-          if (change.held) await holdTask(target.id, false, result.previous, newEventKey());
-          else await holdTask(target.id, true, "", newEventKey());
+          if (change.held) await holdTask(target.id, false, result.previous, randomID());
+          else await holdTask(target.id, true, "", randomID());
         },
       };
     }
@@ -85,12 +83,9 @@ async function applyOne(target: ActionTarget, change: CommandChange, key: string
     case "drop":
       await dropTask(target.id, change.closure, change.reason, change.duplicateOf, key);
       return null;
-    case "comment": {
-      const csrf = readCsrfToken();
-      if (!csrf) throw new CommentWriteError(0, "missing_csrf");
-      await postTaskComment(target.id, change.text, csrf);
+    case "comment":
+      await postTaskComment(target.id, change.text);
       return null;
-    }
     case "state":
       switch (change.state) {
         case "icebox": {
@@ -99,7 +94,7 @@ async function applyOne(target: ActionTarget, change: CommandChange, key: string
             target,
             change,
             run: async () => {
-              await holdTask(target.id, false, result.previous, newEventKey());
+              await holdTask(target.id, false, result.previous, randomID());
             },
           };
         }
@@ -110,7 +105,7 @@ async function applyOne(target: ActionTarget, change: CommandChange, key: string
           await closeTaskCompleted(target.id, change.evidence || target.refs?.pr || "", "", key);
           return null;
         default:
-          throw new TaskActionError(0, "unsupported_state");
+          throw new WriteError(0, "unsupported_state");
       }
   }
 }
@@ -126,7 +121,7 @@ export async function applyCommand(targets: ActionTarget[], changes: CommandChan
   // Sequential: the outcome (and the request order) stays deterministic, and
   // two changes on one task can depend on each other.
   for (const row of runnable) {
-    const key = newEventKey();
+    const key = randomID();
     try {
       const undo = await applyOne(row.target, row.change, key);
       applied.push({ target: row.target, change: row.change, key });

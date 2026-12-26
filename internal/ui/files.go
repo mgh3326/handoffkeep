@@ -7,13 +7,10 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
-	"regexp"
 
 	"github.com/mgh3326/handoffkeep/internal/attachments"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
-
-var attachmentSHA256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // inlineMediaTypes is the whole allowlist behind ?inline=1: the console shows
 // these in place. Everything else — HTML, SVG, PDF, plain text — keeps the
@@ -63,7 +60,7 @@ func (h *Handler) fileDownload(w http.ResponseWriter, r *http.Request, email, sh
 	// bytes come from the object store, so this header does not govern them.
 	// It still keeps a browser from sniffing this route's own answers.
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if !attachmentSHA256RE.MatchString(sha) {
+	if !store.ValidSHA256(sha) {
 		result = "not_found"
 		http.NotFound(w, r)
 		return

@@ -278,7 +278,7 @@ func checkSource(v string, required bool) error {
 }
 
 func checkHead(name, v string) error {
-	if !headSHARE.MatchString(v) {
+	if !ValidGitSHA(v) {
 		return invalidChangeWrite("%s must be 40 lowercase hex characters", name)
 	}
 	return nil
@@ -289,7 +289,7 @@ func checkChangeState(w ChangeStateWrite, now time.Time) error {
 		return err
 	}
 	for _, f := range [][2]string{{"base_sha", w.BaseSHA}, {"merge_sha", w.MergeSHA}} {
-		if f[1] != "" && !headSHARE.MatchString(f[1]) {
+		if f[1] != "" && !ValidGitSHA(f[1]) {
 			return invalidChangeWrite("%s must be 40 lowercase hex characters", f[0])
 		}
 	}

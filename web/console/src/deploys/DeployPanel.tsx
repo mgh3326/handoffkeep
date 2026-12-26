@@ -14,7 +14,6 @@ import { MonoRef } from "../shared/ui/MonoRef";
 import {
   deployElapsed,
   deployPRLabel,
-  deployStamp,
   fetchDeployPending,
   shortDeployedRef,
   type DeployPendingResponse,
@@ -23,6 +22,8 @@ import {
   type DeployState,
 } from "./deploy";
 import { useDeployPending } from "./deployPoll";
+import { docHref } from "../shared/links";
+import { formatClockKST, formatStampKST } from "../shared/time";
 
 /** Attempts shown before "더 보기"; the server sends up to ten. */
 const RECENT_VISIBLE = 3;
@@ -81,7 +82,7 @@ function RefChip({ value, what, gap }: { value: string | null; what: string; gap
 /** Relative age from the server's clock, the absolute time in the title; a
  * record without a usable time is a muted chip, never a guess. */
 function When({ now, iso }: { now: string; iso: string | null }) {
-  const stamp = deployStamp(iso);
+  const stamp = iso === null ? null : formatStampKST(iso);
   if (iso === null || stamp === null) {
     return <span className="hk-chip dp-chip-muted">시각 미기록</span>;
   }
@@ -91,8 +92,6 @@ function When({ now, iso }: { now: string; iso: string | null }) {
     </time>
   );
 }
-
-const docHref = (key: string) => `/ui/doc/${key.split("/").map(encodeURIComponent).join("/")}`;
 
 /** The running build's PRs: the PR→SHA link of the task→PR→SHA→deploy chain.
  * A value that is not a GitHub pull URL renders as text, never a link. */
@@ -351,7 +350,7 @@ export function DeployPanel({ fetchStatus = fetchDeployPending, pollMs = 15_000 
     document.title = `Deploys · ${data.services.reduce((sum, svc) => sum + svc.merged_since.length, 0)} waiting`;
     return () => { document.title = previousTitle; };
   }, [data]);
-  const checked = at === null ? null : new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(at);
+  const checked = at === null ? null : formatClockKST(at);
 
   if (data === null) {
     return (

@@ -60,7 +60,7 @@ func TestUIDecisions(t *testing.T) {
 		if (path == "/ui/decisions" || path == fmt.Sprintf("/ui/decisions/%d", id)) && (!strings.Contains(body, "shell-root") || !strings.Contains(body, "hk-csrf")) {
 			t.Fatalf("shell missing from %s", path)
 		}
-		if path == "/ui/api/decisions?tab=x" && !strings.Contains(body, "invalid_tab") {
+		if path == "/ui/api/decisions?tab=x" && !strings.Contains(body, "invalid_context") {
 			t.Fatal(body)
 		}
 	}

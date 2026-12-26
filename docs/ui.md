@@ -107,6 +107,24 @@ or store call. Decision answers return a structured result (`answered`,
 `denied`, `pending_confirmation`). An Access identity is not an O3 central
 principal; where the write needs one, the store's fence refuses it.
 
+### Errors of the JSON routes
+
+A `/ui/api/*` route that fails answers `{"error": "<code>"}`, with the same
+code and status as `/v1` for the same store error (`internal/api/errors.go`),
+plus `reason` or `pattern` where `/v1` sends them:
+
+- A malformed id or query value, and a task call whose input breaks a rule
+  without a code of its own, is `400 invalid_context`. A body that is not the
+  route's JSON is `400 invalid_request`.
+- A store that cannot be reached is `503 store_unavailable`. A write whose
+  connection was lost after it may have been sent is `503
+  store_outcome_unknown`: it may have been saved, so check before sending it
+  again. A write rolled back by a lock wait or deadlock is `503
+  store_retryable` with `Retry-After: 1`. Any other server fault is `500
+  internal_error`.
+- `unknown_lane`, `comment_empty`, `comment_too_long`, `invalid_comment` and
+  the `invalid_inbox_*` codes are the console's own (`internal/ui/errors.go`).
+
 ### Decision requests
 
 Two JSON routes answer a structured `dr-` request through

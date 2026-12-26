@@ -1,4 +1,5 @@
 import { getJSON } from "../shared/http";
+import { fail, object, text, nullableText, bool, parsePayload } from "../shared/payload";
 import type {
   Attention,
   AttentionDecision,
@@ -6,28 +7,6 @@ import type {
   AttentionLaggingDeploy,
   AttentionTask,
 } from "./types";
-
-function fail(path: string, what: string): never {
-  throw new Error(`malformed attention payload: ${path} ${what}`);
-}
-
-function object(value: unknown, path: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return fail(path, "is not an object");
-  }
-  return value as Record<string, unknown>;
-}
-
-function text(o: Record<string, unknown>, key: string, path: string): string {
-  const value = o[key];
-  return typeof value === "string" ? value : fail(`${path}.${key}`, "is not a string");
-}
-
-function nullableText(o: Record<string, unknown>, key: string, path: string): string | null {
-  const value = o[key];
-  if (value === null) return null;
-  return typeof value === "string" ? value : fail(`${path}.${key}`, "is not a string or null");
-}
 
 function count(o: Record<string, unknown>, key: string, path: string): number {
   const value = o[key];
@@ -41,11 +20,6 @@ function id(o: Record<string, unknown>, key: string, path: string): number {
   return typeof value === "number" && Number.isInteger(value) && value > 0
     ? value
     : fail(`${path}.${key}`, "is not an id");
-}
-
-function flag(o: Record<string, unknown>, key: string, path: string): boolean {
-  const value = o[key];
-  return typeof value === "boolean" ? value : fail(`${path}.${key}`, "is not a boolean");
 }
 
 function items<T>(
@@ -73,12 +47,12 @@ function decision(o: Record<string, unknown>, at: string): AttentionDecision {
     lane: text(o, "lane", at),
     question: text(o, "question", at),
     question_ko: o.question_ko === undefined ? undefined : text(o, "question_ko", at),
-    question_ko_stale: o.question_ko_stale === undefined ? undefined : flag(o, "question_ko_stale", at),
+    question_ko_stale: o.question_ko_stale === undefined ? undefined : bool(o, "question_ko_stale", at),
     created_at: text(o, "created_at", at),
     due_at: nullableText(o, "due_at", at),
-    overdue: flag(o, "overdue", at),
-    read: flag(o, "read", at),
-    woken: flag(o, "woken", at),
+    overdue: bool(o, "overdue", at),
+    read: bool(o, "read", at),
+    woken: bool(o, "woken", at),
   };
 }
 
@@ -92,14 +66,14 @@ function task(o: Record<string, unknown>, at: string): AttentionTask {
     id: id(o, "id", at),
     title: text(o, "title", at),
     title_ko: o.title_ko === undefined ? undefined : text(o, "title_ko", at),
-    title_ko_stale: o.title_ko_stale === undefined ? undefined : flag(o, "title_ko_stale", at),
+    title_ko_stale: o.title_ko_stale === undefined ? undefined : bool(o, "title_ko_stale", at),
     lane: text(o, "lane", at),
     state: text(o, "state", at),
     priority: count(o, "priority", at),
     reason,
     since: text(o, "since", at),
-    read: flag(o, "read", at),
-    woken: flag(o, "woken", at),
+    read: bool(o, "read", at),
+    woken: bool(o, "woken", at),
   };
 }
 
@@ -110,11 +84,11 @@ function deploy(o: Record<string, unknown>, at: string): AttentionDeploy {
     task_id: id(o, "task_id", at),
     title: text(o, "title", at),
     title_ko: o.title_ko === undefined ? undefined : text(o, "title_ko", at),
-    title_ko_stale: o.title_ko_stale === undefined ? undefined : flag(o, "title_ko_stale", at),
+    title_ko_stale: o.title_ko_stale === undefined ? undefined : bool(o, "title_ko_stale", at),
     pr: text(o, "pr", at),
     merged_at: text(o, "merged_at", at),
-    read: flag(o, "read", at),
-    woken: flag(o, "woken", at),
+    read: bool(o, "read", at),
+    woken: bool(o, "woken", at),
   };
 }
 
@@ -129,38 +103,40 @@ function laggingDeploy(o: Record<string, unknown>, at: string): AttentionLagging
 /** Checks every field the screen reads and throws on a missing or mistyped
  * one, so a malformed answer is an error, never an empty list. */
 export function parseAttention(raw: unknown): Attention {
-  const root = object(raw, "attention");
-  const decisions = object(root.decisions, "decisions");
-  const tasks = object(root.tasks, "tasks");
-  const deploys = object(root.deploys, "deploys");
-  return {
-    generated_at: text(root, "generated_at", "attention"),
-    decisions: {
-      count: count(decisions, "count", "decisions"),
-      overdue: count(decisions, "overdue", "decisions"),
-      items: items(decisions, "decisions", decision),
-    },
-    tasks: {
-      count: count(tasks, "count", "tasks"),
-      awaiting_decision: count(tasks, "awaiting_decision", "tasks"),
-      stalled: count(tasks, "stalled", "tasks"),
-      items: items(tasks, "tasks", task),
-    },
-    deploys: {
-      count: count(deploys, "count", "deploys"),
-      events_capped: flag(deploys, "events_capped", "deploys"),
-      items: items(deploys, "deploys", deploy),
-      lagging:
-        deploys.lagging === undefined
-          ? undefined
-          : !Array.isArray(deploys.lagging)
-            ? fail("deploys.lagging", "is not an array")
-            : deploys.lagging.map((item, index) => {
-                const at = `deploys.lagging[${index}]`;
-                return laggingDeploy(object(item, at), at);
-              }),
-    },
-  };
+  return parsePayload("attention", () => {
+    const root = object(raw, "attention");
+    const decisions = object(root.decisions, "decisions");
+    const tasks = object(root.tasks, "tasks");
+    const deploys = object(root.deploys, "deploys");
+    return {
+      generated_at: text(root, "generated_at", "attention"),
+      decisions: {
+        count: count(decisions, "count", "decisions"),
+        overdue: count(decisions, "overdue", "decisions"),
+        items: items(decisions, "decisions", decision),
+      },
+      tasks: {
+        count: count(tasks, "count", "tasks"),
+        awaiting_decision: count(tasks, "awaiting_decision", "tasks"),
+        stalled: count(tasks, "stalled", "tasks"),
+        items: items(tasks, "tasks", task),
+      },
+      deploys: {
+        count: count(deploys, "count", "deploys"),
+        events_capped: bool(deploys, "events_capped", "deploys"),
+        items: items(deploys, "deploys", deploy),
+        lagging:
+          deploys.lagging === undefined
+            ? undefined
+            : !Array.isArray(deploys.lagging)
+              ? fail("deploys.lagging", "is not an array")
+              : deploys.lagging.map((item, index) => {
+                  const at = `deploys.lagging[${index}]`;
+                  return laggingDeploy(object(item, at), at);
+                }),
+      },
+    };
+  });
 }
 
 /** Caches one attention read for callers within SHARE_WINDOW_MS of its start,

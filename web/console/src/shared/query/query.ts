@@ -100,12 +100,8 @@ export type QueryContext = {
 
 export const EMPTY_CONTEXT: QueryContext = { lanes: [], projects: [], kinds: [], grades: [], tiers: [] };
 
-function lower(value: string): string {
-  return value.toLowerCase();
-}
-
 function fieldName(value: string): Field | null {
-  return FIELDS[value] ?? FIELDS[lower(value)] ?? null;
+  return FIELDS[value] ?? FIELDS[value.toLowerCase()] ?? null;
 }
 
 type Word = { word: string; end: number };
@@ -226,7 +222,7 @@ export function parseQuery(input: string): QueryParse {
         continue;
       }
       if (field === "sort") {
-        const sort = SORT_VALUES[value.value] ?? SORT_VALUES[lower(value.value)];
+        const sort = SORT_VALUES[value.value] ?? SORT_VALUES[value.value.toLowerCase()];
         if (!sort) errors.push(`정렬 값을 알 수 없습니다: "${value.value}".`);
         else set("sort", sort, "정렬");
         pos = value.end;
@@ -354,7 +350,7 @@ export function querySuggestions(input: string, context: QueryContext = EMPTY_CO
     }
   }
 
-  const needle = lower(prefix);
+  const needle = prefix.toLowerCase();
   let items: QuerySuggestion[];
   if (field) {
     items = fieldValues(field, context).map(value => ({ value, label: value, insert: `${value} ` }));
@@ -367,7 +363,7 @@ export function querySuggestions(input: string, context: QueryContext = EMPTY_CO
   return {
     start,
     end: input.length,
-    items: items.filter(item => lower(item.value).startsWith(needle)).slice(0, 12),
+    items: items.filter(item => item.value.toLowerCase().startsWith(needle)).slice(0, 12),
   };
 }
 

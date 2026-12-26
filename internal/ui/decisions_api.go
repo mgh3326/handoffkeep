@@ -25,11 +25,11 @@ func (h *Handler) decisionsAPI(w http.ResponseWriter, r *http.Request, identity 
 		}
 		result, err := h.store.ListDecisionTab(r.Context(), tab, now, 200)
 		if errors.Is(err, store.ErrInvalidDecisionTab) {
-			writeJSONError(w, http.StatusBadRequest, "invalid_tab")
+			writeJSONError(w, http.StatusBadRequest, "invalid_context")
 			return
 		}
 		if err != nil {
-			decisionsFailed(w, err)
+			decisionsFailed(w, r, err)
 			return
 		}
 		type translatedItem struct {
@@ -45,7 +45,7 @@ func (h *Handler) decisionsAPI(w http.ResponseWriter, r *http.Request, identity 
 		}
 		translations, err := h.store.ListTranslations(r.Context(), "decision_request", sources)
 		if err != nil {
-			decisionsFailed(w, err)
+			decisionsFailed(w, r, err)
 			return
 		}
 		items := make([]translatedItem, 0, len(result.Items))
@@ -82,7 +82,7 @@ func (h *Handler) decisionsAPI(w http.ResponseWriter, r *http.Request, identity 
 	id, _ := strconv.ParseInt(raw, 10, 64)
 	record, found, err := h.store.GetDecisionRecord(r.Context(), id, now)
 	if err != nil {
-		decisionsFailed(w, err)
+		decisionsFailed(w, r, err)
 		return
 	}
 	if !found {
@@ -114,7 +114,7 @@ func (h *Handler) decisionsAPI(w http.ResponseWriter, r *http.Request, identity 
 	if record.TaskID != nil {
 		t, ok, e := h.store.GetTask(r.Context(), *record.TaskID)
 		if e != nil {
-			decisionsFailed(w, e)
+			decisionsFailed(w, r, e)
 			return
 		}
 		if ok {
@@ -129,7 +129,7 @@ func (h *Handler) decisionsAPI(w http.ResponseWriter, r *http.Request, identity 
 			}{ID: t.ID, Title: t.Title, State: t.State, Lane: t.Lane, Project: t.Project}
 			translations, e := h.store.ListTranslations(r.Context(), "task", []store.TranslationSource{{EntityID: strconv.FormatInt(t.ID, 10), Field: "title", Original: t.Title}})
 			if e != nil {
-				decisionsFailed(w, e)
+				decisionsFailed(w, r, e)
 				return
 			}
 			if len(translations) > 0 {
@@ -153,7 +153,7 @@ func (h *Handler) decisionsAPI(w http.ResponseWriter, r *http.Request, identity 
 			}
 			attempts, e = h.store.ListDecisionAttempts(r.Context(), t.ID, 1000)
 			if e != nil {
-				decisionsFailed(w, e)
+				decisionsFailed(w, r, e)
 				return
 			}
 		}
@@ -163,18 +163,18 @@ func (h *Handler) decisionsAPI(w http.ResponseWriter, r *http.Request, identity 
 	}
 	replacement, err := h.store.DecisionReplacement(r.Context(), record.SupersededBy)
 	if err != nil {
-		decisionsFailed(w, err)
+		decisionsFailed(w, r, err)
 		return
 	}
 	if err := h.translateDecisionViews(r.Context(), history); err != nil {
-		decisionsFailed(w, err)
+		decisionsFailed(w, r, err)
 		return
 	}
 	// An option's pictures and videos are shown in place: one lookup gives
 	// every one of them its MIME type and original name.
 	media, err := h.store.AttachmentsBySHA(r.Context(), decisionMediaSHAs(history))
 	if err != nil {
-		decisionsFailed(w, err)
+		decisionsFailed(w, r, err)
 		return
 	}
 	for i := range history {
@@ -197,7 +197,7 @@ func (h *Handler) decisionsAPI(w http.ResponseWriter, r *http.Request, identity 
 			}
 		}
 		if request.Pointers, err = h.decisionPointers(r.Context(), request.Doc, request.Refs, r.Host); err != nil {
-			decisionsFailed(w, err)
+			decisionsFailed(w, r, err)
 			return
 		}
 	}
@@ -205,7 +205,7 @@ func (h *Handler) decisionsAPI(w http.ResponseWriter, r *http.Request, identity 
 	if strings.HasPrefix(record.SourceRef, "dr-") {
 		rows, e := h.store.ListTranslations(r.Context(), "decision_request", []store.TranslationSource{{EntityID: record.SourceRef, Field: "question", Original: record.Question}})
 		if e != nil {
-			decisionsFailed(w, e)
+			decisionsFailed(w, r, e)
 			return
 		}
 		if len(rows) > 0 {
@@ -230,7 +230,7 @@ func (h *Handler) decisionsAPI(w http.ResponseWriter, r *http.Request, identity 
 	}{now, recordView{DecisionRecord: record, SupersededRecordID: replacement, QuestionKO: recordTranslation.Text, QuestionKOStale: recordTranslation.Stale}, task, request, history, attempts, reason == "", reason})
 }
 
-func decisionsFailed(w http.ResponseWriter, err error) {
+func decisionsFailed(w http.ResponseWriter, r *http.Request, err error) {
 	log.Printf("ui.decisions_error err=%q", err)
-	writeJSONError(w, http.StatusInternalServerError, "internal_error")
+	writeStoreError(w, r, err)
 }

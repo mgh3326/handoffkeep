@@ -178,12 +178,12 @@ func normalizeTaskSourceEvent(in TaskSourceEvent) (TaskSourceEvent, error) {
 		return in, err
 	}
 	if len(in.Tasks) > MaxEventTasks {
-		return in, fmt.Errorf("invalid task event: tasks names at most %d tasks", MaxEventTasks)
+		return in, invalidTask(fmt.Sprintf("invalid task event: tasks names at most %d tasks", MaxEventTasks))
 	}
 	seen := map[int64]bool{in.TaskID: true}
 	for _, id := range in.Tasks {
 		if id < 1 || seen[id] {
-			return in, errors.New("invalid task event: tasks must be positive, distinct and not task_id")
+			return in, invalidTask("invalid task event: tasks must be positive, distinct and not task_id")
 		}
 		seen[id] = true
 	}
@@ -1333,7 +1333,7 @@ func deployCommentDetails(record StoredDeployRecord) (body, key string) {
 	if record.Record.HeadSHA != nil {
 		sha = *record.Record.HeadSHA
 	}
-	if sha == "" && record.Record.DeployedRef != nil && gitSHARE.MatchString(*record.Record.DeployedRef) {
+	if sha == "" && record.Record.DeployedRef != nil && ValidGitSHA(*record.Record.DeployedRef) {
 		sha = *record.Record.DeployedRef
 	}
 	shortSHA := sha

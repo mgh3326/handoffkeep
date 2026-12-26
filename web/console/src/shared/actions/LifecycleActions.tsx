@@ -1,23 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  closeTaskCompleted, closeTaskMerged, dropTask, fetchLanes, holdTask, newEventKey, orderTask, relaneTask, reopenTask,
-  TaskActionError, taskActionMessage,
+  closeTaskCompleted, closeTaskMerged, dropTask, fetchLanes, holdTask, orderTask, relaneTask, reopenTask,
+  taskActionMessage,
 } from "../boardApi";
+import { announce } from "../announce";
+import { WriteError } from "../http";
+import { randomID } from "../id";
 import { MCP_SERVICES } from "../boardTypes";
 import { stateLabel } from "../states";
 import type { Action, ActionTarget } from "./index";
 import { ActionDialog } from "./dialogs";
-
-function announce(message: string) {
-  window.dispatchEvent(new CustomEvent("hk-console-announce", { detail: message }));
-}
 
 function undoLater(message: string, undo: () => Promise<void>) {
   window.dispatchEvent(new CustomEvent("hk-lifecycle-undo", { detail: { message, undo } }));
 }
 
 function failed(error: unknown) {
-  const code = error instanceof TaskActionError ? error.code : "network";
+  const code = error instanceof WriteError ? error.code : "network";
   window.dispatchEvent(new CustomEvent("hk-lifecycle-error", { detail: taskActionMessage(code) }));
 }
 
@@ -50,7 +49,7 @@ function ConfirmAction({ action, target, eventKey, close, onApplied }: { action:
   // A key belongs to one submitted intent. Editing a field after a failed
   // attempt starts a new intent (and a new key); an unchanged retry replays.
   const [key, setKey] = useState(eventKey);
-  const edit = (apply: () => void) => { apply(); setKey(newEventKey()); };
+  const edit = (apply: () => void) => { apply(); setKey(randomID()); };
   const run = async (work: () => Promise<string>) => {
     setPending(true);
     try {
@@ -159,7 +158,7 @@ function HoldAction({ target, eventKey, close, onApplied }: { target: ActionTarg
       .then(result => {
         close();
         announce(held ? "보류했습니다." : "보류를 해제했습니다.");
-        const undoKey = newEventKey();
+        const undoKey = randomID();
         undoLater(held ? "보류했습니다" : "보류를 해제했습니다", async () => {
           try {
             if (held) await holdTask(target.id, false, result.previous, undoKey);
@@ -187,7 +186,7 @@ function RelaneDialog({ target, eventKey, close, onApplied }: { target: ActionTa
   const [key, setKey] = useState(eventKey);
   // A changed destination or reason is a new intent with a new key; an
   // unchanged retry replays the recorded move instead of applying a second.
-  const edit = (apply: () => void) => { apply(); setKey(newEventKey()); };
+  const edit = (apply: () => void) => { apply(); setKey(randomID()); };
   useEffect(() => {
     let active = true;
     void fetchLanes()
@@ -207,8 +206,8 @@ function RelaneDialog({ target, eventKey, close, onApplied }: { target: ActionTa
         close();
         announce(result.changed ? "레인을 옮겼습니다." : "이미 그 레인에 있습니다.");
         if (!result.changed) return;
-        if (result.relay === "failed" || result.relay === "unconfigured") failed(new TaskActionError(0, "relay_failed"));
-        const undoKey = newEventKey();
+        if (result.relay === "failed" || result.relay === "unconfigured") failed(new WriteError(0, "relay_failed"));
+        const undoKey = randomID();
         undoLater("레인을 옮겼습니다", async () => {
           try {
             await relaneTask(target.id, result.previous, "레인 이동 실행 취소", undoKey, key);
@@ -274,8 +273,8 @@ function OrderDialog({ target, eventKey, close, onApplied }: { target: ActionTar
   >
     <p>{stateLabel(target.state)} 작업을 담당 레인에 진행하라고 지시합니다. 적은 말이 운영자의 지시로 그대로 기록됩니다.</p>
     <p>이 지시에는 머지·배포·비용·시크릿·정책 승인이 포함되지 않으며, hk는 작업자를 시작하지 않습니다.</p>
-    <label>지시 <textarea value={words} onChange={e => { setWords(e.target.value); setKey(newEventKey()); }} /></label>
-    <label>실행 서비스 <select value={targetService} onChange={e => { setTargetService(e.target.value); setKey(newEventKey()); }}>
+    <label>지시 <textarea value={words} onChange={e => { setWords(e.target.value); setKey(randomID()); }} /></label>
+    <label>실행 서비스 <select value={targetService} onChange={e => { setTargetService(e.target.value); setKey(randomID()); }}>
       <option value="">없음</option>
       {MCP_SERVICES.map(service => <option key={service} value={service}>{service}</option>)}
     </select></label>

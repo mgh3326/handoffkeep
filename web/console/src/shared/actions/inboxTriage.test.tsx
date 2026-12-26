@@ -284,7 +284,7 @@ it("keeps the shortcuts inactive inside a text input", () => {
 });
 
 it("reports a refused write in Korean and offers no undo", async () => {
-  fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ error: "invalid_snooze" }), { status: 400 }));
+  fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ error: "invalid_inbox_snooze" }), { status: 400 }));
   render(<Fixture rows={[row("task:1")]} />);
   fireEvent.keyDown(focusRow("task:1"), { key: "h" });
   fireEvent.click(within(screen.getByRole("dialog", { name: "다시 알림 시각" })).getByRole("button", { name: /1시간/ }));

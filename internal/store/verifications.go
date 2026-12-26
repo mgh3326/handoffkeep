@@ -35,7 +35,6 @@ var (
 	verificationCI      = map[string]bool{"success": true, "failure": true, "pending": true, "none": true}
 	verificationSources = map[string]bool{"direct_merge": true, "mergewake": true}
 	verifierRE          = regexp.MustCompile(`^[A-Za-z0-9._:@-]{1,128}$`)
-	headSHARE           = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
 // maxEvidence is the byte cap of an https evidence link.
@@ -116,7 +115,7 @@ func checkVerification(in VerificationInput) error {
 		return errors.New("invalid verification: pr must be a PR URL")
 	}
 	switch {
-	case !headSHARE.MatchString(in.HeadSHA):
+	case !ValidGitSHA(in.HeadSHA):
 		return errors.New("invalid verification: head_sha must be 40 lowercase hex characters")
 	case !verificationLevels[in.Level]:
 		return errors.New("invalid verification: level must be live-verified, unit-test-verified, type-check-only, verifier-blocked or verifier-failed")

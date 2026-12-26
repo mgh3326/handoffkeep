@@ -62,9 +62,6 @@ func (s Service) dotsResults() DotsResultStore {
 var decisionResolverRE = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 var decodeFieldRE = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
 
-// attachmentPathSHARE is a content address in a URL path.
-var attachmentPathSHARE = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
 // DecisionResolveInput records an answer made outside the web console and
 // closes the matching open decision. It is shared by the HTTP route and the
 // authenticated remote client payload.
@@ -1679,7 +1676,7 @@ func relaneErrorCode(err error) string {
 	if _, ok := guard.SecretPattern(err); ok {
 		return "secret_like_content"
 	}
-	if strings.HasPrefix(err.Error(), "invalid task relane") {
+	if errors.Is(err, store.ErrInvalidTaskRelane) {
 		return "invalid_task_relane"
 	}
 	return "internal_error"
@@ -2032,7 +2029,7 @@ func (s Server) benchRepPatch(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.auth(w, r); !ok {
 		return
 	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	id, err := pathID(r, "id")
 	if err != nil || id < 1 {
 		writeError(w, http.StatusBadRequest, "invalid_context")
 		return
@@ -2659,7 +2656,7 @@ func (s Server) attachmentArchive(w http.ResponseWriter, r *http.Request) {
 	}
 	defer r.Body.Close()
 	sha := r.PathValue("sha")
-	if !attachmentPathSHARE.MatchString(sha) {
+	if !store.ValidSHA256(sha) {
 		writeError(w, http.StatusBadRequest, "invalid_context")
 		return
 	}

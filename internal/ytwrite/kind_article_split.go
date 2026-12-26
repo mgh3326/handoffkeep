@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/mgh3326/handoffkeep/internal/clip"
 )
 
 // The article_split kind (hk 5085, design/2026-11-18/hk5085-yt-split): a
@@ -86,7 +88,7 @@ func PartMarker(opID int64, i, n int) string {
 // part's summary differs (S4).
 func SplitPartSummary(summary string, i, n int) string {
 	suffix := " / part " + strconv.Itoa(i) + " of " + strconv.Itoa(n)
-	return truncateRunes(summary, ArticleSummaryLimit-utf8.RuneCountInString(suffix)) + suffix
+	return clip.Runes(summary, ArticleSummaryLimit-utf8.RuneCountInString(suffix)) + suffix
 }
 
 // RenderSplitPart is part i of n's content: the provenance line, the chunk (a

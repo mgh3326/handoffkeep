@@ -55,3 +55,26 @@ export function formatAge(seconds: number): string {
   const remHours = hours % 24;
   return remHours > 0 ? `${days}일 ${remHours}시간` : `${days}일`;
 }
+
+/** One-unit age for list rows, "방금 / 12분 / 3시간 / 2일", between a past time
+ * and now; null when either time cannot be read. */
+export function formatAgeShort(nowIso: string, iso: string): string | null {
+  const minutes = Math.floor((Date.parse(nowIso) - Date.parse(iso)) / 60_000);
+  if (!Number.isFinite(minutes)) return null;
+  if (minutes < 1) return "방금";
+  if (minutes < 60) return `${minutes}분`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}시간`;
+  return `${Math.floor(hours / 24)}일`;
+}
+
+/** "MM-DD HH:MM" in KST for a compact row, or null for an unparsable time. */
+export function formatStampKST(iso: string): string | null {
+  return formatMinuteKST(iso)?.slice(5, 16) ?? null;
+}
+
+/** "HH:MM:SS" in KST for a "last checked" note. */
+export function formatClockKST(ms: number): string {
+  const d = new Date(ms + 9 * 60 * 60 * 1000);
+  return `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+}

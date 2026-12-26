@@ -2,6 +2,8 @@
 // server-side saved searches are deliberately out of scope. A malformed
 // stored entry is dropped rather than rendered as a broken search.
 
+import { randomID } from "./id";
+import { isRecord } from "./payload";
 import { readStored, STORAGE_KEYS, writeStored } from "./storage";
 
 export type SavedSearch = { id: string; name: string; query: string };
@@ -10,19 +12,8 @@ export const MAX_SAVED_SEARCHES = 50;
 const MAX_NAME = 60;
 export const MAX_QUERY = 500;
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function trim(value: string, limit: number): string {
   return value.trim().slice(0, limit);
-}
-
-function newID(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 export function makeSavedSearch(name: string, query: string): SavedSearch | null {
@@ -31,7 +22,7 @@ export function makeSavedSearch(name: string, query: string): SavedSearch | null
   // A longer query is refused, never cut: a cut query can end inside a quoted
   // phrase and then means something else when applied.
   if (trimmedName === "" || trimmedQuery === "" || trimmedQuery.length > MAX_QUERY) return null;
-  return { id: newID(), name: trimmedName, query: trimmedQuery };
+  return { id: randomID(), name: trimmedName, query: trimmedQuery };
 }
 
 export function renameSavedSearch(search: SavedSearch, name: string): SavedSearch | null {
@@ -52,7 +43,7 @@ export function readSavedSearches(storage?: Pick<Storage, "getItem">): SavedSear
   const seen = new Set<string>();
   const out: SavedSearch[] = [];
   for (const entry of parsed) {
-    if (!record(entry)) continue;
+    if (!isRecord(entry)) continue;
     if (typeof entry.id !== "string" || typeof entry.name !== "string" || typeof entry.query !== "string") continue;
     const id = entry.id.trim();
     const name = trim(entry.name, MAX_NAME);

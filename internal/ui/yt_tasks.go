@@ -236,14 +236,14 @@ func buildYTSnapshot(schema youtrack.Schema, issues []youtrack.Issue, links map[
 }
 
 // youTrackReadFailed answers a failed task-page read: 502 when YouTrack
-// failed, 500 when hk's database did.
+// failed, writeStoreError's answer when hk's database did.
 func youTrackReadFailed(w http.ResponseWriter, r *http.Request, err error) {
 	log.Printf("ui.youtrack_read_failed route=%q err=%q", r.Pattern, err)
 	if errors.Is(err, errYouTrackRead) {
 		writeJSONError(w, http.StatusBadGateway, "youtrack_unavailable")
 		return
 	}
-	writeJSONError(w, http.StatusInternalServerError, "internal_error")
+	writeStoreError(w, r, err)
 }
 
 // withYouTrackFields puts the YouTrack-owned fields of an issue on hk's row of

@@ -2,7 +2,8 @@ import { useCallback, useMemo, useState } from "react";
 import { usePoll } from "../shared/usePoll";
 import { formatAge, formatMinuteKST, formatMinuteUTC } from "../shared/time";
 import { Mono } from "../shared/ui/Mono";
-import { BatterySpawnError, FLEET_ACTIVE_JOBS_MAX, loadFleetStatus, setBatterySpawn } from "./api";
+import { WriteError } from "../shared/http";
+import { FLEET_ACTIVE_JOBS_MAX, loadFleetStatus, setBatterySpawn } from "./api";
 import type {
   FleetStatusActiveJob,
   FleetStatusHost,
@@ -180,7 +181,7 @@ function BatterySwitch({ machine, allow, onChanged }: { machine: string; allow: 
       await setBatterySpawn(machine, !allow);
       onChanged();
     } catch (err) {
-      const code = err instanceof BatterySpawnError ? err.code : "unknown";
+      const code = err instanceof WriteError ? err.code : "unknown";
       setError(`스폰 설정을 바꾸지 못했습니다. ${BATTERY_WRITE_MESSAGE[code] ?? "잠시 후 다시 시도하세요."}`);
     } finally {
       setPending(false);

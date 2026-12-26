@@ -82,20 +82,6 @@ function parse(iso: string | null | undefined): number | null {
   return Number.isFinite(t) ? t : null;
 }
 
-/** "방금 / 12분 / 3시간 / 2일" between a past time and now; null when either
- * time cannot be read. */
-export function formatAge(nowIso: string, iso: string): string | null {
-  const now = parse(nowIso);
-  const then = parse(iso);
-  if (now === null || then === null) return null;
-  const minutes = Math.floor((now - then) / 60_000);
-  if (minutes < 1) return "방금";
-  if (minutes < 60) return `${minutes}분`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}시간`;
-  return `${Math.floor(hours / 24)}일`;
-}
-
 /** "5시간" left until a due time (rounded up), or null when it is already
  * past or unreadable. */
 export function formatRemaining(nowIso: string, dueIso: string): string | null {

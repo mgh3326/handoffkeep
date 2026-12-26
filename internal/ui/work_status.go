@@ -181,7 +181,7 @@ func (h *Handler) readWorkStatus(w http.ResponseWriter, r *http.Request, now tim
 	status, err := h.store.ReadWorkStatus(r.Context(), now)
 	if err != nil {
 		log.Printf("ui.work_status_error err=%q", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return nil, false
 	}
 	return status, true

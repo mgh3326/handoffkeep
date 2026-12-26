@@ -1,9 +1,11 @@
 import { TranslatedText } from "../shared/translation";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { CommentWriteError, fetchTaskDetail, fetchTaskComments, fetchTaskAttachments, fetchReferencedAttachments, HttpError, postTaskComment, readCsrfToken, taskActionMessage, type ReferencedAttachments } from "../shared/boardApi";
+import { fetchTaskDetail, fetchTaskComments, fetchTaskAttachments, fetchReferencedAttachments, HttpError, postTaskComment, taskActionMessage, type ReferencedAttachments } from "../shared/boardApi";
 import type { BoardAttachment, BoardComment, BoardDetail, WorkChange, WorkDocument } from "../shared/boardTypes";
 import { stateLabel } from "../shared/states";
 import { readStored, STORAGE_KEYS, writeStored } from "../shared/storage";
+import { WriteError } from "../shared/http";
+import { docHref } from "../shared/links";
 import { formatAge, formatMinuteKST } from "../shared/time";
 import { eventText } from "../shared/timeline";
 import { TaskActions } from "../shared/actions/TaskActions";
@@ -58,10 +60,6 @@ function readSectionPrefs(): Record<string, boolean> {
   } catch {
     return {};
   }
-}
-
-function docHref(key: string): string {
-  return `/ui/doc/${key.split("/").map(encodeURIComponent).join("/")}`;
 }
 
 function DocRow({ doc, reference = false }: { doc: WorkDocument; reference?: boolean }) {
@@ -119,7 +117,7 @@ function Section({ id, title, count, truncated, open, onOpenChange, children }: 
 }
 
 function commentErrorMessage(error: unknown): string {
-  if (error instanceof CommentWriteError) {
+  if (error instanceof WriteError) {
     const message = taskActionMessage(error.code);
     return message === "저장하지 못했습니다." && error.code !== "" ? `${message} (${error.code})` : message;
   }
@@ -136,15 +134,10 @@ function CommentForm({ id, onPosted }: { id: number; onPosted: () => void }) {
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (sending || text.trim() === "") return;
-    const csrf = readCsrfToken();
-    if (!csrf) {
-      setError(taskActionMessage("missing_csrf"));
-      return;
-    }
     setSending(true);
     setError("");
     try {
-      await postTaskComment(id, text, csrf);
+      await postTaskComment(id, text);
       setText("");
       onPosted();
     } catch (err) {

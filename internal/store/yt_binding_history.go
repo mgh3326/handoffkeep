@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/ytwrite"
 )
 
@@ -124,7 +125,7 @@ func (s *Store) UnbindYTTaskBinding(ctx context.Context, taskID int64, o YTUnbin
 func (s *Store) unbindYTTaskBindingOnce(ctx context.Context, taskID int64, o YTUnbindOptions) (YTUnbindResult, error) {
 	res := YTUnbindResult{TaskID: taskID, Rejected: []YTUnbindOp{}, Released: []int64{}, Stranded: []int64{}}
 	if taskID < 1 || o.By == "" || !validText(o.By, 200) || !validText(o.Reason, 2000) {
-		return res, errors.New("invalid task unbind")
+		return res, invalidTask("invalid task unbind")
 	}
 	tx, release, err := s.begin(ctx)
 	if err != nil {
@@ -196,7 +197,7 @@ func (s *Store) unbindYTTaskBindingOnce(ctx context.Context, taskID int64, o YTU
 	now := time.Now().UTC()
 	var commentOps []int64
 	res.Rejected, commentOps, err = ytRejectBindingOpsTx(ctx, tx, taskKey, b, reason,
-		clipText(fmt.Sprintf("the binding to %s on %s was removed by %s", b.IssueID, b.Tenant, o.By), 2000), now)
+		clip.Bytes(fmt.Sprintf("the binding to %s on %s was removed by %s", b.IssueID, b.Tenant, o.By), 2000), now)
 	if err != nil {
 		return res, err
 	}

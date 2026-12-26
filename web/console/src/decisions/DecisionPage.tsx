@@ -1,13 +1,14 @@
 import { useShowOriginal } from "../shared/translation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { readCsrfToken } from "../shared/boardApi";
+import { readCsrfToken } from "../shared/http";
 import { isTypingTarget } from "../shared/search";
 import { formatMinuteKST } from "../shared/time";
 import { Chip } from "../shared/ui/Chip";
 import { Mono } from "../shared/ui/Mono";
 import { stateLabel } from "../shared/states";
 import { StateIcon } from "../shared/StateIcon";
-import { formatAge, formatRemaining, parseQuestion } from "./format";
+import { formatAgeShort } from "../shared/time";
+import { formatRemaining, parseQuestion } from "./format";
 import { loadDetail, postResolve } from "./api";
 import { Icon } from "../shared/Icon";
 import { ConfirmSheet } from "./ConfirmSheet";
@@ -55,7 +56,7 @@ function policyLabel(raw: string): string {
 function deadline(iso: string) {
   const now = new Date().toISOString();
   const left = formatRemaining(now, iso);
-  const past = left === null ? formatAge(now, iso) : null;
+  const past = left === null ? formatAgeShort(now, iso) : null;
   const ms = Date.parse(iso) - Date.now();
   const rel = left !== null ? `${left} 남음` : past !== null ? `${past} 경과` : "";
   return `${formatMinuteKST(iso) ?? iso}${rel ? ` · ${rel}` : ""}${ms >= 0 && ms <= 2 * 60 * 60_000 ? " · 임박" : ""}`;
@@ -309,7 +310,7 @@ export function DecisionPage({ id }: { id: string }) {
           text: "",
           saved_at: new Date().toISOString(),
         });
-      } else if (response.status >= 200 && response.status < 300) {
+      } else if ((response.status >= 200 && response.status < 300) || response.raw === "store_outcome_unknown") {
         setScreen("unconfirmed");
         setChecked(false);
       } else {

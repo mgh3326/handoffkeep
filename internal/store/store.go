@@ -434,7 +434,7 @@ func validDecisionOptionAttachments(list []DecisionOptionAttachment) bool {
 	}
 	seen := map[string]bool{}
 	for _, attachment := range list {
-		if !attachmentSHARE.MatchString(attachment.SHA256) || seen[attachment.SHA256] {
+		if !ValidSHA256(attachment.SHA256) || seen[attachment.SHA256] {
 			return false
 		}
 		seen[attachment.SHA256] = true
@@ -459,8 +459,6 @@ func validDecisionAttachmentCaption(caption string) bool {
 	}
 	return true
 }
-
-var attachmentSHARE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // CheckDecisionOptions is exported for local producers such as the CLI.
 func CheckDecisionOptions(x DecisionOptions) error {
@@ -2709,7 +2707,7 @@ type DuplicateCheck struct {
 // *SimilarTasksError listing them, unless check carries Link or New.
 func (s *Store) CreateTaskChecked(ctx context.Context, x Task, check DuplicateCheck) (Task, error) {
 	if check.Link < 0 || (check.Link != 0 && check.New) {
-		return x, errors.New("invalid task: link and new are exclusive")
+		return x, invalidTask("invalid task: link and new are exclusive")
 	}
 	return s.createTask(ctx, x, &check)
 }
@@ -2721,16 +2719,16 @@ func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (
 	if x.Expected != nil {
 		normalized, ok := normalizeExpected(*x.Expected)
 		if !ok {
-			return x, errors.New("invalid task: expected must be between 1m and 90d")
+			return x, invalidTask("invalid task: expected must be between 1m and 90d")
 		}
 		x.Expected = &normalized
 	}
 	if x.BodyDoc != "" && !ValidBodyDoc(x.BodyDoc) {
-		return x, errors.New("invalid task: body_doc must be a document key or key#section")
+		return x, invalidTask("invalid task: body_doc must be a document key or key#section")
 	}
 	syncLegacyGradeTier(&x.Refs)
 	if !validTask(x) {
-		return x, errors.New("invalid task")
+		return x, invalidTask("invalid task")
 	}
 	if err := checkTaskPriority(x.Priority); err != nil {
 		return x, err
@@ -2738,16 +2736,16 @@ func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (
 	// Disposition items are born only through CreateDisposition, which moves
 	// them to needs_decision inside the creating transaction.
 	if x.Refs.Closure != nil {
-		return x, errors.New("invalid task: closure is not patchable")
+		return x, invalidTask("invalid task: closure is not patchable")
 	}
 	if x.Refs.Disposition != nil {
-		return x, errors.New("invalid task: disposition items use CreateDisposition")
+		return x, invalidTask("invalid task: disposition items use CreateDisposition")
 	}
 	if x.Refs.DecisionRequest != nil {
-		return x, errors.New("invalid task: decision requests use tasks decision-request")
+		return x, invalidTask("invalid task: decision requests use tasks decision-request")
 	}
 	if x.Source != "" || x.SourceRef != "" {
-		return x, errors.New("invalid task: source and source_ref are set by intake and ticket sets")
+		return x, invalidTask("invalid task: source and source_ref are set by intake and ticket sets")
 	}
 	if err := guard.Reject(x.Title); err != nil {
 		return x, err
@@ -2765,7 +2763,7 @@ func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (
 	setTaskPR(&x, "", x.CreatedAt)
 	refs, err := json.Marshal(x.Refs)
 	if err != nil {
-		return x, errors.New("invalid task refs")
+		return x, invalidTask("invalid task refs")
 	}
 	x.State, x.ClaimedBy = StateBacklog, ""
 	// A retried attempt (MySQL deadlock) starts from the validated input again.
@@ -2799,7 +2797,7 @@ func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (
 			}
 			setTaskPR(&x, pr, x.CreatedAt)
 			if refs, err = json.Marshal(x.Refs); err != nil {
-				return errors.New("invalid task refs")
+				return invalidTask("invalid task refs")
 			}
 		}
 		if x.ParentID != nil {
@@ -2813,7 +2811,7 @@ func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (
 				return err
 			}
 			if !exists {
-				return fmt.Errorf("invalid task: link %d does not exist", check.Link)
+				return invalidTask(fmt.Sprintf("invalid task: link %d does not exist", check.Link))
 			}
 		}
 		if check != nil && check.Link == 0 && !check.New {
@@ -2886,10 +2884,10 @@ func (s *Store) ClaimTask(ctx context.Context, id int64, by, jobID, noJob string
 func (s *Store) RebindTaskJob(ctx context.Context, id int64, fromJob, toJob, by, reason string) (Task, error) {
 	reason = taskReasonText(reason)
 	if !validText(fromJob, 4096) || fromJob == "" || !validText(toJob, 4096) || toJob == "" || fromJob == toJob {
-		return Task{}, errors.New("invalid task rebind job ids")
+		return Task{}, invalidTask("invalid task rebind job ids")
 	}
 	if !validText(by, 128) || by == "" || !validText(reason, MaxBytes) || reason == "" {
-		return Task{}, errors.New("invalid task rebind claimant or reason")
+		return Task{}, invalidTask("invalid task rebind claimant or reason")
 	}
 	for _, value := range []string{fromJob, toJob, reason} {
 		if err := guard.Reject(value); err != nil {
@@ -3032,7 +3030,7 @@ func (s *Store) RelaneTask(ctx context.Context, id int64, to, by, note string, a
 // when set, name the idempotent operator write on the recorded event.
 func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, by, note string, allowNewLane bool, source, ref string) (x Task, changed bool, err error) {
 	if !validName(to) || by == "" || !validText(by, 128) || strings.TrimSpace(note) == "" || !validText(note, MaxBytes) {
-		return Task{}, false, errors.New("invalid task relane")
+		return Task{}, false, ErrInvalidTaskRelane
 	}
 	if err := guard.Reject(note); err != nil {
 		return Task{}, false, err
@@ -3113,7 +3111,7 @@ func (s *Store) SetTaskProject(ctx context.Context, id int64, project, by, note 
 
 func (s *Store) SetTaskProjectWithMetadata(ctx context.Context, id int64, project, by, note string, patch *ProjectMetadataPatch) (x Task, changed bool, err error) {
 	if !validName(project) || by == "" || !validText(by, 128) || !validText(note, MaxBytes) {
-		return Task{}, false, errors.New("invalid task project change")
+		return Task{}, false, invalidTask("invalid task project change")
 	}
 	if err := guard.Reject(note); err != nil {
 		return Task{}, false, err
@@ -3195,7 +3193,7 @@ func (s *Store) SetTaskArea(ctx context.Context, id int64, area *string, by, not
 		return Task{}, false, err
 	}
 	if by == "" || !validText(by, 128) || !validText(note, MaxBytes) {
-		return Task{}, false, errors.New("invalid task area change")
+		return Task{}, false, invalidTask("invalid task area change")
 	}
 	if err := guard.Reject(note); err != nil {
 		return Task{}, false, err
@@ -3265,7 +3263,7 @@ func (s *Store) ListTaskProjects(ctx context.Context) ([]string, error) {
 // share the lane alphabet; created=false when the name already exists.
 func (s *Store) AddTaskProject(ctx context.Context, name, by string) (bool, error) {
 	if !validName(name) || by == "" || !validText(by, 128) {
-		return false, errors.New("invalid task project")
+		return false, invalidTask("invalid task project")
 	}
 	if s.dialect == mysqlDialect {
 		// ON DUPLICATE KEY UPDATE reports a matched row as one affected row here,
@@ -3357,7 +3355,7 @@ func validTaskSet(set string) bool {
 // ListTasksFiltered lists tasks matching q and marks stalled rows.
 func (s *Store) ListTasksFiltered(ctx context.Context, tq TaskQuery) ([]Task, error) {
 	if !validTaskQuery(tq.Lane, tq.State, tq.ParentLane, tq.Project) || (tq.AfterID != nil && *tq.AfterID < 0) || !validTaskSet(tq.Set) {
-		return nil, errors.New("invalid task query")
+		return nil, invalidTask("invalid task query")
 	}
 	if err := checkTaskAreaFilter(tq.Area); err != nil {
 		return nil, err
@@ -4351,7 +4349,7 @@ func ValidTaskRefID(id string) bool {
 }
 func monthNow() string { return time.Now().UTC().Format("2006-01") }
 func (s *Store) GetAttachment(ctx context.Context, sha string) (Attachment, bool, error) {
-	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(sha) {
+	if !ValidSHA256(sha) {
 		return Attachment{}, false, errors.New("invalid attachment sha")
 	}
 	var x Attachment
@@ -4385,7 +4383,7 @@ func (s *Store) ListAttachmentObjects(ctx context.Context) ([]Attachment, error)
 }
 
 func (s *Store) SetAttachmentObjectLocation(ctx context.Context, sha, location string) error {
-	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(sha) || location == "" || !validText(location, 2048) {
+	if !ValidSHA256(sha) || location == "" || !validText(location, 2048) {
 		return errors.New("invalid attachment object location")
 	}
 	result, err := s.db().Exec(ctx, s.q(`UPDATE attachments SET object_location=$2 WHERE sha256=$1`, `UPDATE attachments SET object_location=? WHERE sha256=?`), attachmentLocationArgs(s.dialect, sha, location)...)
@@ -4440,7 +4438,7 @@ func (s *Store) PutAttachment(ctx context.Context, x Attachment, storageCap, put
 
 // putAttachmentOnce is one attempt of PutAttachment's transaction.
 func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap, putCap int64) (Attachment, bool, error) {
-	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(x.SHA256) || x.SizeBytes < 0 || x.MIME == "" || !validText(x.OriginalName, 512) || !validAttachmentRef(x.RefKind, x.RefID) {
+	if !ValidSHA256(x.SHA256) || x.SizeBytes < 0 || x.MIME == "" || !validText(x.OriginalName, 512) || !validAttachmentRef(x.RefKind, x.RefID) {
 		return x, false, errors.New("invalid attachment")
 	}
 	if !ValidActor(x.CreatedBy) {
@@ -4594,7 +4592,7 @@ func (s *Store) FinalizeAttachmentUpload(ctx context.Context, id, nonce string, 
 
 // finalizeAttachmentUploadOnce is one attempt of FinalizeAttachmentUpload's transaction.
 func (s *Store) finalizeAttachmentUploadOnce(ctx context.Context, id, nonce string, x Attachment, storageCap, putCap int64) (Attachment, bool, error) {
-	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(x.SHA256) || x.SizeBytes < 0 || x.MIME == "" || !validText(x.OriginalName, 512) || !validAttachmentRef(x.RefKind, x.RefID) {
+	if !ValidSHA256(x.SHA256) || x.SizeBytes < 0 || x.MIME == "" || !validText(x.OriginalName, 512) || !validAttachmentRef(x.RefKind, x.RefID) {
 		return x, false, errors.New("invalid attachment")
 	}
 	if !ValidActor(x.CreatedBy) {
@@ -4767,7 +4765,7 @@ func (s *Store) AttachmentsBySHA(ctx context.Context, shas []string) (map[string
 	out := map[string]Attachment{}
 	valid := make([]string, 0, len(shas))
 	for _, sha := range shas {
-		if attachmentSHARE.MatchString(sha) {
+		if ValidSHA256(sha) {
 			valid = append(valid, sha)
 		}
 	}
@@ -4824,7 +4822,7 @@ func (s *Store) listTaskAttachmentsByRefs(ctx context.Context, ids []int64, perR
 	refs := make([]string, len(ids))
 	for i, id := range ids {
 		if id < 1 {
-			return nil, errors.New("invalid task ref id")
+			return nil, invalidTask("invalid task ref id")
 		}
 		refs[i] = strconv.FormatInt(id, 10)
 	}

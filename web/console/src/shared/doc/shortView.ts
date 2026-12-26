@@ -10,6 +10,7 @@
 // same shape, so do not change it here.
 
 import { SANITIZED_ID_PREFIX, fileAnchorId } from "./tableLinks";
+import { docHref } from "../links";
 
 /** A tbls combined-document key: `tbls/<host>/<engine>/<db>/doc`. */
 const SHORT_VIEW_KEY = /^tbls\/[^/]+\/[^/]+\/[^/]+\/doc$/;
@@ -280,12 +281,6 @@ export function formatCount(n: number): string {
   const neg = n < 0 ? "-" : "";
   const digits = String(Math.abs(Math.trunc(n)));
   return neg + digits.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-}
-
-/** One `/ui/doc/<key>` href: each segment encoded, since the route splits on
- * `/` and decodes each segment. */
-export function docHref(key: string): string {
-  return `/ui/doc/${key.split("/").map(encodeURIComponent).join("/")}`;
 }
 
 /** The plain link that opens today's full view. */

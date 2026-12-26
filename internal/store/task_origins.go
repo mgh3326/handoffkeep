@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/guard"
 )
 
@@ -116,9 +117,7 @@ func checkTaskOriginInput(in *TaskOriginInput) error {
 	if !utf8.ValidString(in.Title) || strings.ContainsRune(in.Title, 0) {
 		return errors.New("invalid origin: title is not text")
 	}
-	if r := []rune(in.Title); len(r) > originTitleRunes {
-		in.Title = string(r[:originTitleRunes])
-	}
+	in.Title = clip.Runes(in.Title, originTitleRunes)
 	// Every caller-supplied text field passes the secret guard: a GitHub or
 	// Sentry external_id is free text, so a token pasted there would otherwise
 	// be stored and returned by the list and find APIs (review on #160).

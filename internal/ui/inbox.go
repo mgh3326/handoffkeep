@@ -73,7 +73,7 @@ func (h *Handler) inboxState(w http.ResponseWriter, r *http.Request, identity cf
 	if input.Action == store.InboxActionSnooze && input.Until != "" {
 		parsed, err := time.Parse(time.RFC3339, input.Until)
 		if err != nil {
-			writeJSONError(w, http.StatusBadRequest, "invalid_snooze")
+			writeJSONError(w, http.StatusBadRequest, "invalid_inbox_snooze")
 			return
 		}
 		until = &parsed
@@ -81,12 +81,8 @@ func (h *Handler) inboxState(w http.ResponseWriter, r *http.Request, identity cf
 	outcome.target = auditTarget(input.Items[0])
 	result, err := h.store.ApplyInbox(r.Context(), input.Items, input.Action, until, apiIdentity(identity), input.EventKey)
 	if err != nil {
-		switch {
-		case errors.Is(err, store.ErrInvalidInboxWrite), errors.Is(err, store.ErrInvalidInboxSnooze):
-			writeJSONError(w, http.StatusBadRequest, inboxStoreCode(err))
-		default:
-			log.Printf("ui.inbox_write_failed err=%q", err.Error())
-			writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		if writeStoreError(w, r, err) {
+			log.Printf("ui.inbox_write_failed err=%q", err)
 			outcome.result = "error"
 		}
 		return
@@ -94,11 +90,11 @@ func (h *Handler) inboxState(w http.ResponseWriter, r *http.Request, identity cf
 	response := inboxWriteResponse{Action: input.Action, Items: make([]inboxItemView, 0, len(result.Items)), Failed: []inboxFailureView{}, Skipped: result.Skipped}
 	for _, item := range result.Items {
 		if item.Err != nil {
-			code := inboxStoreCode(item.Err)
-			if code == "internal_error" {
+			answer := storeAnswer(r, item.Err)
+			if answer.Internal {
 				log.Printf("ui.inbox_item_failed item_key=%q err=%q", item.ItemKey, item.Err.Error())
 			}
-			response.Failed = append(response.Failed, inboxFailureView{ItemKey: item.ItemKey, Error: code})
+			response.Failed = append(response.Failed, inboxFailureView{ItemKey: item.ItemKey, Error: answer.Code()})
 			continue
 		}
 		response.Items = append(response.Items, inboxItemViewOf(item.State))
@@ -123,13 +119,10 @@ func (h *Handler) inboxUndo(w http.ResponseWriter, r *http.Request, identity cfa
 	}
 	restored, err := h.store.UndoInbox(r.Context(), input.EventKey, apiIdentity(identity))
 	if err != nil {
-		if errors.Is(err, store.ErrInvalidInboxWrite) {
-			writeJSONError(w, http.StatusBadRequest, "invalid_request")
-			return
+		if writeStoreError(w, r, err) {
+			log.Printf("ui.inbox_undo_failed err=%q", err)
+			outcome.result = "error"
 		}
-		log.Printf("ui.inbox_undo_failed err=%q", err.Error())
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
-		outcome.result = "error"
 		return
 	}
 	items := make([]inboxItemView, 0, len(restored))
@@ -159,19 +152,19 @@ func (h *Handler) inboxStates(w http.ResponseWriter, r *http.Request, identity c
 		keys = strings.Split(raw, ",")
 	}
 	if len(keys) > inboxReadLimit {
-		writeJSONError(w, http.StatusBadRequest, "invalid_query")
+		writeJSONError(w, http.StatusBadRequest, "invalid_context")
 		return
 	}
 	for _, key := range keys {
 		if !store.ValidInboxItemKey(key) {
-			writeJSONError(w, http.StatusBadRequest, "invalid_query")
+			writeJSONError(w, http.StatusBadRequest, "invalid_context")
 			return
 		}
 	}
 	states, err := h.store.InboxStates(r.Context(), keys)
 	if err != nil {
 		log.Printf("ui.inbox_states_failed err=%q", err.Error())
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		writeStoreError(w, r, err)
 		return
 	}
 	now := time.Now().UTC()
@@ -189,23 +182,4 @@ func (h *Handler) inboxStates(w http.ResponseWriter, r *http.Request, identity c
 		items = append(items, stateView{inboxItemView: inboxItemViewOf(state), Woken: state.Woken(now)})
 	}
 	writeBoardJSON(w, map[string]any{"items": items})
-}
-
-// inboxStoreCode maps a store refusal to the console's wire word. The console
-// never renders a bare code; it switches to a Korean message.
-func inboxStoreCode(err error) string {
-	switch {
-	case errors.Is(err, store.ErrInvalidInboxItem):
-		return "invalid_inbox_item"
-	case errors.Is(err, store.ErrInvalidInboxSnooze):
-		return "invalid_snooze"
-	case errors.Is(err, store.ErrInvalidInboxWrite):
-		return "invalid_request"
-	case errors.Is(err, store.ErrDecisionRecordNotFound):
-		return "not_found"
-	case errors.Is(err, store.ErrDecisionRecordNotOpen):
-		return "decision_not_open"
-	default:
-		return "internal_error"
-	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/guard"
 )
 
@@ -432,7 +433,7 @@ func checkJobUpdate(u JobUpdate) error {
 	if u.DiffStat != nil && (u.DiffStat.Files < 0 || u.DiffStat.Insertions < 0 || u.DiffStat.Deletions < 0 || u.DiffStat.Files > 2147483647 || u.DiffStat.Insertions > 2147483647 || u.DiffStat.Deletions > 2147483647) {
 		return errors.New("invalid diff stat")
 	}
-	if u.ReportSHA256 != nil && !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(*u.ReportSHA256) {
+	if u.ReportSHA256 != nil && !ValidSHA256(*u.ReportSHA256) {
 		return errors.New("invalid report hash")
 	}
 	if u.ReportVersion != nil && (*u.ReportVersion < 1 || *u.ReportVersion > 2147483647) {
@@ -574,11 +575,7 @@ func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 		if j.DiffStat != nil {
 			diff = fmt.Sprintf("diff: %d files, +%d -%d", j.DiffStat.Files, j.DiffStat.Insertions, j.DiffStat.Deletions)
 		}
-		text := []rune(fmt.Sprintf("%s: %s; %s", j.State, reason, diff))
-		if len(text) > 500 {
-			text = text[:500]
-		}
-		j.Summary = &JobSummary{string(text), "server_fallback"}
+		j.Summary = &JobSummary{clip.Runes(fmt.Sprintf("%s: %s; %s", j.State, reason, diff), 500), "server_fallback"}
 	}
 	return j, nil
 }

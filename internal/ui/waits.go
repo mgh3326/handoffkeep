@@ -1,13 +1,11 @@
 package ui
 
 import (
-	"errors"
 	"log"
 	"net/http"
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
-	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
 // waits serves GET /ui/api/waits?section=<key>: the waits sections and the
@@ -19,13 +17,10 @@ func (h *Handler) waits(w http.ResponseWriter, r *http.Request, identity cfacces
 		return
 	}
 	view, err := h.store.ListWaits(r.Context(), time.Now().UTC(), r.URL.Query().Get("section"))
-	if errors.Is(err, store.ErrTaskWaitInvalid) {
-		writeJSONError(w, http.StatusBadRequest, "invalid_context")
-		return
-	}
 	if err != nil {
-		log.Printf("ui.waits_error err=%q", err)
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+		if writeStoreError(w, r, err) {
+			log.Printf("ui.waits_error err=%q", err)
+		}
 		return
 	}
 	writeBoardJSON(w, view)

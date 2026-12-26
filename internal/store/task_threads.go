@@ -7,7 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
+
+	"github.com/mgh3326/handoffkeep/internal/clip"
 )
 
 // Discord task threads (hk 3990; hk:doc design/2026-11-11/operator-surfaces
@@ -100,11 +101,7 @@ const (
 // TaskThreadName is a task's thread name: "#<id> <title>", on one line and
 // cut to TaskThreadNameMaxRunes.
 func TaskThreadName(id int64, title string) string {
-	name := strings.Join(strings.Fields(fmt.Sprintf("#%d %s", id, title)), " ")
-	if utf8.RuneCountInString(name) > TaskThreadNameMaxRunes {
-		name = string([]rune(name)[:TaskThreadNameMaxRunes])
-	}
-	return name
+	return clip.Runes(strings.Join(strings.Fields(fmt.Sprintf("#%d %s", id, title)), " "), TaskThreadNameMaxRunes)
 }
 
 // TaskThreadFindings counts a change's open review findings by severity.

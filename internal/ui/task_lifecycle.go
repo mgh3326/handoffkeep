@@ -2,7 +2,6 @@ package ui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -11,7 +10,7 @@ import (
 	"strings"
 
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
-	"github.com/mgh3326/handoffkeep/internal/guard"
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
@@ -85,7 +84,7 @@ func (h *Handler) closeMerged(w http.ResponseWriter, r *http.Request, identity c
 	}
 	task, path, err := h.store.CloseTaskMerged(r.Context(), id, input.Evidence, apiIdentity(identity), input.Reason, input.EventKey)
 	if err != nil {
-		outcome.result = lifecycleError(w, err)
+		outcome.result = lifecycleError(w, r, err)
 		return
 	}
 	outcome.result = "ok"
@@ -103,7 +102,7 @@ func (h *Handler) closeCompleted(w http.ResponseWriter, r *http.Request, identit
 	}
 	task, err := h.store.CloseTaskCompleted(r.Context(), id, input.Evidence, apiIdentity(identity), input.Reason, input.EventKey)
 	if err != nil {
-		outcome.result = lifecycleError(w, err)
+		outcome.result = lifecycleError(w, r, err)
 		return
 	}
 	outcome.result = "ok"
@@ -130,7 +129,7 @@ func (h *Handler) dropTask(w http.ResponseWriter, r *http.Request, identity cfac
 	case "cancelled", "obsolete":
 		task, err := h.store.DropTask(r.Context(), id, input.Closure, input.Reason, apiIdentity(identity), input.EventKey)
 		if err != nil {
-			outcome.result = lifecycleError(w, err)
+			outcome.result = lifecycleError(w, r, err)
 			return
 		}
 		outcome.result = "ok"
@@ -142,7 +141,7 @@ func (h *Handler) dropTask(w http.ResponseWriter, r *http.Request, identity cfac
 		}
 		task, err := h.store.DuplicateTask(r.Context(), id, input.DuplicateOf, input.Reason, apiIdentity(identity), input.EventKey)
 		if err != nil {
-			outcome.result = lifecycleError(w, err)
+			outcome.result = lifecycleError(w, r, err)
 			return
 		}
 		outcome.result = "ok"
@@ -171,7 +170,7 @@ func (h *Handler) holdTask(w http.ResponseWriter, r *http.Request, identity cfac
 	}
 	result, err := h.store.HoldTask(r.Context(), id, *input.Held, input.To, apiIdentity(identity), note, input.EventKey)
 	if err != nil {
-		outcome.result = lifecycleError(w, err)
+		outcome.result = lifecycleError(w, r, err)
 		return
 	}
 	outcome.result = "ok"
@@ -192,7 +191,7 @@ func (h *Handler) reopenTask(w http.ResponseWriter, r *http.Request, identity cf
 	}
 	task, err := h.store.ReopenTaskBy(r.Context(), id, apiIdentity(identity), input.Reason, input.EventKey)
 	if err != nil {
-		outcome.result = lifecycleError(w, err)
+		outcome.result = lifecycleError(w, r, err)
 		return
 	}
 	outcome.result = "ok"
@@ -220,7 +219,7 @@ func (h *Handler) relaneTask(w http.ResponseWriter, r *http.Request, identity cf
 	}
 	result, err := h.store.OperatorRelaneTask(r.Context(), id, input.Lane, apiIdentity(identity), note, input.EventKey, input.FromKey)
 	if err != nil {
-		outcome.result = lifecycleError(w, err)
+		outcome.result = lifecycleError(w, r, err)
 		return
 	}
 	relay := "none"
@@ -241,13 +240,10 @@ func (h *Handler) emitRelaneNotices(ctx context.Context, task store.Task, from, 
 	if h.hub == nil || !h.hub.configured() {
 		return "unconfigured"
 	}
-	title := []rune(strings.TrimSpace(task.Title))
-	if len(title) > 60 {
-		title = append(title[:60], '…')
-	}
+	title := clip.RunesMarked(strings.TrimSpace(task.Title), 60)
 	notices := []struct{ lane, text, suffix string }{
-		{from, fmt.Sprintf("[relane] #%d %s 작업을 %s에서 %s 레인으로 옮겼습니다 (운영자 콘솔)", task.ID, string(title), from, task.Lane), "-old"},
-		{task.Lane, fmt.Sprintf("[relane] #%d %s 작업이 %s에서 %s 레인으로 들어왔습니다 (운영자 콘솔)", task.ID, string(title), from, task.Lane), "-new"},
+		{from, fmt.Sprintf("[relane] #%d %s 작업을 %s에서 %s 레인으로 옮겼습니다 (운영자 콘솔)", task.ID, title, from, task.Lane), "-old"},
+		{task.Lane, fmt.Sprintf("[relane] #%d %s 작업이 %s에서 %s 레인으로 들어왔습니다 (운영자 콘솔)", task.ID, title, from, task.Lane), "-new"},
 	}
 	status := "sent"
 	for _, notice := range notices {
@@ -263,41 +259,10 @@ func (h *Handler) emitRelaneNotices(ctx context.Context, task store.Task, from, 
 }
 
 // lifecycleError answers a refused lifecycle write and returns the audit
-// result. Store-authored sentinels keep their own wire code; a plain
-// validation refusal is invalid_request; anything else is logged and 500.
-func lifecycleError(w http.ResponseWriter, err error) string {
-	switch {
-	case errors.Is(err, store.ErrTaskNotFound):
-		writeJSONError(w, http.StatusNotFound, "not_found")
-	case errors.Is(err, store.ErrTaskMergePath):
-		writeJSONError(w, http.StatusConflict, "task_merge_path")
-	case errors.Is(err, store.ErrServiceRequestConflict):
-		writeJSONError(w, http.StatusConflict, "service_request_conflict")
-	case errors.Is(err, store.ErrTaskConflict):
-		writeJSONError(w, http.StatusConflict, "task_conflict")
-	case errors.Is(err, store.ErrTaskTerminal):
-		writeJSONError(w, http.StatusConflict, "task_terminal")
-	case errors.Is(err, store.ErrClosureInvalid):
-		writeJSONError(w, http.StatusBadRequest, "closure_invalid")
-	case errors.Is(err, store.ErrDuplicateOfRequired):
-		writeJSONError(w, http.StatusBadRequest, "duplicate_of_required")
-	case errors.Is(err, store.ErrTaskLaneUnknown):
-		writeJSONError(w, http.StatusBadRequest, "unknown_lane")
-	case errors.Is(err, store.ErrDispositionOperatorOnly):
-		writeJSONError(w, http.StatusConflict, "disposition_operator_only")
-	case errors.Is(err, store.ErrDecisionRequestOpen):
-		writeJSONError(w, http.StatusConflict, "decision_request_open")
-	case errors.Is(err, store.ErrTaskJobRequired):
-		writeJSONError(w, http.StatusConflict, "task_job_required")
-	case strings.HasPrefix(err.Error(), "invalid task "):
-		writeJSONError(w, http.StatusBadRequest, "invalid_request")
-	default:
-		if _, ok := guard.SecretPattern(err); ok {
-			writeJSONError(w, http.StatusBadRequest, "secret_like_content")
-			return "invalid"
-		}
-		log.Printf("ui.task_lifecycle_failed err=%q", err.Error())
-		writeJSONError(w, http.StatusInternalServerError, "internal_error")
+// result.
+func lifecycleError(w http.ResponseWriter, r *http.Request, err error) string {
+	if writeStoreError(w, r, err) {
+		log.Printf("ui.task_lifecycle_failed err=%q", err)
 		return "error"
 	}
 	return "invalid"

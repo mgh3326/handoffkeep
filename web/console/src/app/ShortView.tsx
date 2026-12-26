@@ -10,7 +10,6 @@ import { HttpError } from "../shared/http";
 import { fetchDoc, type DocPayload } from "../shared/doc/docApi";
 import {
   STATE_LABEL,
-  docHref,
   formatCount,
   fullDocHref,
   largestStorage,
@@ -27,6 +26,7 @@ import {
 } from "../shared/doc/shortView";
 import { formatDayUTC, formatMinuteUTC } from "../shared/time";
 import "../shared/doc/doc.css";
+import { docHref } from "../shared/links";
 
 type Sibling<T> =
   | { status: "loading" }

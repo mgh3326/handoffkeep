@@ -413,7 +413,7 @@ func checkParentTx(ctx context.Context, q rowQuerier, id, parent int64) error {
 // shape: row lock, append-only event.
 func (s *Store) SetTaskParent(ctx context.Context, id int64, parent *int64, by string) (x Task, changed bool, err error) {
 	if id < 1 || by == "" || !validText(by, 128) {
-		return Task{}, false, errors.New("invalid task parent change")
+		return Task{}, false, invalidTask("invalid task parent change")
 	}
 	err = s.retryTx(ctx, func() error {
 		x, changed = Task{}, false

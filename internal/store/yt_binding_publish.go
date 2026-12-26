@@ -131,7 +131,7 @@ func (s *Store) publishYTBindingOnce(ctx context.Context, b YTTaskBinding, verif
 	if b.TaskID < 1 || b.Tenant == "" || len(b.Tenant) > 255 || b.IssueID == "" || len(b.IssueID) > 64 ||
 		len(b.IssueReadable) > 64 || b.ProjectID == "" || len(b.ProjectID) > 64 || b.BoundBy == "" || !validText(b.BoundBy, 200) || verified.TaskID != b.TaskID ||
 		(p.actor != "" && !validText(p.actor, 200)) {
-		return YTTaskBinding{}, 0, 0, errors.New("invalid task binding")
+		return YTTaskBinding{}, 0, 0, invalidTask("invalid task binding")
 	}
 	commentsFrom := int64(-1)
 	if p.auto && p.evidence.Authority == YTAuthorityHK {
