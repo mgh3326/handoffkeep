@@ -468,3 +468,85 @@ func TestRestoreLosesPublicationToAnotherArchive(t *testing.T) {
 		t.Fatalf("get after stale publication: %v", err)
 	}
 }
+
+// Resume a competing restore after the final mismatching read and
+// before the failed completion can clean up the shared key.
+type delayedBadCopy struct {
+	*corruptCopyObjects
+	k      string
+	reads  int
+	resume func()
+}
+
+type delayedReadClose struct {
+	io.ReadCloser
+	resume func()
+}
+
+func (c delayedReadClose) Close() error {
+	err := c.ReadCloser.Close()
+	c.resume()
+	return err
+}
+
+func (a *delayedBadCopy) Get(ctx context.Context, k string) (io.ReadCloser, error) {
+	r, err := a.fakeObjects.Get(ctx, k)
+	if err == nil && k == a.k {
+		a.reads++
+		if a.reads == 2 {
+			return delayedReadClose{r, a.resume}, nil
+		}
+	}
+	return r, err
+}
+
+func TestFailedStreamedRestoreCannotDeleteWinner(t *testing.T) {
+	ctx := t.Context()
+	m, db, objs := newUploadManager(t)
+	m.ArchiveMode = ArchiveModeOn
+	body := []byte("\x89PNG\r\n\x1a\nhello")
+	sha := shaOf(body)
+	if _, _, err := m.Put(ctx, "node", "first.png", "image/png", "task:1", body); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Archive(ctx, sha, "archive/first.png", int64(len(body))); err != nil {
+		t.Fatal(err)
+	}
+	makeRow := func(ref string) store.AttachmentUpload {
+		tk := begin(t, m, "other", "second.png", "image/png", body, ref)
+		clientPUT(objs, tk, body)
+		row := db.uploads[tk.UploadID]
+		row.Status, row.ClaimNonce = store.AttachmentUploadCompleting, "claim"
+		db.uploads[row.ID] = row
+		return row
+	}
+	a, b := makeRow("task:2"), makeRow("task:3")
+	release := func(e error) (store.Attachment, bool, error) { return store.Attachment{}, false, e }
+	refuse := func(reason string) (store.Attachment, bool, error) {
+		t.Fatal(reason)
+		return store.Attachment{}, false, nil
+	}
+	winner := *m
+	fault := &delayedBadCopy{corruptCopyObjects: &corruptCopyObjects{fakeObjects: objs}, k: key(sha)}
+	fault.resume = func() {
+		if _, _, err := winner.completeStreamed(ctx, b, release, refuse); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.Objects = fault
+	if _, _, err := m.completeStreamed(ctx, a, release, refuse); !errors.Is(err, ErrObjectStore) {
+		t.Fatalf("corrupt completion err=%v", err)
+	}
+	if fault.reads != 2 || db.rows[sha].RefID != "3" || db.rows[sha].ArchivedAt != nil {
+		t.Fatal("winner did not commit")
+	}
+	_, r, err := m.Get(ctx, sha)
+	if err != nil {
+		t.Fatalf("hot row lost the verified winner: %v", err)
+	}
+	defer r.Close()
+	got, err := io.ReadAll(r)
+	if err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("winner got %q err=%v", got, err)
+	}
+}
