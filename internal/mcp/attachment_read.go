@@ -75,7 +75,7 @@ func attachmentArchivedAnswer(sha string, err error) (map[string]any, bool) {
 		"sha256":   sha256,
 		"archived": true,
 		"location": location,
-		"note":     "attachment " + sha256 + " is archived at " + location + "; hk holds no hot copy, so nothing is read or signed. Restore is not available yet.",
+		"note":     "attachment " + sha256 + " is archived at " + location + "; hk cannot read or sign it. Once the hot copy is deleted, uploading the same bytes restores it.",
 	}, true
 }
 

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"strings"
@@ -162,7 +163,7 @@ func TestArchivedReadsReportLocation(t *testing.T) {
 }
 
 // TestUploadRefusalReasonNamesAttachmentArchived: a completion whose sha is
-// archived is refused finally, not released for a retry that can never work.
+// recorded but still awaiting deletion is refused for this upload.
 func TestUploadRefusalReasonNamesAttachmentArchived(t *testing.T) {
 	reason, refusable := uploadRefusalReason(store.ErrAttachmentArchived)
 	if !refusable || reason != "attachment_archived" {
@@ -170,8 +171,8 @@ func TestUploadRefusalReasonNamesAttachmentArchived(t *testing.T) {
 	}
 }
 
-// TestPutToAnArchivedBlobIsRefused: re-uploading bytes whose sha is archived
-// does not slip a new ref onto the blob.
+// TestPutToAnArchivedBlobIsRefused: a record awaiting deletion
+// cannot gain a new ref.
 func TestPutToAnArchivedBlobIsRefused(t *testing.T) {
 	m, db, _, _ := archiveManager(t, ArchiveModeRecord)
 	m.Config = Config{MaxBytes: 1000, StorageCap: 1 << 20, PutCap: 100, GetCap: 100, Allow: map[string]bool{"text/plain": true}}
@@ -182,5 +183,322 @@ func TestPutToAnArchivedBlobIsRefused(t *testing.T) {
 		ArchivedAt: &at, ArchiveLocation: "fleet-artifacts/archive/tasks/1/attachments/a.txt"}
 	if _, _, err := m.Put(t.Context(), "node", "a.txt", "text/plain", "task:1", body); !errors.Is(err, store.ErrAttachmentArchived) {
 		t.Fatalf("put on an archived blob err=%v, want store.ErrAttachmentArchived", err)
+	}
+}
+
+func TestRestoreVerifiedAttachment(t *testing.T) {
+	for _, path := range []string{"put", "buffered"} {
+		t.Run(path, func(t *testing.T) {
+			ctx := t.Context()
+			m, _, objs := newUploadManager(t)
+			m.ArchiveMode = ArchiveModeOn
+			body := []byte("\x89PNG\r\n\x1a\nhello")
+			sha := shaOf(body)
+			if _, _, err := m.Put(ctx, "node", "first.png", "image/png", "task:1", body); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Archive(ctx, sha, "archive/first.png", int64(len(body))); err != nil {
+				t.Fatal(err)
+			}
+			// A failed commit may have left an object. It must be overwritten.
+			objs.objects[key(sha)] = []byte("stale")
+			var x store.Attachment
+			var created bool
+			var err error
+			if path == "put" {
+				x, created, err = m.Put(ctx, "other", "second.png", "image/png", "task:2", body)
+			} else {
+				tk := begin(t, m, "other", "second.png", "image/png", body, "task:2")
+				clientPUT(objs, tk, body)
+				x, created, err = m.CompleteUpload(ctx, "other", tk.UploadID)
+			}
+			if err != nil || created || x.ArchivedAt != nil || x.HotDeletedAt != nil || x.ArchiveLocation != "" || x.OriginalName != "first.png" || x.RefID != "2" {
+				t.Fatalf("restore=%+v created=%v err=%v", x, created, err)
+			}
+			_, r, err := m.Get(ctx, sha)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			got, err := io.ReadAll(r)
+			if err != nil || !bytes.Equal(got, body) {
+				t.Fatalf("read back %q err=%v", got, err)
+			}
+		})
+	}
+}
+
+// Resume the first call immediately before it asks the store to delete.
+type pausedArchive struct {
+	*fakeDB
+	beforeDelete func()
+}
+
+func (p pausedArchive) RecordAttachmentArchive(ctx context.Context, sha, location string, size int64, now time.Time) (store.AttachmentArchive, error) {
+	rec, err := p.fakeDB.RecordAttachmentArchive(ctx, sha, location, size, now)
+	if err == nil {
+		p.beforeDelete()
+	}
+	return rec, err
+}
+
+func TestStaleArchiveCannotDeleteRestoredObject(t *testing.T) {
+	t.Run("restored", func(t *testing.T) { staleArchiveCase(t, false) })
+	t.Run("same-location-record", func(t *testing.T) { staleArchiveCase(t, true) })
+}
+
+func staleArchiveCase(t *testing.T, recordAgain bool) {
+	ctx := t.Context()
+	m, db, objs := newUploadManager(t)
+	m.ArchiveMode = ArchiveModeOn
+	body := []byte("hello")
+	sha := shaOf(body)
+	const location = "archive/first.txt"
+	if _, _, err := m.Put(ctx, "node", "first.txt", "text/plain", "task:1", body); err != nil {
+		t.Fatal(err)
+	}
+	first := time.Now().UTC().Truncate(time.Microsecond)
+	m.Now = func() time.Time { return first }
+	stale := *m
+	stale.Store = pausedArchive{db, func() {
+		if rec, err := m.Archive(ctx, sha, location, 5); err != nil || !rec.HotDeleted {
+			t.Fatalf("second archive=%+v err=%v", rec, err)
+		}
+		if _, _, err := m.Put(ctx, "node", "first.txt", "text/plain", "task:2", body); err != nil {
+			t.Fatal(err)
+		}
+		if recordAgain {
+			m.ArchiveMode = ArchiveModeRecord
+			m.Now = func() time.Time { return first.Add(time.Hour) }
+			if rec, err := m.Archive(ctx, sha, location, 5); err != nil || rec.HotDeleted {
+				t.Fatalf("record again=%+v err=%v", rec, err)
+			}
+		}
+	}}
+	if _, err := stale.Archive(ctx, sha, location, 5); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := objs.objects[key(sha)]; !ok {
+		t.Fatal("stale archive deleted the restored object")
+	}
+	if recordAgain {
+		if db.rows[sha].HotDeletedAt != nil {
+			t.Fatal("stale call marked the later record deleted")
+		}
+		return
+	}
+	_, r, err := m.Get(ctx, sha)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	got, err := io.ReadAll(r)
+	if err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("read back %q err=%v", got, err)
+	}
+}
+
+func TestRestorePreflightRefusesBeforeObjectWrite(t *testing.T) {
+	for _, capErr := range []error{store.ErrAttachmentStorageCap, store.ErrAttachmentPutCap} {
+		t.Run(capErr.Error(), func(t *testing.T) {
+			m, db, objs := newUploadManager(t)
+			body := []byte("hello")
+			sha := shaOf(body)
+			at := m.now()
+			db.rows[sha] = store.Attachment{SHA256: sha, SizeBytes: 5, ArchivedAt: &at, HotDeletedAt: &at, ArchiveLocation: "archive/first.txt"}
+			db.capErr = capErr
+			if _, _, err := m.Put(t.Context(), "node", "first.txt", "text/plain", "task:1", body); !errors.Is(err, capErr) {
+				t.Fatalf("put err=%v, want %v", err, capErr)
+			}
+			if objs.puts != 0 || db.puts != 0 || db.rows[sha].HotDeletedAt == nil {
+				t.Fatal("capacity refusal wrote bytes or changed the cold row")
+			}
+		})
+	}
+}
+
+// Run the other writer after returning a cold snapshot, before preflight.
+type delayedRestore struct {
+	*fakeDB
+	afterLookup  func()
+	beforeCommit func()
+}
+
+func (d delayedRestore) GetAttachment(ctx context.Context, sha string) (store.Attachment, bool, error) {
+	x, ok, err := d.fakeDB.GetAttachment(ctx, sha)
+	if d.afterLookup != nil {
+		d.afterLookup()
+	}
+	return x, ok, err
+}
+
+// This fixture has a single sha. Only hot rows consume storage, and
+// before the late commit each prior metadata write was a charged put.
+func (d delayedRestore) CheckAttachmentCapacity(_ context.Context, size, storageCap, putCap int64, _ string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var used int64
+	for _, x := range d.rows {
+		if x.HotDeletedAt == nil {
+			used += x.SizeBytes
+		}
+	}
+	if used+size > storageCap {
+		return store.ErrAttachmentStorageCap
+	}
+	if int64(d.puts)+1 > putCap {
+		return store.ErrAttachmentPutCap
+	}
+	return nil
+}
+
+func (d delayedRestore) PutAttachment(ctx context.Context, x store.Attachment, storageCap, putCap int64) (store.Attachment, bool, error) {
+	if d.beforeCommit != nil {
+		d.beforeCommit()
+	}
+	return d.fakeDB.PutAttachment(ctx, x, storageCap, putCap)
+}
+
+func restoreSetup(t *testing.T) (*Manager, *fakeDB, *fakeObjects, []byte) {
+	t.Helper()
+	m, db, objs := newUploadManager(t)
+	m.ArchiveMode = ArchiveModeOn
+	body := []byte("hello")
+	if _, _, err := m.Put(t.Context(), "node", "first.txt", "text/plain", "task:1", body); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Archive(t.Context(), shaOf(body), "archive/first.txt", 5); err != nil {
+		t.Fatal(err)
+	}
+	return m, db, objs, body
+}
+
+func TestRestoreAfterLastCapacitySlot(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		upload bool
+	}{{store.ErrAttachmentPutCap, false}, {store.ErrAttachmentStorageCap, true}} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			ctx := t.Context()
+			m, db, objs, body := restoreSetup(t)
+			var id string
+			if tc.upload {
+				tk := begin(t, m, "node", "second.txt", "text/plain", body, "task:2")
+				clientPUT(objs, tk, body)
+				id = tk.UploadID
+			}
+			m.Config.PutCap = 2 // original put and a single restore
+			if tc.upload {
+				m.Config.StorageCap = int64(len(body))
+			}
+			late := *m
+			won := false
+			late.Store = delayedRestore{fakeDB: db, afterLookup: func() {
+				if won {
+					return
+				}
+				if _, _, err := m.Put(ctx, "node", "first.txt", "text/plain", "task:1", body); err != nil {
+					t.Fatal(err)
+				}
+				won = true
+			}}
+			var x store.Attachment
+			var err error
+			if tc.upload {
+				x, _, err = late.CompleteUpload(ctx, "node", id)
+			} else {
+				x, _, err = late.Put(ctx, "node", "second.txt", "text/plain", "task:2", body)
+			}
+			if err != nil || x.RefID != "2" || objs.puts != 2 {
+				t.Fatalf("late ref=%s writes=%d err=%v", x.RefID, objs.puts, err)
+			}
+			if tc.upload && db.uploads[id].Status != store.AttachmentUploadDone {
+				t.Fatal("dedup did not consume the upload claim")
+			}
+		})
+	}
+}
+
+func TestRestoreLosesPublicationToAnotherArchive(t *testing.T) {
+	ctx := t.Context()
+	m, db, objs, body := restoreSetup(t)
+	sha := shaOf(body)
+	late := *m
+	// The same location can be reused. Only the deletion generation changes.
+	next := db.rows[sha].HotDeletedAt.Add(time.Hour)
+	m.Now = func() time.Time { return next }
+	ran := false
+	late.Store = delayedRestore{fakeDB: db, beforeCommit: func() {
+		if ran {
+			t.Fatal("unexpected second publication attempt")
+		}
+		ran = true
+		if _, _, err := m.Put(ctx, "node", "first.txt", "text/plain", "task:1", body); err != nil {
+			t.Fatal(err)
+		}
+		if rec, err := m.Archive(ctx, sha, "archive/first.txt", 5); err != nil || !rec.HotDeleted {
+			t.Fatalf("re-archive=%+v err=%v", rec, err)
+		}
+	}}
+	if _, _, err := late.Put(ctx, "node", "second.txt", "text/plain", "task:2", body); !errors.Is(err, store.ErrAttachmentArchived) {
+		t.Fatalf("stale publication err=%v, want attachment_archived", err)
+	}
+	row := db.rows[sha]
+	if !ran || row.ArchivedAt == nil || row.HotDeletedAt == nil || !row.HotDeletedAt.Equal(next) || row.ArchiveLocation != "archive/first.txt" || row.RefID != "1" {
+		t.Fatalf("stale commit changed the second archive: %+v", row)
+	}
+	if _, exists := objs.objects[key(sha)]; exists {
+		t.Fatal("re-archive did not delete the shared key")
+	}
+	var archived *ArchivedError
+	if _, _, err := m.Get(ctx, sha); !errors.As(err, &archived) {
+		t.Fatalf("get after stale publication: %v", err)
+	}
+}
+
+func TestStreamedCompletionRefusesColdAttachment(t *testing.T) {
+	for _, capErr := range []error{nil, store.ErrAttachmentStorageCap} {
+		t.Run(fmt.Sprint(capErr), func(t *testing.T) {
+			ctx := t.Context()
+			m, db, objs := newUploadManager(t)
+			body := []byte("\x89PNG\r\n\x1a\nhello")
+			sha := shaOf(body)
+			at := m.now()
+			cold := store.Attachment{SHA256: sha, SizeBytes: int64(len(body)), ArchivedAt: &at, HotDeletedAt: &at, ArchiveLocation: "archive/first.png"}
+			db.rows[sha] = cold
+			tk := begin(t, m, "other", "second.png", "image/png", body, "task:2")
+			clientPUT(objs, tk, body)
+			row := db.uploads[tk.UploadID]
+			row.Status, row.ClaimNonce = store.AttachmentUploadCompleting, "claim"
+			db.uploads[row.ID] = row
+			db.capErr = capErr
+
+			// A previous failed commit may have left bytes at the shared key.
+			// A sentinel exposes both replacement by Copy and deletion.
+			objs.objects[key(sha)] = []byte("stale")
+			objs.beforePut = func(k string) {
+				if k == key(sha) {
+					t.Error("streamed completion wrote the content key")
+				}
+			}
+			// Exercise the streamed path directly with a small binary fixture.
+			var reason string
+			_, _, err := m.completeStreamed(ctx, row, func(e error) (store.Attachment, bool, error) {
+				t.Fatalf("released upload: %v", e)
+				return store.Attachment{}, false, e
+			}, func(r string) (store.Attachment, bool, error) {
+				reason = r
+				return store.Attachment{}, false, nil
+			})
+			if err != nil || reason != "attachment_archived" {
+				t.Errorf("refusal=%q err=%v, want attachment_archived", reason, err)
+			}
+			if string(objs.objects[key(sha)]) != "stale" {
+				t.Error("streamed completion replaced or deleted the content key")
+			}
+			if db.rows[sha] != cold {
+				t.Error("streamed completion changed the cold row")
+			}
+		})
 	}
 }

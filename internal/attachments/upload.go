@@ -611,8 +611,8 @@ func uploadRefusalReason(err error) (string, bool) {
 	case errors.Is(err, store.ErrAttachmentPutCap):
 		return "attachment_put_cap", true
 	case errors.Is(err, store.ErrAttachmentArchived):
-		// An archived blob takes no new ref, and the archive never clears, so
-		// the completion is final rather than retryable.
+		// This refusal is final for the upload. Only buffered uploads
+		// can restore an attachment after its hot copy has been deleted.
 		return "attachment_archived", true
 	case isSecretRefusal(err):
 		return "secret_like_content", true

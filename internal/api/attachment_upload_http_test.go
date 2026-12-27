@@ -138,7 +138,7 @@ func (d *uploadDB) RecordAttachmentArchive(_ context.Context, sha, location stri
 	if !found {
 		return store.AttachmentArchive{}, store.ErrAttachmentNotArchivable
 	}
-	at := now.UTC()
+	at := now.UTC().Truncate(time.Microsecond)
 	x.ArchivedAt, x.ArchiveLocation = &at, location
 	d.rows[sha] = x
 	return store.AttachmentArchive{ArchivedAt: at, Location: location}, nil
@@ -159,17 +159,21 @@ func (d *uploadDB) ListAttachmentArchiveCandidates(_ context.Context, limit int,
 	return out, next, nil
 }
 
-func (d *uploadDB) MarkAttachmentHotDeleted(_ context.Context, sha string, now time.Time) error {
+func (d *uploadDB) MarkAttachmentHotDeleted(ctx context.Context, sha, location string, recordedAt, now time.Time, deleteObject func(context.Context) error) (bool, error) {
 	x, ok := d.rows[sha]
 	if !ok {
-		return store.ErrAttachmentNotFound
+		return false, store.ErrAttachmentNotFound
 	}
-	if x.HotDeletedAt == nil {
-		at := now.UTC()
-		x.HotDeletedAt = &at
-		d.rows[sha] = x
+	if !x.PendingHotDelete(location, recordedAt) {
+		return x.HotDeletedAt != nil && x.MatchesArchive(location, recordedAt), nil
 	}
-	return nil
+	if err := deleteObject(ctx); err != nil {
+		return false, err
+	}
+	at := now.UTC()
+	x.HotDeletedAt = &at
+	d.rows[sha] = x
+	return true, nil
 }
 func (d *uploadDB) ListAttachments(_ context.Context, kind, id string, limit int) ([]store.Attachment, error) {
 	d.lastListLimit = limit

@@ -354,9 +354,9 @@ type AttachmentDB interface {
 	MarkAttachmentUploadStagingDeleted(ctx context.Context, id string, now time.Time) error
 	GetAttachmentUpload(context.Context, string) (store.AttachmentUpload, bool, error)
 	// RecordAttachmentArchive stores the verified archive location and
-	// MarkAttachmentHotDeleted records that the object was deleted.
+	// MarkAttachmentHotDeleted runs the delete under the row lock.
 	RecordAttachmentArchive(context.Context, string, string, int64, time.Time) (store.AttachmentArchive, error)
-	MarkAttachmentHotDeleted(context.Context, string, time.Time) error
+	MarkAttachmentHotDeleted(context.Context, string, string, time.Time, time.Time, func(context.Context) error) (bool, error)
 	ListAttachmentArchiveCandidates(context.Context, int, string, time.Time) ([]store.AttachmentArchiveCandidate, string, error)
 	TransitionAttachmentUpload(ctx context.Context, id, from, to, reason string, now time.Time) (bool, error)
 	ClaimAttachmentUpload(ctx context.Context, id, nonce string, now time.Time) (bool, error)
@@ -592,7 +592,7 @@ func (m *Manager) putBytes(ctx context.Context, client, name, mime, ref string, 
 
 // putVerified is the one store path for content whose bytes are already
 // verified: dedupe, the capacity preflight, the content-key write (skipped
-// when the object already exists unless alwaysWrite), then the metadata
+// when the object already exists unless restoring or alwaysWrite), then the metadata
 // commit. write performs the object put for key(sha); a completed direct
 // upload streams its verified holding object through it instead of holding
 // the body, and passes alwaysWrite so a retry re-publishes and re-verifies
@@ -626,26 +626,50 @@ func (m *Manager) putVerified(ctx context.Context, client, name, mime, ref, sha 
 	endLookup(size, e != nil)
 	if e != nil {
 		return old, false, e
-	} else if ok {
-		// An archived blob takes no new ref. Refuse here as well as in the
-		// store commit, so both a buffered put and a direct completion answer
-		// the same 409 regardless of their commit path.
-		if archived(old) != nil {
+	}
+	generation := old.RestoreGeneration()
+	restore := ok && generation != nil
+	if ok && !restore {
+		if old.ArchivedAt != nil || old.ArchiveLocation != "" {
 			return old, false, store.ErrAttachmentArchived
 		}
 		old.RefKind, old.RefID = kind, id
 		return commitSpanned(old)
 	}
+	if restore {
+		// Only buffered writers restore from bytes already verified in memory.
+		// Streamed completion verifies the shared key after publishing it.
+		if alwaysWrite {
+			return old, false, store.ErrAttachmentArchived
+		}
+		if old.SizeBytes != size {
+			return old, false, store.ErrAttachmentArchiveMismatch
+		}
+	}
 	capCtx, endCap := telemetry.Span(ctx, "attachment.db_capacity")
 	e = m.Store.CheckAttachmentCapacity(capCtx, size, m.Config.StorageCap, m.Config.PutCap, exceptUpload)
 	endCap(size, e != nil)
 	if e != nil {
+		// The last free slot may now belong to this very sha. A hot
+		// dedup needs neither a new put nor additional bytes. Commit
+		// through the original closure so a completion still checks its
+		// claim and consumes the reservation under lock.
+		if restore && (errors.Is(e, store.ErrAttachmentStorageCap) || errors.Is(e, store.ErrAttachmentPutCap)) {
+			current, found, err := m.Store.GetAttachment(ctx, sha)
+			if err != nil {
+				return store.Attachment{}, false, err
+			}
+			if found && current.ArchivedAt == nil && current.HotDeletedAt == nil && current.ArchiveLocation == "" {
+				current.RefKind, current.RefID = kind, id
+				return commitSpanned(current)
+			}
+		}
 		return store.Attachment{}, false, e
 	}
-	// The object step is the Stat (unless alwaysWrite) and, when it is needed,
-	// the write. A Stat error means the object is absent and is written.
+	// Restores always overwrite: a failed commit may have left bytes behind.
+	// Only a new buffered object can be adopted on a Stat hit.
 	objCtx, endObject := telemetry.Span(ctx, "attachment.object_put")
-	if alwaysWrite || m.Objects.Stat(objCtx, key(sha)) != nil {
+	if restore || alwaysWrite || m.Objects.Stat(objCtx, key(sha)) != nil {
 		e = write(objCtx)
 	} else {
 		e = nil
@@ -655,6 +679,9 @@ func (m *Manager) putVerified(ctx context.Context, client, name, mime, ref, sha 
 		return store.Attachment{}, false, fmt.Errorf("%w: %v", ErrObjectStore, e)
 	}
 	x := store.Attachment{SHA256: sha, SizeBytes: size, MIME: mime, OriginalName: name, CreatedBy: client, RefKind: kind, RefID: id, ObjectLocation: ObjectLocation(m.Config)}
+	if restore {
+		x.Restore = generation
+	}
 	return commitSpanned(x)
 }
 func (m *Manager) Get(ctx context.Context, sha string) (store.Attachment, io.ReadCloser, error) {

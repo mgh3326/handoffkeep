@@ -31,7 +31,7 @@ const (
 var ErrArchiveOff = errors.New("attachment_archive_off")
 
 // ArchivedError reports an attachment whose hot copy is archived: the bytes
-// live at Location, and hk holds no object for it. Restore is not built yet.
+// live at Location. Uploading the same bytes after hot deletion restores it.
 type ArchivedError struct {
 	SHA256   string
 	Location string
@@ -114,15 +114,14 @@ func (m *Manager) Archive(ctx context.Context, sha, location string, size int64)
 	if m.ArchiveMode != ArchiveModeOn || rec.HotDeleted {
 		return rec, nil
 	}
-	if err := m.Objects.Delete(ctx, key(sha)); err != nil {
+	deleted, err := m.Store.MarkAttachmentHotDeleted(ctx, sha, rec.Location, rec.ArchivedAt, m.now(), func(deleteCtx context.Context) error {
+		return m.Objects.Delete(deleteCtx, key(sha))
+	})
+	if err != nil {
 		log.Printf("attach.archive.hot_delete_failed sha=%s err=%q", sha, err.Error())
 		return rec, nil
 	}
-	if err := m.Store.MarkAttachmentHotDeleted(ctx, sha, m.now()); err != nil {
-		log.Printf("attach.archive.hot_delete_failed sha=%s err=%q", sha, err.Error())
-		return rec, nil
-	}
-	rec.HotDeleted = true
+	rec.HotDeleted = deleted
 	return rec, nil
 }
 

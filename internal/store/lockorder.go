@@ -2,6 +2,11 @@ package store
 
 // Lock order.
 //
+// Attachment writes take the staging budget, optional upload claim, monthly
+// usage row, then attachment row before adding refs. RecordAttachmentArchive
+// and MarkAttachmentHotDeleted lock only the attachment row. The latter
+// holds it through the bounded object delete and takes no other locks.
+//
 // Every transaction in this package takes its locks in the order below,
 // skipping the levels it does not need. Two transactions that both follow it
 // cannot wait on each other in a cycle (SQLSTATE 40P01). The exceptions are

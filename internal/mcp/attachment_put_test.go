@@ -111,7 +111,7 @@ func (m *memAttachmentDB) RecordAttachmentArchive(_ context.Context, sha, locati
 		}
 		return store.AttachmentArchive{ArchivedAt: x.ArchivedAt.UTC(), Location: x.ArchiveLocation, HotDeleted: x.HotDeletedAt != nil}, nil
 	}
-	at := now.UTC()
+	at := now.UTC().Truncate(time.Microsecond)
 	x.ArchivedAt, x.ArchiveLocation = &at, location
 	m.rows[sha] = x
 	return store.AttachmentArchive{ArchivedAt: at, Location: location}, nil
@@ -121,17 +121,21 @@ func (*memAttachmentDB) ListAttachmentArchiveCandidates(context.Context, int, st
 	return nil, "", nil
 }
 
-func (m *memAttachmentDB) MarkAttachmentHotDeleted(_ context.Context, sha string, now time.Time) error {
+func (m *memAttachmentDB) MarkAttachmentHotDeleted(ctx context.Context, sha, location string, recordedAt, now time.Time, deleteObject func(context.Context) error) (bool, error) {
 	x, ok := m.rows[sha]
 	if !ok {
-		return store.ErrAttachmentNotFound
+		return false, store.ErrAttachmentNotFound
 	}
-	if x.HotDeletedAt == nil {
-		at := now.UTC()
-		x.HotDeletedAt = &at
-		m.rows[sha] = x
+	if !x.PendingHotDelete(location, recordedAt) {
+		return x.HotDeletedAt != nil && x.MatchesArchive(location, recordedAt), nil
 	}
-	return nil
+	if err := deleteObject(ctx); err != nil {
+		return false, err
+	}
+	at := now.UTC()
+	x.HotDeletedAt = &at
+	m.rows[sha] = x
+	return true, nil
 }
 func (*memAttachmentDB) AttachmentUsage(context.Context) (store.AttachmentUsage, error) {
 	return store.AttachmentUsage{}, nil

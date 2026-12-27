@@ -271,7 +271,9 @@ func (s *Store) recordAttachmentArchiveOnce(ctx context.Context, sha, location s
 	if !ValidSHA256(sha) || location == "" || !validText(location, 2048) || size < 0 {
 		return AttachmentArchive{}, errors.New("invalid attachment archive")
 	}
-	now = now.UTC()
+	// Return exactly the value that PostgreSQL and MySQL will read back.
+	// The deleting call uses this timestamp as its archive-cycle token.
+	now = now.UTC().Truncate(time.Microsecond)
 	tx, release, err := s.begin(ctx)
 	if err != nil {
 		return AttachmentArchive{}, err
@@ -320,16 +322,66 @@ func (s *Store) recordAttachmentArchiveOnce(ctx context.Context, sha, location s
 	return AttachmentArchive{ArchivedAt: now, Location: location}, nil
 }
 
-// MarkAttachmentHotDeleted records that the object store copy of sha is gone.
-// It is idempotent: a row already marked stays on its first timestamp.
-func (s *Store) MarkAttachmentHotDeleted(ctx context.Context, sha string, now time.Time) error {
-	if !ValidSHA256(sha) {
-		return errors.New("invalid attachment sha")
+// MatchesArchive distinguishes successive records at the same location.
+func (x Attachment) MatchesArchive(location string, recordedAt time.Time) bool {
+	return x.ArchivedAt != nil && x.ArchivedAt.Equal(recordedAt) && x.ArchiveLocation == location
+}
+
+// PendingHotDelete matches the recorded archive that still owes a delete.
+// The decision is valid only while holding the attachment row lock.
+func (x Attachment) PendingHotDelete(location string, recordedAt time.Time) bool {
+	return x.MatchesArchive(location, recordedAt) && x.HotDeletedAt == nil
+}
+
+// MarkAttachmentHotDeleted holds the attachment lock across the object delete
+// and its mark. An earlier archive call can resume after a restore, so only
+// delete the same archive record, even when cycles reuse a location.
+func (s *Store) MarkAttachmentHotDeleted(ctx context.Context, sha, location string, recordedAt, now time.Time, deleteObject func(context.Context) error) (bool, error) {
+	var deleted bool
+	err := s.retryTx(ctx, func() error {
+		var err error
+		deleted, err = s.markAttachmentHotDeletedOnce(ctx, sha, location, recordedAt, now, deleteObject)
+		return err
+	})
+	return deleted, err
+}
+
+// Retry from the locking read, including the idempotent object delete.
+func (s *Store) markAttachmentHotDeletedOnce(ctx context.Context, sha, location string, recordedAt, now time.Time, deleteObject func(context.Context) error) (bool, error) {
+	if !ValidSHA256(sha) || location == "" || deleteObject == nil {
+		return false, errors.New("invalid attachment delete")
+	}
+	tx, release, err := s.begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer release()
+	defer tx.Rollback(ctx)
+	var x Attachment
+	err = tx.QueryRow(ctx, s.q(`SELECT archived_at, archive_location, hot_deleted_at FROM attachments WHERE sha256=$1 FOR UPDATE`, `SELECT archived_at, archive_location, hot_deleted_at FROM attachments WHERE sha256=? FOR UPDATE`), sha).Scan(&x.ArchivedAt, &x.ArchiveLocation, &x.HotDeletedAt)
+	if errors.Is(err, ErrNoRows) {
+		return false, ErrAttachmentNotFound
+	}
+	if err != nil {
+		return false, err
+	}
+	if !x.PendingHotDelete(location, recordedAt) {
+		return x.HotDeletedAt != nil && x.MatchesArchive(location, recordedAt), nil
+	}
+	deleteCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := deleteObject(deleteCtx); err != nil {
+		return false, err
 	}
 	query, args := `UPDATE attachments SET hot_deleted_at=$2 WHERE sha256=$1 AND hot_deleted_at IS NULL`, []any{sha, now.UTC()}
 	if s.dialect == mysqlDialect {
 		query, args = `UPDATE attachments SET hot_deleted_at=? WHERE sha256=? AND hot_deleted_at IS NULL`, []any{now.UTC(), sha}
 	}
-	_, err := s.db().Exec(ctx, query, args...)
-	return err
+	if _, err := tx.Exec(ctx, query, args...); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
 }
