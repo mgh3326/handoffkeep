@@ -46,7 +46,7 @@ func attachmentHotDeletedFreesFuseCase(t *testing.T, s *Store) {
 	if err := s.CheckAttachmentCapacity(ctx, 20, fuse, 1<<40, ""); !errors.Is(err, ErrAttachmentStorageCap) {
 		t.Fatalf("archived blob not yet hot-deleted left the fuse: err=%v", err)
 	}
-	if _, err := s.MarkAttachmentHotDeleted(ctx, sha, location, now.Add(time.Minute), func(context.Context, string) error { return nil }); err != nil {
+	if _, err := s.MarkAttachmentHotDeleted(ctx, sha, location, now, now.Add(time.Minute), func(context.Context) error { return nil }); err != nil {
 		t.Fatalf("mark hot deleted: %v", err)
 	}
 	u, err := s.AttachmentUsage(ctx)

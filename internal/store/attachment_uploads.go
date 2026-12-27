@@ -195,7 +195,7 @@ func (s *Store) ListUnreleasedAttachmentUploads(ctx context.Context, createdBefo
 var ErrAttachmentStagingCap = errors.New("attachment_staging_cap")
 
 // ReserveAttachmentUpload records a begun upload only if the bytes it declares,
-// counted once per digest and size with hot and unreleased objects,
+// added to committed attachments and to the bytes still charged to the budget,
 // stay within storageCap, the charged bytes stay within stagingCap, and the
 // bytes charged to its creator stay within clientCap. Charged means the
 // staging object may still exist: a row stops counting only after
@@ -224,7 +224,7 @@ func (s *Store) reserveAttachmentUploadOnce(ctx context.Context, u AttachmentUpl
 		return err
 	}
 	var committed, used, usedByClient int64
-	if err := tx.QueryRow(ctx, s.q(attachmentStorageSet+attachmentStorageOther, attachmentStorageSet+attachmentStorageOtherMySQL), u.SHA256, u.SizeBytes).Scan(&committed); err != nil {
+	if err := tx.QueryRow(ctx, attachmentHotBytesSQL).Scan(&committed); err != nil {
 		return err
 	}
 	if err := tx.QueryRow(ctx, `SELECT COALESCE(SUM(size_bytes), 0) FROM attachment_uploads WHERE staging_deleted_at IS NULL`).Scan(&used); err != nil {
@@ -233,7 +233,7 @@ func (s *Store) reserveAttachmentUploadOnce(ctx context.Context, u AttachmentUpl
 	if err := tx.QueryRow(ctx, s.q(`SELECT COALESCE(SUM(size_bytes), 0) FROM attachment_uploads WHERE staging_deleted_at IS NULL AND created_by=$1`, `SELECT COALESCE(SUM(size_bytes), 0) FROM attachment_uploads WHERE staging_deleted_at IS NULL AND created_by=?`), u.CreatedBy).Scan(&usedByClient); err != nil {
 		return err
 	}
-	if committed+u.SizeBytes > storageCap {
+	if committed+used+u.SizeBytes > storageCap {
 		return ErrAttachmentStorageCap
 	}
 	if used+u.SizeBytes > stagingCap || usedByClient+u.SizeBytes > clientCap {

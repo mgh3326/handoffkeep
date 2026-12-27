@@ -195,7 +195,8 @@ whose hot deletion is still pending refuses the upload with `attachment_archived
 Use a ref to an open task. If all referring tasks have been closed longer than
 the grace period, the restored attachment is eligible again on the next run.
 
-Do not deploy the release that introduces restore while an archive run is active.
+Do not deploy or roll back across the release that introduces restore while an archive run is active.
+After `attach.archive.hot_delete_failed`, wait at least 15 minutes before you send the archive call for that sha again. The object store may still apply the earlier delete.
 
 ## Rollout order
 

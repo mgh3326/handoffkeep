@@ -885,7 +885,6 @@ type BenchCatalogEntry struct {
 // verified bytes. Both timestamps come from the same database snapshot.
 type AttachmentRestore struct {
 	ArchivedAt, HotDeletedAt time.Time
-	previous                 string
 }
 
 // RestoreGeneration returns nil unless both archive steps have committed.
@@ -893,59 +892,30 @@ func (x Attachment) RestoreGeneration() *AttachmentRestore {
 	if x.ArchivedAt == nil || x.HotDeletedAt == nil {
 		return nil
 	}
-	return &AttachmentRestore{ArchivedAt: *x.ArchivedAt, HotDeletedAt: *x.HotDeletedAt, previous: x.ObjectGeneration}
+	return &AttachmentRestore{ArchivedAt: *x.ArchivedAt, HotDeletedAt: *x.HotDeletedAt}
 }
 
 // Matches checks the locked row, including a possible second archive cycle
 // that deleted this caller's write before its metadata transaction began.
-func (r *AttachmentRestore) Matches(archivedAt, hotDeletedAt *time.Time, generation string) bool {
-	return r != nil && archivedAt != nil && hotDeletedAt != nil && r.previous == generation &&
+func (r *AttachmentRestore) Matches(archivedAt, hotDeletedAt *time.Time) bool {
+	return r != nil && archivedAt != nil && hotDeletedAt != nil &&
 		r.ArchivedAt.Equal(*archivedAt) && r.HotDeletedAt.Equal(*hotDeletedAt)
-}
-
-// A timed-out backend delete may finish after its retry has committed.
-// Use one stable key per cold generation, shared by concurrent writers.
-// Persist the suffix in object_location, keeping the bucket address separate
-// for callers that compare it with the current store.
-func (r AttachmentRestore) ObjectGeneration() string {
-	// Including the previous key prevents reuse even if two archive cycles
-	// share both timestamps (clock skew or microsecond rounding).
-	id := fmt.Sprintf("%s/%d/%d", r.previous, r.ArchivedAt.UnixMicro(), r.HotDeletedAt.UnixMicro())
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(id)))
-}
-
-const generationMarker = "#hk-restore="
-
-// StoredObjectLocation preserves the active generation on a bucket move.
-func (x Attachment) StoredObjectLocation() string {
-	if x.ObjectGeneration == "" {
-		return x.ObjectLocation
-	}
-	return x.ObjectLocation + generationMarker + x.ObjectGeneration
-}
-
-func (x *Attachment) splitObjectLocation() {
-	base, suffix, found := strings.Cut(x.ObjectLocation, generationMarker)
-	if found && ValidSHA256(suffix) {
-		x.ObjectLocation, x.ObjectGeneration = base, suffix
-	}
 }
 
 // Attachment is immutable binary metadata. PostgreSQL holds the content address,
 // object-store location, provenance, and references; object bytes stay in S3 storage.
 type Attachment struct {
 	// Input only. Set after rewriting verified bytes, never on a Stat hit.
-	Restore          *AttachmentRestore `json:"-"`
-	SHA256           string             `json:"sha256"`
-	ObjectLocation   string             `json:"-"`
-	ObjectGeneration string             `json:"-"`
-	SizeBytes        int64              `json:"size_bytes"`
-	MIME             string             `json:"mime"`
-	OriginalName     string             `json:"original_name"`
-	CreatedBy        string             `json:"created_by"`
-	CreatedAt        time.Time          `json:"created_at"`
-	RefKind          string             `json:"ref_kind,omitempty"`
-	RefID            string             `json:"ref_id,omitempty"`
+	Restore        *AttachmentRestore `json:"-"`
+	SHA256         string             `json:"sha256"`
+	ObjectLocation string             `json:"-"`
+	SizeBytes      int64              `json:"size_bytes"`
+	MIME           string             `json:"mime"`
+	OriginalName   string             `json:"original_name"`
+	CreatedBy      string             `json:"created_by"`
+	CreatedAt      time.Time          `json:"created_at"`
+	RefKind        string             `json:"ref_kind,omitempty"`
+	RefID          string             `json:"ref_id,omitempty"`
 	// ArchivedAt and ArchiveLocation are set once the blob's Drive copy has
 	// been verified; HotDeletedAt says the object store copy is gone
 	// (design/2026-11-16/hk-attachment-archive).
@@ -4413,7 +4383,6 @@ func (s *Store) GetAttachment(ctx context.Context, sha string) (Attachment, bool
 		}
 		return x, false, e
 	}
-	x.splitObjectLocation()
 	return x, true, nil
 }
 
@@ -4431,7 +4400,6 @@ func (s *Store) ListAttachmentObjects(ctx context.Context) ([]Attachment, error)
 		if err = rows.Scan(&x.SHA256, &x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.ObjectLocation, &x.ArchivedAt, &x.ArchiveLocation, &x.HotDeletedAt); err != nil {
 			return nil, err
 		}
-		x.splitObjectLocation()
 		out = append(out, x)
 	}
 	return out, rows.Err()
@@ -4458,24 +4426,33 @@ func attachmentLocationArgs(d storeDialect, sha, location string) []any {
 	return []any{sha, location}
 }
 
-// The storage fuse budgets content keys. A hot object, an in-flight
-// buffered write and any live reservations for its exact digest and size
-// consume one slot in total. Keep different declared sizes separate until
-// verification. The caller adds the candidate once after this query.
-// Begin also counts resolved staging rows until their cleanup is confirmed.
-// The separate staging limits always charge every physical upload.
-const attachmentStorageSet = `SELECT COALESCE(SUM(size_bytes),0) FROM (
-	SELECT sha256,size_bytes FROM attachments WHERE hot_deleted_at IS NULL
-	UNION
-	SELECT sha256,size_bytes FROM attachment_uploads WHERE staging_deleted_at IS NULL`
-const attachmentStorageOther = `) AS charged WHERE sha256<>$1 OR size_bytes<>$2`
-const attachmentStorageOtherMySQL = `) AS charged WHERE sha256<>? OR size_bytes<>?`
-const attachmentLiveUploads = ` AND status IN ('pending','completing')`
+// attachmentHotBytesSQL sums the attachment bytes still in the object store.
+// A deleted hot copy counts again when a verified restore clears hot_deleted_at.
+const attachmentHotBytesSQL = `SELECT COALESCE(SUM(size_bytes),0) FROM attachments WHERE hot_deleted_at IS NULL`
+
+// attachmentChargedBytes is the storage-fuse total for a new attachment
+// write: committed attachment bytes still in the object store plus the bytes still reserved by uploads
+// that can still commit — pending and completing rows whose staging object is
+// not yet confirmed gone. Done and refused rows are excluded: their bytes are
+// either already committed or can never commit again. $1 names one upload to
+// exclude (the completing upload whose own commit this is); every other
+// caller passes ”. ReserveAttachmentUpload keeps its own wider sum — every
+// unreleased row, resolved ones included — because at begin time nothing is
+// mid-commit and a stricter admission only refuses earlier.
+const attachmentChargedBytes = `SELECT (` + attachmentHotBytesSQL + `) + (SELECT COALESCE(SUM(size_bytes),0) FROM attachment_uploads WHERE staging_deleted_at IS NULL AND status IN ('pending','completing') AND ($1='' OR id<>$1))`
+const attachmentChargedBytesMySQL = `SELECT (` + attachmentHotBytesSQL + `) + (SELECT COALESCE(SUM(size_bytes),0) FROM attachment_uploads WHERE staging_deleted_at IS NULL AND status IN ('pending','completing') AND (?='' OR id<>?))`
 
 // PutAttachment records an immutable object and its reference after S3 PUT has
 // succeeded. It serializes quota accounting with a locked monthly usage row.
 func (s *Store) PutAttachment(ctx context.Context, x Attachment, storageCap, putCap int64) (Attachment, bool, error) {
 	return s.commitAttachment(ctx, x, storageCap, putCap, nil)
+}
+
+func emptyExceptUploadArgs(d storeDialect, id string) []any {
+	if d == mysqlDialect {
+		return []any{id, id}
+	}
+	return []any{id}
 }
 
 func attachmentUsageArgs(d storeDialect, month string, bytes int64) []any {
@@ -4487,16 +4464,17 @@ func attachmentUsageArgs(d storeDialect, month string, bytes int64) []any {
 
 // CheckAttachmentCapacity is the preflight fuse before an S3 PUT. PutAttachment
 // and FinalizeAttachmentUpload repeat these checks in their transactions to
-// make accounting authoritative. The sha identifies the candidate already
-// covered by any matching reservation. An empty sha charges all reservations.
-func (s *Store) CheckAttachmentCapacity(ctx context.Context, size, storageCap, putCap int64, sha string) error {
+// make accounting authoritative. exceptUpload names the completing upload a
+// caller is about to finalize, so its own reservation is not counted twice;
+// every other caller passes ”.
+func (s *Store) CheckAttachmentCapacity(ctx context.Context, size, storageCap, putCap int64, exceptUpload string) error {
 	return s.retryTx(ctx, func() error {
-		return s.checkAttachmentCapacityOnce(ctx, size, storageCap, putCap, sha)
+		return s.checkAttachmentCapacityOnce(ctx, size, storageCap, putCap, exceptUpload)
 	})
 }
 
 // checkAttachmentCapacityOnce is one attempt of CheckAttachmentCapacity's transaction.
-func (s *Store) checkAttachmentCapacityOnce(ctx context.Context, size, storageCap, putCap int64, sha string) error {
+func (s *Store) checkAttachmentCapacityOnce(ctx context.Context, size, storageCap, putCap int64, exceptUpload string) error {
 	tx, release, e := s.begin(ctx)
 	if e != nil {
 		return e
@@ -4514,7 +4492,7 @@ func (s *Store) checkAttachmentCapacityOnce(ctx context.Context, size, storageCa
 	if e = tx.QueryRow(ctx, s.q(`SELECT puts FROM attachment_usage WHERE month=$1 FOR UPDATE`, `SELECT puts FROM attachment_usage WHERE month=? FOR UPDATE`), m).Scan(&puts); e != nil {
 		return e
 	}
-	if e = tx.QueryRow(ctx, s.q(attachmentStorageSet+attachmentLiveUploads+attachmentStorageOther, attachmentStorageSet+attachmentLiveUploads+attachmentStorageOtherMySQL), sha, size).Scan(&total); e != nil {
+	if e = tx.QueryRow(ctx, s.q(attachmentChargedBytes, attachmentChargedBytesMySQL), emptyExceptUploadArgs(s.dialect, exceptUpload)...).Scan(&total); e != nil {
 		return e
 	}
 	if total+size > storageCap {
@@ -4602,7 +4580,7 @@ func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap,
 	if e = tx.QueryRow(ctx, s.q(`SELECT puts FROM attachment_usage WHERE month=$1 FOR UPDATE`, `SELECT puts FROM attachment_usage WHERE month=? FOR UPDATE`), month).Scan(&puts); e != nil {
 		return x, false, e
 	}
-	if e = tx.QueryRow(ctx, s.q(attachmentStorageSet+attachmentLiveUploads+attachmentStorageOther, attachmentStorageSet+attachmentLiveUploads+attachmentStorageOtherMySQL), x.SHA256, x.SizeBytes).Scan(&total); e != nil {
+	if e = tx.QueryRow(ctx, s.q(attachmentChargedBytes, attachmentChargedBytesMySQL), emptyExceptUploadArgs(s.dialect, id)...).Scan(&total); e != nil {
 		return x, false, e
 	}
 	// The same lock orders archive eligibility and new refs. Only a caller
@@ -4610,7 +4588,6 @@ func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap,
 	// restore sees a hot row here and just adds its own ref.
 	location, size, restore := x.ObjectLocation, x.SizeBytes, x.Restore
 	x.Restore = nil
-	x.ObjectGeneration = ""
 	x.ArchivedAt, x.ArchiveLocation, x.HotDeletedAt = nil, "", nil
 	var archivedAt, hotDeletedAt *time.Time
 	var archiveLocation string
@@ -4625,10 +4602,7 @@ func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap,
 	if restore != nil && !present {
 		return x, false, ErrAttachmentNotFound
 	}
-	if present {
-		x.splitObjectLocation()
-	}
-	if archivedAt != nil && !restore.Matches(archivedAt, hotDeletedAt, x.ObjectGeneration) {
+	if archivedAt != nil && !restore.Matches(archivedAt, hotDeletedAt) {
 		return x, false, ErrAttachmentArchived
 	}
 	if restore != nil && size != x.SizeBytes {
@@ -4643,11 +4617,10 @@ func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap,
 		}
 		if present {
 			x.ObjectLocation = location
-			x.ObjectGeneration = restore.ObjectGeneration()
 			_, e = tx.Exec(ctx, s.q(
 				`UPDATE attachments SET archived_at=NULL,archive_location='',hot_deleted_at=NULL,object_location=$2 WHERE sha256=$1`,
 				`UPDATE attachments SET archived_at=NULL,archive_location='',hot_deleted_at=NULL,object_location=? WHERE sha256=?`),
-				attachmentLocationArgs(s.dialect, x.SHA256, x.StoredObjectLocation())...)
+				attachmentLocationArgs(s.dialect, x.SHA256, location)...)
 			if e != nil {
 				return x, false, e
 			}
@@ -4753,7 +4726,6 @@ func (s *Store) ListAttachments(ctx context.Context, refKind, refID string, limi
 		if e = rows.Scan(&x.SHA256, &x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.RefKind, &x.RefID, &x.ObjectLocation, &x.ArchivedAt, &x.ArchiveLocation, &x.HotDeletedAt); e != nil {
 			return nil, e
 		}
-		x.splitObjectLocation()
 		out = append(out, x)
 	}
 	return out, rows.Err()
@@ -4868,7 +4840,6 @@ func (s *Store) listTaskAttachmentsByRefs(ctx context.Context, ids []int64, perR
 		if e = rows.Scan(&x.SHA256, &x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.RefID); e != nil {
 			return nil, e
 		}
-		x.splitObjectLocation()
 		out = append(out, x)
 	}
 	return out, rows.Err()

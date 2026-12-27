@@ -114,7 +114,7 @@ func (m *Manager) BeginUpload(ctx context.Context, client, name, mime string, si
 	// The reservation checks the staging budget, global and per creator, and
 	// the storage fuse including every still-charged pending upload, with the
 	// insert; a refusal creates no row. The capacity preflight runs first.
-	if err := m.Store.CheckAttachmentCapacity(ctx, size, m.Config.StorageCap, m.Config.PutCap, sha); err != nil {
+	if err := m.Store.CheckAttachmentCapacity(ctx, size, m.Config.StorageCap, m.Config.PutCap, ""); err != nil {
 		return UploadTicket{}, err
 	}
 	if err := m.Store.ReserveAttachmentUpload(ctx, row, m.Config.StagingCap, m.Config.StagingClientCap, m.Config.StorageCap); err != nil {
@@ -284,10 +284,10 @@ func (m *Manager) completeBuffered(ctx context.Context, row store.AttachmentUplo
 		}
 		return refuse(reason)
 	}
-	x, created, err := m.putVerified(ctx, row.CreatedBy, row.Name, mime, uploadRefString(row), row.SHA256, row.SizeBytes, false,
+	x, created, err := m.putVerified(ctx, row.CreatedBy, row.Name, mime, uploadRefString(row), row.SHA256, row.SizeBytes, row.ID, false,
 		m.finalizeCommit(ctx, row),
-		func(ctx context.Context, published string) error {
-			return m.Objects.Put(ctx, published, bytes.NewReader(body), row.SizeBytes, mime)
+		func(ctx context.Context) error {
+			return m.Objects.Put(ctx, key(row.SHA256), bytes.NewReader(body), row.SizeBytes, mime)
 		})
 	if err != nil {
 		if errors.Is(err, store.ErrUploadClaimLost) {
@@ -385,9 +385,9 @@ func (m *Manager) completeStreamed(ctx context.Context, row store.AttachmentUplo
 		}
 		return refuse(reason)
 	}
-	x, created, err := m.putVerified(ctx, row.CreatedBy, row.Name, mime, uploadRefString(row), row.SHA256, row.SizeBytes, true,
+	x, created, err := m.putVerified(ctx, row.CreatedBy, row.Name, mime, uploadRefString(row), row.SHA256, row.SizeBytes, row.ID, true,
 		m.finalizeCommit(ctx, row),
-		func(ctx context.Context, published string) error {
+		func(ctx context.Context) error {
 			tr, err := m.Objects.Get(ctx, holdingKey)
 			if err != nil {
 				return err
@@ -408,6 +408,7 @@ func (m *Manager) completeStreamed(ctx context.Context, row store.AttachmentUplo
 			if pv.n != row.SizeBytes || pv.overflow() || hex.EncodeToString(pv.sum.Sum(nil)) != row.SHA256 {
 				return errors.New("promoted object failed verification")
 			}
+			published := key(row.SHA256)
 			// The published object is what readers adopt, so it is re-hashed
 			// after the copy — a backend fault between promo and content key
 			// must not reach the dedup path. A completed verification that

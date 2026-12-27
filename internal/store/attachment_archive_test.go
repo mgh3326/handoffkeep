@@ -216,10 +216,10 @@ func TestAttachmentArchiveRecordChecksAndIdempotency(t *testing.T) {
 		t.Fatalf("put on an archived blob err=%v, want ErrAttachmentArchived", err)
 	}
 
-	if _, err := s.MarkAttachmentHotDeleted(t.Context(), sha, location, now.Add(2*time.Hour), func(context.Context, string) error { return nil }); err != nil {
+	if _, err := s.MarkAttachmentHotDeleted(t.Context(), sha, location, rec.ArchivedAt, now.Add(2*time.Hour), func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.MarkAttachmentHotDeleted(t.Context(), sha, location, now.Add(3*time.Hour), func(context.Context, string) error { return nil }); err != nil {
+	if _, err := s.MarkAttachmentHotDeleted(t.Context(), sha, location, rec.ArchivedAt, now.Add(3*time.Hour), func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	row, _, err = s.GetAttachment(t.Context(), sha)
