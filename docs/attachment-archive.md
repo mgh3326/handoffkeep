@@ -165,7 +165,7 @@ Each action also logs one line: `attachment_archive.copied`,
 that stops logs `.candidate_failed`, `.download_failed`, `.write_failed`,
 `.verify_failed`, `.manifest_failed` or `.record_failed`.
 
-## Restore by digest
+## Restore by digest (다이제스트로 복원)
 
 보관된 파일을 SHA-256 다이제스트로 찾아 hk에 다시 업로드합니다. 먼저
 드라이런으로 확인하고, 복원하려면 `--apply`를 지정합니다.

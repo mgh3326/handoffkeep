@@ -162,7 +162,12 @@ func restoreArchived(ctx context.Context, api RestoreAPI, root *os.Root, opts Re
 			_ = f.Close()
 			return
 		}
-		opened <- f
+		select {
+		case opened <- f:
+		case <-readCtx.Done():
+			_ = f.Close()
+			return
+		}
 		data, readErr := io.ReadAll(f)
 		_ = f.Close()
 		result <- readResult{data: data, err: readErr}
