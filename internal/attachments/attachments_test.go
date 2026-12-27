@@ -228,11 +228,12 @@ func (f *fakeDB) putLocked(x store.Attachment) (store.Attachment, bool, error) {
 	old, ok := f.rows[x.SHA256]
 	if ok {
 		if old.ArchivedAt != nil {
-			if !x.Restore.Matches(old.ArchivedAt, old.HotDeletedAt) {
+			if !x.Restore.Matches(old.ArchivedAt, old.HotDeletedAt, old.ObjectGeneration) {
 				return old, false, store.ErrAttachmentArchived
 			}
 			old.ArchivedAt, old.ArchiveLocation, old.HotDeletedAt = nil, "", nil
 			old.ObjectLocation = x.ObjectLocation
+			old.ObjectGeneration = x.Restore.ObjectGeneration()
 		}
 		old.RefKind, old.RefID = x.RefKind, x.RefID
 		x = old
@@ -289,7 +290,7 @@ func (*fakeDB) ListAttachmentArchiveCandidates(context.Context, int, string, tim
 	return nil, "", nil
 }
 
-func (f *fakeDB) MarkAttachmentHotDeleted(ctx context.Context, sha, location string, now time.Time, deleteObject func(context.Context) error) (bool, error) {
+func (f *fakeDB) MarkAttachmentHotDeleted(ctx context.Context, sha, location string, now time.Time, deleteObject func(context.Context, string) error) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	x, ok := f.rows[sha]
@@ -299,7 +300,7 @@ func (f *fakeDB) MarkAttachmentHotDeleted(ctx context.Context, sha, location str
 	if !x.PendingHotDelete(location) {
 		return x.HotDeletedAt != nil && x.ArchiveLocation == location, nil
 	}
-	if err := deleteObject(ctx); err != nil {
+	if err := deleteObject(ctx, x.ObjectGeneration); err != nil {
 		return false, err
 	}
 	at := now.UTC()

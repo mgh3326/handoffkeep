@@ -201,7 +201,7 @@ func TestRestoreVerifiedAttachment(t *testing.T) {
 				t.Fatal(err)
 			}
 			// A failed commit may have left an object. It must be overwritten.
-			objs.objects[key(sha)] = []byte("stale")
+			objs.objects[hotKey(sha, db.rows[sha].RestoreGeneration().ObjectGeneration())] = []byte("stale")
 			var x store.Attachment
 			var created bool
 			var err error
@@ -277,7 +277,7 @@ func TestStaleArchiveCannotDeleteRestoredObject(t *testing.T) {
 	if _, err := stale.Archive(ctx, sha, location, 5); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := objs.objects[key(sha)]; !ok {
+	if _, ok := objs.objects[hotKey(sha, db.rows[sha].ObjectGeneration)]; !ok {
 		t.Fatal("stale archive deleted the restored object")
 	}
 	_, r, err := m.Get(ctx, sha)
@@ -327,13 +327,18 @@ func (d delayedRestore) GetAttachment(ctx context.Context, sha string) (store.At
 
 // This fixture has a single sha. Only hot rows consume storage, and
 // before the late commit each prior metadata write was a charged put.
-func (d delayedRestore) CheckAttachmentCapacity(_ context.Context, size, storageCap, putCap int64, _ string) error {
+func (d delayedRestore) CheckAttachmentCapacity(_ context.Context, size, storageCap, putCap int64, sha string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	var used int64
 	for _, x := range d.rows {
 		if x.HotDeletedAt == nil {
 			used += x.SizeBytes
+		}
+	}
+	for _, u := range d.uploads {
+		if u.Status == store.AttachmentUploadCompleting && u.SHA256 != sha {
+			used += u.SizeBytes
 		}
 	}
 	if used+size > storageCap {
@@ -385,10 +390,14 @@ func TestRestoreAfterLastCapacitySlot(t *testing.T) {
 				m.Config.StorageCap = int64(len(body))
 			}
 			late := *m
+			m.Store = delayedRestore{fakeDB: db}
 			won := false
 			late.Store = delayedRestore{fakeDB: db, afterLookup: func() {
 				if won {
 					return
+				}
+				if u, _, _ := db.GetAttachmentUpload(ctx, id); tc.upload && u.Status != store.AttachmentUploadCompleting {
+					t.Fatal("the reservation must still be completing")
 				}
 				if _, _, err := m.Put(ctx, "node", "first.txt", "text/plain", "task:1", body); err != nil {
 					t.Fatal(err)
@@ -405,7 +414,7 @@ func TestRestoreAfterLastCapacitySlot(t *testing.T) {
 			if err != nil || x.RefID != "2" || objs.puts != 2 {
 				t.Fatalf("late ref=%s writes=%d err=%v", x.RefID, objs.puts, err)
 			}
-			if tc.upload && db.uploads[id].Status != store.AttachmentUploadDone {
+			if u, _, _ := db.GetAttachmentUpload(ctx, id); tc.upload && u.Status != store.AttachmentUploadDone {
 				t.Fatal("dedup did not consume the upload claim")
 			}
 		})
@@ -440,11 +449,89 @@ func TestRestoreLosesPublicationToAnotherArchive(t *testing.T) {
 	if !ran || row.ArchivedAt == nil || row.HotDeletedAt == nil || !row.HotDeletedAt.Equal(next) || row.ArchiveLocation != "archive/first.txt" || row.RefID != "1" {
 		t.Fatalf("stale commit changed the second archive: %+v", row)
 	}
-	if _, exists := objs.objects[key(sha)]; exists {
+	if _, exists := objs.objects[hotKey(sha, row.ObjectGeneration)]; exists {
 		t.Fatal("re-archive did not delete the shared key")
 	}
 	var archived *ArchivedError
 	if _, _, err := m.Get(ctx, sha); !errors.As(err, &archived) {
 		t.Fatalf("get after stale publication: %v", err)
+	}
+}
+
+// The backend accepted the first delete but did not apply it before timeout.
+type queuedDeleteObjects struct {
+	*fakeObjects
+	queued string
+	signed string
+}
+
+func (q *queuedDeleteObjects) Presign(ctx context.Context, k string, ttl time.Duration) (string, error) {
+	q.signed = k
+	return q.fakeObjects.Presign(ctx, k, ttl)
+}
+
+func (q *queuedDeleteObjects) PresignDownload(ctx context.Context, k string, ttl time.Duration, _ string) (string, error) {
+	return q.Presign(ctx, k, ttl)
+}
+
+func (q *queuedDeleteObjects) Delete(ctx context.Context, k string) error {
+	if q.queued == "" {
+		q.queued = k
+		return context.DeadlineExceeded
+	}
+	return q.fakeObjects.Delete(ctx, k)
+}
+
+func TestRestoreSurvivesLateBackendDelete(t *testing.T) {
+	ctx := t.Context()
+	m, db, objects := newUploadManager(t)
+	m.ArchiveMode = ArchiveModeOn
+	// Exercise two restores even if the stored timestamps repeat.
+	at := m.now()
+	m.Now = func() time.Time { return at }
+	queue := &queuedDeleteObjects{fakeObjects: objects}
+	m.Objects = queue
+	body := []byte("hello")
+	sha := shaOf(body)
+	put := func() {
+		t.Helper()
+		if _, _, err := m.Put(ctx, "node", "first.txt", "text/plain", "task:1", body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put()
+	for cycle := range 2 {
+		queue.queued = ""
+		rec, err := m.Archive(ctx, sha, "archive/first.txt", 5)
+		if err != nil || rec.HotDeleted || queue.queued == "" {
+			t.Fatalf("timeout record=%+v err=%v", rec, err)
+		}
+		rec, err = m.Archive(ctx, sha, "archive/first.txt", 5)
+		if err != nil || !rec.HotDeleted {
+			t.Fatalf("retry record=%+v err=%v", rec, err)
+		}
+		if _, ok := objects.objects[queue.queued]; ok {
+			t.Fatalf("retry left the old generation in cycle %d", cycle)
+		}
+		put()
+		if err := objects.Delete(ctx, queue.queued); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Presign(ctx, sha); err != nil || !bytes.Equal(objects.objects[queue.signed], body) {
+			t.Fatalf("signed stale key after cycle %d: %v", cycle, err)
+		}
+		queue.signed = ""
+		if _, err := m.PresignDownload(ctx, sha, "attachment"); err != nil || !bytes.Equal(objects.objects[queue.signed], body) {
+			t.Fatalf("signed stale download after cycle %d: %v", cycle, err)
+		}
+		_, r, err := m.Get(ctx, sha)
+		if err != nil {
+			t.Fatalf("late delete removed restored bytes on cycle %d: %v", cycle, err)
+		}
+		got, err := io.ReadAll(r)
+		r.Close()
+		if err != nil || !bytes.Equal(got, body) || db.rows[sha].HotDeletedAt != nil {
+			t.Fatalf("cycle %d got=%q err=%v", cycle, got, err)
+		}
 	}
 }

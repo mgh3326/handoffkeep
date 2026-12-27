@@ -1,6 +1,7 @@
 package attachments
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -54,6 +55,22 @@ func TestMigrateCopiesVerifiesAndIsIdempotent(t *testing.T) {
 	}
 	if target.puts != 1 {
 		t.Fatalf("rerun uploaded existing object: puts=%d", target.puts)
+	}
+}
+
+func TestMigrateRestoredKey(t *testing.T) {
+	body := []byte("restored")
+	x := store.Attachment{SHA256: shaOf(body), SizeBytes: int64(len(body)), MIME: "text/plain", ObjectGeneration: shaOf([]byte("generation"))}
+	k := hotKey(x.SHA256, x.ObjectGeneration)
+	source := &fakeObjects{objects: map[string][]byte{k: body}}
+	target := &fakeObjects{objects: map[string][]byte{}}
+	db := &migrationDBFake{rows: []store.Attachment{x}}
+	if _, err := Migrate(t.Context(), db, source, target, "target", true); err != nil {
+		t.Fatal(err)
+	}
+	x.ObjectLocation = "target"
+	if !bytes.Equal(target.objects[k], body) || db.locations[x.SHA256] != x.StoredObjectLocation() {
+		t.Fatal("migration lost the active restore generation")
 	}
 }
 

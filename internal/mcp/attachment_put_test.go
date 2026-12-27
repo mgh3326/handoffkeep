@@ -121,7 +121,7 @@ func (*memAttachmentDB) ListAttachmentArchiveCandidates(context.Context, int, st
 	return nil, "", nil
 }
 
-func (m *memAttachmentDB) MarkAttachmentHotDeleted(ctx context.Context, sha, location string, now time.Time, deleteObject func(context.Context) error) (bool, error) {
+func (m *memAttachmentDB) MarkAttachmentHotDeleted(ctx context.Context, sha, location string, now time.Time, deleteObject func(context.Context, string) error) (bool, error) {
 	x, ok := m.rows[sha]
 	if !ok {
 		return false, store.ErrAttachmentNotFound
@@ -129,7 +129,7 @@ func (m *memAttachmentDB) MarkAttachmentHotDeleted(ctx context.Context, sha, loc
 	if !x.PendingHotDelete(location) {
 		return x.HotDeletedAt != nil && x.ArchiveLocation == location, nil
 	}
-	if err := deleteObject(ctx); err != nil {
+	if err := deleteObject(ctx, x.ObjectGeneration); err != nil {
 		return false, err
 	}
 	at := now.UTC()

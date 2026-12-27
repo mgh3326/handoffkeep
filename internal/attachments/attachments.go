@@ -356,7 +356,7 @@ type AttachmentDB interface {
 	// RecordAttachmentArchive stores the verified archive location and
 	// MarkAttachmentHotDeleted runs the delete under the row lock.
 	RecordAttachmentArchive(context.Context, string, string, int64, time.Time) (store.AttachmentArchive, error)
-	MarkAttachmentHotDeleted(context.Context, string, string, time.Time, func(context.Context) error) (bool, error)
+	MarkAttachmentHotDeleted(context.Context, string, string, time.Time, func(context.Context, string) error) (bool, error)
 	ListAttachmentArchiveCandidates(context.Context, int, string, time.Time) ([]store.AttachmentArchiveCandidate, string, error)
 	TransitionAttachmentUpload(ctx context.Context, id, from, to, reason string, now time.Time) (bool, error)
 	ClaimAttachmentUpload(ctx context.Context, id, nonce string, now time.Time) (bool, error)
@@ -405,7 +405,7 @@ func Migrate(ctx context.Context, db MigrationDB, source, target ObjectStore, ta
 		if x.HotDeletedAt != nil {
 			continue
 		}
-		objectKey := key(x.SHA256)
+		objectKey := hotKey(x.SHA256, x.ObjectGeneration)
 		if _, err := readVerified(ctx, target, objectKey, x.SHA256, x.SizeBytes); err != nil {
 			if !objectNotFound(err) {
 				return result, fmt.Errorf("target %s: %w", x.SHA256, err)
@@ -424,7 +424,8 @@ func Migrate(ctx context.Context, db MigrationDB, source, target ObjectStore, ta
 		if x.ObjectLocation == targetLocation {
 			continue
 		}
-		if err := db.SetAttachmentObjectLocation(ctx, x.SHA256, targetLocation); err != nil {
+		x.ObjectLocation = targetLocation
+		if err := db.SetAttachmentObjectLocation(ctx, x.SHA256, x.StoredObjectLocation()); err != nil {
 			return result, fmt.Errorf("record target location %s: %w", x.SHA256, err)
 		}
 	}
@@ -478,6 +479,15 @@ func NewFromEnv(s *store.Store) (*Manager, error) {
 	return m, e
 }
 func key(sha string) string { return "hk/" + sha[:2] + "/" + sha }
+
+// The original hot copy uses the legacy key. A backend can finish a timed-out
+// DELETE after a retry and a restore, so never reuse a deleted generation.
+func hotKey(sha, generation string) string {
+	if generation == "" {
+		return key(sha)
+	}
+	return key(sha) + "." + generation
+}
 func isText(m string) bool {
 	return strings.HasPrefix(m, "text/") || m == "application/json" || m == "application/x-ndjson"
 }
@@ -584,8 +594,7 @@ func (m *Manager) putBytes(ctx context.Context, client, name, mime, ref string, 
 	sum := sha256.Sum256(body)
 	endHash(int64(len(body)), false)
 	sha := hex.EncodeToString(sum[:])
-	k := key(sha)
-	return m.putVerified(ctx, client, name, mime, ref, sha, int64(len(body)), "", false, nil, func(ctx context.Context) error {
+	return m.putVerified(ctx, client, name, mime, ref, sha, int64(len(body)), false, nil, func(ctx context.Context, k string) error {
 		return m.Objects.Put(ctx, k, bytes.NewReader(body), int64(len(body)), mime)
 	})
 }
@@ -593,15 +602,14 @@ func (m *Manager) putBytes(ctx context.Context, client, name, mime, ref string, 
 // putVerified is the one store path for content whose bytes are already
 // verified: dedupe, the capacity preflight, the content-key write (skipped
 // when the object already exists unless restoring or alwaysWrite), then the metadata
-// commit. write performs the object put for key(sha); a completed direct
+// commit. write publishes to the selected generation; a completed direct
 // upload streams its verified holding object through it instead of holding
 // the body, and passes alwaysWrite so a retry re-publishes and re-verifies
 // rather than Stat-adopting whatever a failed attempt left behind.
-// exceptUpload names the completing upload being committed so its
-// reservation is not counted twice; commit is the metadata write —
+// commit is the metadata write —
 // PutAttachment for a plain buffered put (nil selects it),
 // FinalizeAttachmentUpload for a direct upload.
-func (m *Manager) putVerified(ctx context.Context, client, name, mime, ref, sha string, size int64, exceptUpload string, alwaysWrite bool, commit func(store.Attachment) (store.Attachment, bool, error), write func(context.Context) error) (store.Attachment, bool, error) {
+func (m *Manager) putVerified(ctx context.Context, client, name, mime, ref, sha string, size int64, alwaysWrite bool, commit func(store.Attachment) (store.Attachment, bool, error), write func(context.Context, string) error) (store.Attachment, bool, error) {
 	if !store.ValidActor(client) {
 		return store.Attachment{}, false, errors.New("invalid attachment created_by")
 	}
@@ -640,7 +648,7 @@ func (m *Manager) putVerified(ctx context.Context, client, name, mime, ref, sha 
 		return old, false, store.ErrAttachmentArchiveMismatch
 	}
 	capCtx, endCap := telemetry.Span(ctx, "attachment.db_capacity")
-	e = m.Store.CheckAttachmentCapacity(capCtx, size, m.Config.StorageCap, m.Config.PutCap, exceptUpload)
+	e = m.Store.CheckAttachmentCapacity(capCtx, size, m.Config.StorageCap, m.Config.PutCap, sha)
 	endCap(size, e != nil)
 	if e != nil {
 		// The last free slot may now belong to this very sha. A hot
@@ -662,8 +670,13 @@ func (m *Manager) putVerified(ctx context.Context, client, name, mime, ref, sha 
 	// Restores always overwrite: a failed commit may have left bytes behind.
 	// Only a new buffered object can be adopted on a Stat hit.
 	objCtx, endObject := telemetry.Span(ctx, "attachment.object_put")
-	if restore || alwaysWrite || m.Objects.Stat(objCtx, key(sha)) != nil {
-		e = write(objCtx)
+	var version string
+	if restore {
+		version = generation.ObjectGeneration()
+	}
+	k := hotKey(sha, version)
+	if restore || alwaysWrite || m.Objects.Stat(objCtx, k) != nil {
+		e = write(objCtx, k)
 	} else {
 		e = nil
 	}
@@ -674,6 +687,7 @@ func (m *Manager) putVerified(ctx context.Context, client, name, mime, ref, sha 
 	x := store.Attachment{SHA256: sha, SizeBytes: size, MIME: mime, OriginalName: name, CreatedBy: client, RefKind: kind, RefID: id, ObjectLocation: ObjectLocation(m.Config)}
 	if restore {
 		x.Restore = generation
+		x.ObjectGeneration = version
 	}
 	return commitSpanned(x)
 }
@@ -691,7 +705,7 @@ func (m *Manager) Get(ctx context.Context, sha string) (store.Attachment, io.Rea
 	if e = archived(x); e != nil {
 		return x, nil, e
 	}
-	r, e := m.Objects.Get(ctx, key(sha))
+	r, e := m.Objects.Get(ctx, hotKey(sha, x.ObjectGeneration))
 	if e != nil {
 		return x, nil, fmt.Errorf("%w: %v", ErrObjectStore, e)
 	}
@@ -714,7 +728,7 @@ func (m *Manager) Presign(ctx context.Context, sha string) (string, error) {
 	if e = archived(x); e != nil {
 		return "", e
 	}
-	u, e := m.Objects.Presign(ctx, key(sha), 10*time.Minute)
+	u, e := m.Objects.Presign(ctx, hotKey(sha, x.ObjectGeneration), 10*time.Minute)
 	if e != nil {
 		return "", fmt.Errorf("%w: %v", ErrObjectStore, e)
 	}
@@ -741,7 +755,7 @@ func (m *Manager) PresignDownload(ctx context.Context, sha, disposition string) 
 	if !ok {
 		return "", errors.New("object store does not support response disposition")
 	}
-	u, err := objects.PresignDownload(ctx, key(sha), 10*time.Minute, disposition)
+	u, err := objects.PresignDownload(ctx, hotKey(sha, x.ObjectGeneration), 10*time.Minute, disposition)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrObjectStore, err)
 	}

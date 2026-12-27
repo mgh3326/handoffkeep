@@ -18,6 +18,7 @@ import (
 func init() {
 	registerTaskAreaCase("attachments/archive-record-hot-delete", attachmentArchiveRecordCase)
 	registerTaskAreaCase("attachments/restore-upload", attachmentRestoreUploadCase)
+	registerTaskAreaCase("attachments/restore-reservation", attachmentRestoreReservationCase)
 	registerTaskAreaCase("attachments/restore-race", attachmentRestoreRaceCase)
 }
 
@@ -56,14 +57,14 @@ func attachmentArchiveRecordCase(t *testing.T, s *Store) {
 		t.Fatalf("restore before delete: %v", err)
 	}
 	fail := errors.New("object unavailable")
-	if deleted, err := s.MarkAttachmentHotDeleted(ctx, sha, location, now, func(context.Context) error { return fail }); deleted || !errors.Is(err, fail) {
+	if deleted, err := s.MarkAttachmentHotDeleted(ctx, sha, location, now, func(context.Context, string) error { return fail }); deleted || !errors.Is(err, fail) {
 		t.Fatalf("delete failure: deleted=%v err=%v", deleted, err)
 	}
 	cold, _, err := s.GetAttachment(ctx, sha)
 	if err != nil || cold.HotDeletedAt != nil || cold.ArchiveLocation != location {
 		t.Fatalf("failed delete changed row: %+v err=%v", cold, err)
 	}
-	unexpected := func(context.Context) error {
+	unexpected := func(context.Context, string) error {
 		t.Fatal("stale archive deleted the restored object")
 		return nil
 	}
@@ -71,7 +72,7 @@ func attachmentArchiveRecordCase(t *testing.T, s *Store) {
 		t.Fatal(err)
 	}
 	hotAt := now.Add(2 * time.Hour)
-	if _, err := s.MarkAttachmentHotDeleted(ctx, sha, location, hotAt, func(context.Context) error { return nil }); err != nil {
+	if _, err := s.MarkAttachmentHotDeleted(ctx, sha, location, hotAt, func(context.Context, string) error { return nil }); err != nil {
 		t.Fatalf("mark hot deleted: %v", err)
 	}
 	row, _, err = s.GetAttachment(ctx, sha)
@@ -117,7 +118,7 @@ func attachmentArchiveRecordCase(t *testing.T, s *Store) {
 		t.Fatalf("stale delete=%v err=%v", deleted, err)
 	}
 	got, found, err = s.GetAttachment(ctx, sha)
-	if err != nil || !found || got.ObjectLocation != x.ObjectLocation || got.ArchivedAt != nil || got.ArchiveLocation != "" || got.HotDeletedAt != nil {
+	if err != nil || !found || got.ObjectLocation != x.ObjectLocation || got.ObjectGeneration != x.Restore.ObjectGeneration() || got.ArchivedAt != nil || got.ArchiveLocation != "" || got.HotDeletedAt != nil {
 		t.Fatalf("restored row=%+v found=%v err=%v", got, found, err)
 	}
 	if _, err := s.RecordAttachmentArchive(ctx, sha, location, 10, now); !errors.Is(err, ErrAttachmentNotArchivable) {
@@ -128,6 +129,17 @@ func attachmentArchiveRecordCase(t *testing.T, s *Store) {
 	}
 	if _, err := s.RecordAttachmentArchive(ctx, sha, location, 10, now); err != nil {
 		t.Fatalf("archive after grace: %v", err)
+	}
+	var selected string
+	deleted, err := s.MarkAttachmentHotDeleted(ctx, sha, location, hotAt, func(_ context.Context, generation string) error {
+		selected = generation
+		return nil
+	})
+	if err != nil || !deleted || selected != got.ObjectGeneration || selected == "" {
+		t.Fatalf("next delete selected %q want %q, deleted=%v err=%v", selected, got.ObjectGeneration, deleted, err)
+	}
+	if _, _, err := s.PutAttachment(ctx, x, 100, 10); !errors.Is(err, ErrAttachmentArchived) {
+		t.Fatalf("previous key won with repeated timestamps: %v", err)
 	}
 }
 
@@ -143,7 +155,7 @@ func coldAttachment(t *testing.T, s *Store) Attachment {
 	now := time.Now().UTC().Add(30 * 24 * time.Hour)
 	_, err = s.RecordAttachmentArchive(ctx, x.SHA256, "archive/first.txt", x.SizeBytes, now)
 	flowMust(t, err)
-	deleted, err := s.MarkAttachmentHotDeleted(ctx, x.SHA256, "archive/first.txt", now, func(context.Context) error { return nil })
+	deleted, err := s.MarkAttachmentHotDeleted(ctx, x.SHA256, "archive/first.txt", now, func(context.Context, string) error { return nil })
 	if err != nil || !deleted {
 		t.Fatalf("hot delete=%v err=%v", deleted, err)
 	}
@@ -204,14 +216,8 @@ func attachmentRestoreUploadCase(t *testing.T, s *Store) {
 	originalRef := x.RefID
 	task := flowCaseTask(t, s, "implement")
 	x.RefID = strconv.FormatInt(task.ID, 10)
-	now := time.Now().UTC()
-	id := strings.Repeat("e", 32)
-	u := AttachmentUpload{ID: id, StagingKey: "incoming/" + id, Name: x.OriginalName, MIME: x.MIME, SizeBytes: x.SizeBytes, SHA256: x.SHA256, RefKind: x.RefKind, RefID: x.RefID, CreatedBy: x.CreatedBy, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
-	flowMust(t, s.ReserveAttachmentUpload(ctx, u, 10, 10, 10))
-	if ok, err := s.ClaimAttachmentUpload(ctx, id, "claim", now); err != nil || !ok {
-		t.Fatalf("claim=%v err=%v", ok, err)
-	}
-	flowMust(t, s.CheckAttachmentCapacity(ctx, 10, 10, 2, id))
+	id := claimRestoreUpload(t, s, x)
+	flowMust(t, s.CheckAttachmentCapacity(ctx, 10, 10, 2, x.SHA256))
 	if _, _, err := s.FinalizeAttachmentUpload(ctx, id, "stale", x, 10, 2); !errors.Is(err, ErrUploadClaimLost) {
 		t.Fatalf("stale claim: %v", err)
 	}
@@ -228,4 +234,49 @@ func attachmentRestoreUploadCase(t *testing.T, s *Store) {
 		t.Fatalf("upload=%+v err=%v", row, err)
 	}
 	checkRestoreUsage(t, s, x.SHA256, originalRef, x.RefID)
+}
+
+func claimRestoreUpload(t *testing.T, s *Store, x Attachment) string {
+	t.Helper()
+	ctx := t.Context()
+	now := time.Now().UTC()
+	id := strings.Repeat("e", 32)
+	u := AttachmentUpload{ID: id, StagingKey: "incoming/" + id, Name: x.OriginalName, MIME: x.MIME, SizeBytes: x.SizeBytes, SHA256: x.SHA256, RefKind: x.RefKind, RefID: x.RefID, CreatedBy: x.CreatedBy, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
+	flowMust(t, s.ReserveAttachmentUpload(ctx, u, 10, 10, 10))
+	if ok, err := s.ClaimAttachmentUpload(ctx, id, "claim", now); err != nil || !ok {
+		t.Fatalf("claim=%v err=%v", ok, err)
+	}
+	return id
+}
+
+// A completion paused after lookup still owns a reservation. A buffered
+// restore of the same sha can consume the last slot while the claim is live.
+func attachmentRestoreReservationCase(t *testing.T, s *Store) {
+	ctx := t.Context()
+	x := coldAttachment(t, s)
+	original := x.RefID
+	direct := flowCaseTask(t, s, "implement")
+	x.RefID = strconv.FormatInt(direct.ID, 10)
+	id := claimRestoreUpload(t, s, x)
+	buffered := x
+	task := flowCaseTask(t, s, "implement")
+	buffered.RefID = strconv.FormatInt(task.ID, 10)
+	if err := s.CheckAttachmentCapacity(ctx, 1, 10, 2, strings.Repeat("b", 64)); !errors.Is(err, ErrAttachmentStorageCap) {
+		t.Fatalf("unrelated sha spent the reservation: %v", err)
+	}
+	other := AttachmentUpload{ID: strings.Repeat("a", 32), SHA256: x.SHA256, SizeBytes: 10, CreatedBy: x.CreatedBy}
+	if err := s.ReserveAttachmentUpload(ctx, other, 10, 10, 10); !errors.Is(err, ErrAttachmentStagingCap) {
+		t.Fatalf("second physical staging object bypassed its limit: %v", err)
+	}
+	flowMust(t, s.CheckAttachmentCapacity(ctx, 10, 10, 2, x.SHA256))
+	if _, created, err := s.PutAttachment(ctx, buffered, 10, 2); err != nil || created {
+		t.Fatalf("buffered restore created=%v err=%v", created, err)
+	}
+	if err := s.CheckAttachmentCapacity(ctx, 1, 11, 3, strings.Repeat("b", 64)); err != nil {
+		t.Fatalf("hot bytes double charged while completing: %v", err)
+	}
+	if _, created, err := s.FinalizeAttachmentUpload(ctx, id, "claim", x, 10, 2); err != nil || created {
+		t.Fatalf("late completion created=%v err=%v", created, err)
+	}
+	checkRestoreUsage(t, s, x.SHA256, original, buffered.RefID, x.RefID)
 }

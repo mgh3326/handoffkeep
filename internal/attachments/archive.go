@@ -114,8 +114,8 @@ func (m *Manager) Archive(ctx context.Context, sha, location string, size int64)
 	if m.ArchiveMode != ArchiveModeOn || rec.HotDeleted {
 		return rec, nil
 	}
-	deleted, err := m.Store.MarkAttachmentHotDeleted(ctx, sha, rec.Location, m.now(), func(deleteCtx context.Context) error {
-		return m.Objects.Delete(deleteCtx, key(sha))
+	deleted, err := m.Store.MarkAttachmentHotDeleted(ctx, sha, rec.Location, m.now(), func(deleteCtx context.Context, generation string) error {
+		return m.Objects.Delete(deleteCtx, hotKey(sha, generation))
 	})
 	if err != nil {
 		log.Printf("attach.archive.hot_delete_failed sha=%s err=%q", sha, err.Error())
