@@ -627,7 +627,8 @@ func (m *Manager) putVerified(ctx context.Context, client, name, mime, ref, sha 
 	if e != nil {
 		return old, false, e
 	}
-	restore := ok && old.ArchivedAt != nil && old.HotDeletedAt != nil
+	generation := old.RestoreGeneration()
+	restore := ok && generation != nil
 	if ok && !restore {
 		if old.ArchivedAt != nil || old.ArchiveLocation != "" {
 			return old, false, store.ErrAttachmentArchived
@@ -642,6 +643,20 @@ func (m *Manager) putVerified(ctx context.Context, client, name, mime, ref, sha 
 	e = m.Store.CheckAttachmentCapacity(capCtx, size, m.Config.StorageCap, m.Config.PutCap, exceptUpload)
 	endCap(size, e != nil)
 	if e != nil {
+		// The last free slot may now belong to this very sha. A hot
+		// dedup needs neither a new put nor additional bytes. Commit
+		// through the original closure so a completion still checks its
+		// claim and consumes the reservation under lock.
+		if restore && (errors.Is(e, store.ErrAttachmentStorageCap) || errors.Is(e, store.ErrAttachmentPutCap)) {
+			current, found, err := m.Store.GetAttachment(ctx, sha)
+			if err != nil {
+				return store.Attachment{}, false, err
+			}
+			if found && current.ArchivedAt == nil && current.HotDeletedAt == nil && current.ArchiveLocation == "" {
+				current.RefKind, current.RefID = kind, id
+				return commitSpanned(current)
+			}
+		}
 		return store.Attachment{}, false, e
 	}
 	// Restores always overwrite: a failed commit may have left bytes behind.
@@ -656,7 +671,10 @@ func (m *Manager) putVerified(ctx context.Context, client, name, mime, ref, sha 
 	if e != nil {
 		return store.Attachment{}, false, fmt.Errorf("%w: %v", ErrObjectStore, e)
 	}
-	x := store.Attachment{SHA256: sha, SizeBytes: size, MIME: mime, OriginalName: name, CreatedBy: client, RefKind: kind, RefID: id, ObjectLocation: ObjectLocation(m.Config), Restore: restore}
+	x := store.Attachment{SHA256: sha, SizeBytes: size, MIME: mime, OriginalName: name, CreatedBy: client, RefKind: kind, RefID: id, ObjectLocation: ObjectLocation(m.Config)}
+	if restore {
+		x.Restore = generation
+	}
 	return commitSpanned(x)
 }
 func (m *Manager) Get(ctx context.Context, sha string) (store.Attachment, io.ReadCloser, error) {

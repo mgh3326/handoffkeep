@@ -195,6 +195,8 @@ whose hot deletion is still pending refuses the upload with `attachment_archived
 Use a ref to an open task. If all referring tasks have been closed longer than
 the grace period, the restored attachment is eligible again on the next run.
 
+Do not deploy the release that introduces restore while an archive run is active.
+
 ## Rollout order
 
 1. Deploy the server routes and the client (S1), then this CLI (S2).

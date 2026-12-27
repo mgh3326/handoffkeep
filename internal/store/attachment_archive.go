@@ -330,6 +330,17 @@ func (x Attachment) PendingHotDelete(location string) bool {
 // and its mark. An earlier archive call can resume after a restore, so only
 // delete a still-recorded copy at the same location. A retry starts here.
 func (s *Store) MarkAttachmentHotDeleted(ctx context.Context, sha, location string, now time.Time, deleteObject func(context.Context) error) (bool, error) {
+	var deleted bool
+	err := s.retryTx(ctx, func() error {
+		var err error
+		deleted, err = s.markAttachmentHotDeletedOnce(ctx, sha, location, now, deleteObject)
+		return err
+	})
+	return deleted, err
+}
+
+// Retry from the locking read, including the idempotent object delete.
+func (s *Store) markAttachmentHotDeletedOnce(ctx context.Context, sha, location string, now time.Time, deleteObject func(context.Context) error) (bool, error) {
 	if !ValidSHA256(sha) || location == "" || deleteObject == nil {
 		return false, errors.New("invalid attachment delete")
 	}

@@ -309,3 +309,142 @@ func TestRestorePreflightRefusesBeforeObjectWrite(t *testing.T) {
 		})
 	}
 }
+
+// Run the other writer after returning a cold snapshot, before preflight.
+type delayedRestore struct {
+	*fakeDB
+	afterLookup  func()
+	beforeCommit func()
+}
+
+func (d delayedRestore) GetAttachment(ctx context.Context, sha string) (store.Attachment, bool, error) {
+	x, ok, err := d.fakeDB.GetAttachment(ctx, sha)
+	if d.afterLookup != nil {
+		d.afterLookup()
+	}
+	return x, ok, err
+}
+
+// This fixture has a single sha. Only hot rows consume storage, and
+// before the late commit each prior metadata write was a charged put.
+func (d delayedRestore) CheckAttachmentCapacity(_ context.Context, size, storageCap, putCap int64, _ string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var used int64
+	for _, x := range d.rows {
+		if x.HotDeletedAt == nil {
+			used += x.SizeBytes
+		}
+	}
+	if used+size > storageCap {
+		return store.ErrAttachmentStorageCap
+	}
+	if int64(d.puts)+1 > putCap {
+		return store.ErrAttachmentPutCap
+	}
+	return nil
+}
+
+func (d delayedRestore) PutAttachment(ctx context.Context, x store.Attachment, storageCap, putCap int64) (store.Attachment, bool, error) {
+	if d.beforeCommit != nil {
+		d.beforeCommit()
+	}
+	return d.fakeDB.PutAttachment(ctx, x, storageCap, putCap)
+}
+
+func restoreSetup(t *testing.T) (*Manager, *fakeDB, *fakeObjects, []byte) {
+	t.Helper()
+	m, db, objs := newUploadManager(t)
+	m.ArchiveMode = ArchiveModeOn
+	body := []byte("hello")
+	if _, _, err := m.Put(t.Context(), "node", "first.txt", "text/plain", "task:1", body); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Archive(t.Context(), shaOf(body), "archive/first.txt", 5); err != nil {
+		t.Fatal(err)
+	}
+	return m, db, objs, body
+}
+
+func TestRestoreAfterLastCapacitySlot(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		upload bool
+	}{{store.ErrAttachmentPutCap, false}, {store.ErrAttachmentStorageCap, true}} {
+		t.Run(tc.err.Error(), func(t *testing.T) {
+			ctx := t.Context()
+			m, db, objs, body := restoreSetup(t)
+			var id string
+			if tc.upload {
+				tk := begin(t, m, "node", "second.txt", "text/plain", body, "task:2")
+				clientPUT(objs, tk, body)
+				id = tk.UploadID
+			}
+			m.Config.PutCap = 2 // original put and a single restore
+			if tc.upload {
+				m.Config.StorageCap = int64(len(body))
+			}
+			late := *m
+			won := false
+			late.Store = delayedRestore{fakeDB: db, afterLookup: func() {
+				if won {
+					return
+				}
+				if _, _, err := m.Put(ctx, "node", "first.txt", "text/plain", "task:1", body); err != nil {
+					t.Fatal(err)
+				}
+				won = true
+			}}
+			var x store.Attachment
+			var err error
+			if tc.upload {
+				x, _, err = late.CompleteUpload(ctx, "node", id)
+			} else {
+				x, _, err = late.Put(ctx, "node", "second.txt", "text/plain", "task:2", body)
+			}
+			if err != nil || x.RefID != "2" || objs.puts != 2 {
+				t.Fatalf("late ref=%s writes=%d err=%v", x.RefID, objs.puts, err)
+			}
+			if tc.upload && db.uploads[id].Status != store.AttachmentUploadDone {
+				t.Fatal("dedup did not consume the upload claim")
+			}
+		})
+	}
+}
+
+func TestRestoreLosesPublicationToAnotherArchive(t *testing.T) {
+	ctx := t.Context()
+	m, db, objs, body := restoreSetup(t)
+	sha := shaOf(body)
+	late := *m
+	// The same location can be reused. Only the deletion generation changes.
+	next := db.rows[sha].HotDeletedAt.Add(time.Hour)
+	m.Now = func() time.Time { return next }
+	ran := false
+	late.Store = delayedRestore{fakeDB: db, beforeCommit: func() {
+		if ran {
+			t.Fatal("unexpected second publication attempt")
+		}
+		ran = true
+		if _, _, err := m.Put(ctx, "node", "first.txt", "text/plain", "task:1", body); err != nil {
+			t.Fatal(err)
+		}
+		if rec, err := m.Archive(ctx, sha, "archive/first.txt", 5); err != nil || !rec.HotDeleted {
+			t.Fatalf("re-archive=%+v err=%v", rec, err)
+		}
+	}}
+	if _, _, err := late.Put(ctx, "node", "second.txt", "text/plain", "task:2", body); !errors.Is(err, store.ErrAttachmentArchived) {
+		t.Fatalf("stale publication err=%v, want attachment_archived", err)
+	}
+	row := db.rows[sha]
+	if !ran || row.ArchivedAt == nil || row.HotDeletedAt == nil || !row.HotDeletedAt.Equal(next) || row.ArchiveLocation != "archive/first.txt" || row.RefID != "1" {
+		t.Fatalf("stale commit changed the second archive: %+v", row)
+	}
+	if _, exists := objs.objects[key(sha)]; exists {
+		t.Fatal("re-archive did not delete the shared key")
+	}
+	var archived *ArchivedError
+	if _, _, err := m.Get(ctx, sha); !errors.As(err, &archived) {
+		t.Fatalf("get after stale publication: %v", err)
+	}
+}

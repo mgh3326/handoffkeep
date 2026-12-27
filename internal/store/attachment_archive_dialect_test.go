@@ -49,7 +49,7 @@ func attachmentArchiveRecordCase(t *testing.T, s *Store) {
 	if row.ArchivedAt == nil || !row.ArchivedAt.Equal(now) || row.ArchiveLocation != location {
 		t.Fatalf("stored archive columns = archived_at %v location %q, want %v %q", row.ArchivedAt, row.ArchiveLocation, now, location)
 	}
-	x := Attachment{SHA256: sha, SizeBytes: 10, MIME: "text/plain", OriginalName: "new.txt", CreatedBy: "other", RefKind: "task", ObjectLocation: "new-store", Restore: true}
+	x := Attachment{SHA256: sha, SizeBytes: 10, MIME: "text/plain", OriginalName: "new.txt", CreatedBy: "other", RefKind: "task", ObjectLocation: "new-store", Restore: &AttachmentRestore{}}
 	open := flowCaseTask(t, s, "implement")
 	x.RefID = strconv.FormatInt(open.ID, 10)
 	if _, _, err := s.PutAttachment(ctx, x, 100, 10); !errors.Is(err, ErrAttachmentArchived) {
@@ -81,10 +81,21 @@ func attachmentArchiveRecordCase(t *testing.T, s *Store) {
 	if row.HotDeletedAt == nil || !row.HotDeletedAt.Equal(hotAt) {
 		t.Fatalf("hot_deleted_at = %v, want %v", row.HotDeletedAt, hotAt)
 	}
+	x.Restore = row.RestoreGeneration()
 	ordinary := x
-	ordinary.Restore = false
+	ordinary.Restore = nil
 	if _, _, err := s.PutAttachment(ctx, ordinary, 100, 10); !errors.Is(err, ErrAttachmentArchived) {
 		t.Fatalf("ordinary cold put: %v", err)
+	}
+	for _, stale := range []AttachmentRestore{
+		{ArchivedAt: now.Add(-time.Hour), HotDeletedAt: hotAt},
+		{ArchivedAt: now, HotDeletedAt: hotAt.Add(-time.Hour)},
+	} {
+		late := x
+		late.Restore = &stale
+		if _, _, err := s.PutAttachment(ctx, late, 100, 10); !errors.Is(err, ErrAttachmentArchived) {
+			t.Fatalf("stale generation %+v err=%v", stale, err)
+		}
 	}
 	for _, tc := range []struct {
 		storage, puts int64
@@ -136,7 +147,11 @@ func coldAttachment(t *testing.T, s *Store) Attachment {
 	if err != nil || !deleted {
 		t.Fatalf("hot delete=%v err=%v", deleted, err)
 	}
-	x.Restore = true
+	cold, ok, err := s.GetAttachment(ctx, x.SHA256)
+	if err != nil || !ok || cold.HotDeletedAt == nil || cold.ArchivedAt == nil {
+		t.Fatalf("cold snapshot=%+v err=%v", cold, err)
+	}
+	x.Restore = cold.RestoreGeneration()
 	return x
 }
 

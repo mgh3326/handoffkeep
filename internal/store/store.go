@@ -881,21 +881,41 @@ type BenchCatalogEntry struct {
 	RetiredAt           *time.Time `json:"retired_at"`
 }
 
+// AttachmentRestore identifies the deletion observed before publishing
+// verified bytes. Both timestamps come from the same database snapshot.
+type AttachmentRestore struct {
+	ArchivedAt, HotDeletedAt time.Time
+}
+
+// RestoreGeneration returns nil unless both archive steps have committed.
+func (x Attachment) RestoreGeneration() *AttachmentRestore {
+	if x.ArchivedAt == nil || x.HotDeletedAt == nil {
+		return nil
+	}
+	return &AttachmentRestore{ArchivedAt: *x.ArchivedAt, HotDeletedAt: *x.HotDeletedAt}
+}
+
+// Matches checks the locked row, including a possible second archive cycle
+// that deleted this caller's write before its metadata transaction began.
+func (r *AttachmentRestore) Matches(archivedAt, hotDeletedAt *time.Time) bool {
+	return r != nil && archivedAt != nil && hotDeletedAt != nil &&
+		r.ArchivedAt.Equal(*archivedAt) && r.HotDeletedAt.Equal(*hotDeletedAt)
+}
+
 // Attachment is immutable binary metadata. PostgreSQL holds the content address,
 // object-store location, provenance, and references; object bytes stay in S3 storage.
 type Attachment struct {
-	// Restore is input only. Set it only after rewriting verified bytes for
-	// a hot-deleted row. Ordinary puts (including Stat hits) cannot restore.
-	Restore        bool      `json:"-"`
-	SHA256         string    `json:"sha256"`
-	ObjectLocation string    `json:"-"`
-	SizeBytes      int64     `json:"size_bytes"`
-	MIME           string    `json:"mime"`
-	OriginalName   string    `json:"original_name"`
-	CreatedBy      string    `json:"created_by"`
-	CreatedAt      time.Time `json:"created_at"`
-	RefKind        string    `json:"ref_kind,omitempty"`
-	RefID          string    `json:"ref_id,omitempty"`
+	// Input only. Set after rewriting verified bytes, never on a Stat hit.
+	Restore        *AttachmentRestore `json:"-"`
+	SHA256         string             `json:"sha256"`
+	ObjectLocation string             `json:"-"`
+	SizeBytes      int64              `json:"size_bytes"`
+	MIME           string             `json:"mime"`
+	OriginalName   string             `json:"original_name"`
+	CreatedBy      string             `json:"created_by"`
+	CreatedAt      time.Time          `json:"created_at"`
+	RefKind        string             `json:"ref_kind,omitempty"`
+	RefID          string             `json:"ref_id,omitempty"`
 	// ArchivedAt and ArchiveLocation are set once the blob's Drive copy has
 	// been verified; HotDeletedAt says the object store copy is gone
 	// (design/2026-11-16/hk-attachment-archive).
@@ -4567,7 +4587,7 @@ func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap,
 	// that actually rewrote a cold object can reopen its ref set. A second
 	// restore sees a hot row here and just adds its own ref.
 	location, size, restore := x.ObjectLocation, x.SizeBytes, x.Restore
-	x.Restore = false
+	x.Restore = nil
 	x.ArchivedAt, x.ArchiveLocation, x.HotDeletedAt = nil, "", nil
 	var archivedAt, hotDeletedAt *time.Time
 	var archiveLocation string
@@ -4579,13 +4599,13 @@ func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap,
 		return x, false, e
 	}
 	present := e == nil
-	if restore && !present {
+	if restore != nil && !present {
 		return x, false, ErrAttachmentNotFound
 	}
-	if archivedAt != nil && (!restore || hotDeletedAt == nil) {
+	if archivedAt != nil && !restore.Matches(archivedAt, hotDeletedAt) {
 		return x, false, ErrAttachmentArchived
 	}
-	if restore && size != x.SizeBytes {
+	if restore != nil && size != x.SizeBytes {
 		return x, false, ErrAttachmentArchiveMismatch
 	}
 	if !present || archivedAt != nil {

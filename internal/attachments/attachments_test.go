@@ -228,7 +228,7 @@ func (f *fakeDB) putLocked(x store.Attachment) (store.Attachment, bool, error) {
 	old, ok := f.rows[x.SHA256]
 	if ok {
 		if old.ArchivedAt != nil {
-			if !x.Restore || old.HotDeletedAt == nil {
+			if !x.Restore.Matches(old.ArchivedAt, old.HotDeletedAt) {
 				return old, false, store.ErrAttachmentArchived
 			}
 			old.ArchivedAt, old.ArchiveLocation, old.HotDeletedAt = nil, "", nil
