@@ -1147,13 +1147,16 @@ func importKind(key string) (string, string) {
 
 func attachCmd(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: attach put|get|list|usage|migrate|archive")
+		return errors.New("usage: attach put|get|list|usage|migrate|archive|restore")
 	}
 	if args[0] == "migrate" {
 		return attachMigrateCmd(args[1:], out)
 	}
 	if args[0] == "archive" {
 		return attachArchiveCmd(args[1:], out)
+	}
+	if args[0] == "restore" {
+		return attachRestoreCmd(args[1:], out)
 	}
 	fs := flag.NewFlagSet("attach "+args[0], flag.ContinueOnError)
 	fs.SetOutput(io.Discard)

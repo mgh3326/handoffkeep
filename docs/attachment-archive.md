@@ -165,6 +165,51 @@ Each action also logs one line: `attachment_archive.copied`,
 that stops logs `.candidate_failed`, `.download_failed`, `.write_failed`,
 `.verify_failed`, `.manifest_failed` or `.record_failed`.
 
+## Restore by digest (다이제스트로 복원)
+
+보관된 파일을 SHA-256 다이제스트로 찾아 hk에 다시 업로드합니다. 먼저
+드라이런으로 확인하고, 복원하려면 `--apply`를 지정합니다.
+
+```bash
+handoffkeep attach restore --root <archive-root> --task <id> <sha256>...
+handoffkeep attach restore --root <archive-root> --task <id> --apply <sha256>...
+handoffkeep attach restore --root <archive-root> --task <id> --apply --read-timeout 5m <sha256>...
+```
+
+`attachments restore`도 같은 명령입니다. `--root`와 `--task`는 필수이며,
+다이제스트를 하나 이상 지정해야 합니다. `--read-timeout`은 파일 하나를
+읽는 최대 시간이며 기본값은 `5m`입니다. `--url`과 `--token`은 다른 원격
+명령과 같은 방식으로 지정할 수 있습니다.
+
+복원은 `GetAttachment` 결과를 확인합니다. 이미 핫 저장소에 있으면
+`already_hot`으로 보고하고 업로드하지 않습니다. 아카이브 위치는 아카이브
+루트 안의 깨끗한 상대 경로이며, 저장 작업 ID는 양의 정수여야 합니다.
+저장 작업의 `manifest.json` 항목과 파일 크기 및 SHA-256을 확인한 뒤에만
+업로드합니다. `--task`는 복원한 파일을 연결할 대상 작업이며 저장 작업과
+달라도 됩니다. 아카이브 트리는 읽기 전용입니다.
+
+조회가 `200`이면 핫 파일이 있으므로 `already_hot`을 반환하고 업로드하지
+않습니다. 조회가 `410 attachment_archived`이면 파일은 읽을 수 없으므로
+드라이런에서는 `planned`로 표시합니다. `--apply`에서 서버가 같은 상태를
+`attachment_archived`로 거부하면 `restore_refused`와 해당 코드가 요약됩니다.
+
+매니페스트와 첨부 파일 읽기는 각각 `--read-timeout`으로 제한합니다.
+매니페스트는 최대 16 MiB까지 읽습니다. 복원은 `PUT /v1/attachments`의
+64 MiB 한도까지 지원합니다. 매니페스트 크기가 64 MiB를 넘으면 파일을
+열지 않고 `file_too_large`로 보고합니다. 그 이하 파일은 매니페스트 크기
+보다 한 바이트까지만 읽어 크기 초과를 확인합니다.
+
+요약의 실패 사유는 `not_found`, `lookup_failed`, `location_refused`,
+`manifest_failed`, `file_mismatch`, `read_failed`, `read_timeout`,
+`file_too_large`, `restore_refused`입니다. `restore_refused`의 `detail`에는
+서버 오류 코드가 들어갑니다. 어떤 다이제스트든 실패하면 나머지를 계속
+처리한 뒤 종료 코드 `1`을 반환합니다.
+
+`--task`에는 가능하면 열린 대상 작업을 지정합니다. 닫힌 대상 작업을
+지정하면 다음 아카이브 실행 때 해당 파일이 다시 후보가 될 수 있습니다.
+마운트가 없는 호스트의 세션은 SSH로 마운트가 있는 호스트에서 이 명령을
+실행합니다.
+
 ## Mode and the hot copy
 
 `HANDOFFKEEP_ATTACH_ARCHIVE_MODE` decides what the server does with a record:
