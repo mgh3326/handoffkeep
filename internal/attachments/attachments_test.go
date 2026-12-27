@@ -220,12 +220,25 @@ func (f *fakeDB) GetAttachment(_ context.Context, sha string) (store.Attachment,
 func (f *fakeDB) PutAttachment(_ context.Context, x store.Attachment, _, _ int64) (store.Attachment, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.putLocked(x)
+}
+
+func (f *fakeDB) putLocked(x store.Attachment) (store.Attachment, bool, error) {
 	f.puts++
-	if _, ok := f.rows[x.SHA256]; ok {
-		return f.rows[x.SHA256], false, nil
+	old, ok := f.rows[x.SHA256]
+	if ok {
+		if old.ArchivedAt != nil {
+			if !x.Restore || old.HotDeletedAt == nil {
+				return old, false, store.ErrAttachmentArchived
+			}
+			old.ArchivedAt, old.ArchiveLocation, old.HotDeletedAt = nil, "", nil
+			old.ObjectLocation = x.ObjectLocation
+		}
+		old.RefKind, old.RefID = x.RefKind, x.RefID
+		x = old
 	}
 	f.rows[x.SHA256] = x
-	return x, true, nil
+	return x, !ok, nil
 }
 func (f *fakeDB) CheckAttachmentCapacity(context.Context, int64, int64, int64, string) error {
 	return f.capErr
@@ -240,12 +253,9 @@ func (f *fakeDB) FinalizeAttachmentUpload(_ context.Context, id, nonce string, x
 	if !ok || u.Status != store.AttachmentUploadCompleting || u.ClaimNonce != nonce || u.SHA256 != x.SHA256 || u.SizeBytes != x.SizeBytes {
 		return store.Attachment{}, false, store.ErrUploadClaimLost
 	}
-	f.puts++
-	created := true
-	if old, ok := f.rows[x.SHA256]; ok {
-		x, created = old, false
-	} else {
-		f.rows[x.SHA256] = x
+	x, created, err := f.putLocked(x)
+	if err != nil {
+		return x, false, err
 	}
 	u.Status, u.Reason, u.ClaimNonce = store.AttachmentUploadDone, "", ""
 	f.uploads[id] = u
@@ -279,19 +289,23 @@ func (*fakeDB) ListAttachmentArchiveCandidates(context.Context, int, string, tim
 	return nil, "", nil
 }
 
-func (f *fakeDB) MarkAttachmentHotDeleted(_ context.Context, sha string, now time.Time) error {
+func (f *fakeDB) MarkAttachmentHotDeleted(ctx context.Context, sha, location string, now time.Time, deleteObject func(context.Context) error) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	x, ok := f.rows[sha]
 	if !ok {
-		return store.ErrAttachmentNotFound
+		return false, store.ErrAttachmentNotFound
 	}
-	if x.HotDeletedAt == nil {
-		at := now.UTC()
-		x.HotDeletedAt = &at
-		f.rows[sha] = x
+	if !x.PendingHotDelete(location) {
+		return x.HotDeletedAt != nil && x.ArchiveLocation == location, nil
 	}
-	return nil
+	if err := deleteObject(ctx); err != nil {
+		return false, err
+	}
+	at := now.UTC()
+	x.HotDeletedAt = &at
+	f.rows[sha] = x
+	return true, nil
 }
 func (f *fakeDB) ListAttachments(_ context.Context, kind, id string, _ int) ([]store.Attachment, error) {
 	f.mu.Lock()

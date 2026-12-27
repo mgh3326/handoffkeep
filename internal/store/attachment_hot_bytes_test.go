@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"strconv"
 	"strings"
@@ -37,14 +38,15 @@ func attachmentHotDeletedFreesFuseCase(t *testing.T, s *Store) {
 	}
 	now := time.Now().UTC().Add(30 * 24 * time.Hour).Truncate(time.Microsecond)
 	sha := strings.Repeat("a", 64)
-	if _, err := s.RecordAttachmentArchive(ctx, sha, "archive/tasks/"+strconv.FormatInt(task.ID, 10)+"/"+sha+".txt", 60, now); err != nil {
+	location := "archive/tasks/" + strconv.FormatInt(task.ID, 10) + "/" + sha + ".txt"
+	if _, err := s.RecordAttachmentArchive(ctx, sha, location, 60, now); err != nil {
 		t.Fatalf("record archive: %v", err)
 	}
 	// Archived but still in the object store: it still counts.
 	if err := s.CheckAttachmentCapacity(ctx, 20, fuse, 1<<40, ""); !errors.Is(err, ErrAttachmentStorageCap) {
 		t.Fatalf("archived blob not yet hot-deleted left the fuse: err=%v", err)
 	}
-	if err := s.MarkAttachmentHotDeleted(ctx, sha, now.Add(time.Minute)); err != nil {
+	if _, err := s.MarkAttachmentHotDeleted(ctx, sha, location, now.Add(time.Minute), func(context.Context) error { return nil }); err != nil {
 		t.Fatalf("mark hot deleted: %v", err)
 	}
 	u, err := s.AttachmentUsage(ctx)

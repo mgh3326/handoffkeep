@@ -884,6 +884,9 @@ type BenchCatalogEntry struct {
 // Attachment is immutable binary metadata. PostgreSQL holds the content address,
 // object-store location, provenance, and references; object bytes stay in S3 storage.
 type Attachment struct {
+	// Restore is input only. Set it only after rewriting verified bytes for
+	// a hot-deleted row. Ordinary puts (including Stat hits) cannot restore.
+	Restore        bool      `json:"-"`
 	SHA256         string    `json:"sha256"`
 	ObjectLocation string    `json:"-"`
 	SizeBytes      int64     `json:"size_bytes"`
@@ -4404,11 +4407,7 @@ func attachmentLocationArgs(d storeDialect, sha, location string) []any {
 }
 
 // attachmentHotBytesSQL sums the attachment bytes still in the object store.
-// A row whose hot copy was deleted (hot_deleted_at set, only ever after its
-// archive copy was recorded and verified) holds no object-store bytes, and
-// an archived sha refuses every new put (ErrAttachmentArchived), so its
-// object is never written again. Counting those rows made the fuse read the
-// sum of all bytes ever added instead of what the store holds (hk 6570).
+// A deleted hot copy counts again when a verified restore clears hot_deleted_at.
 const attachmentHotBytesSQL = `SELECT COALESCE(SUM(size_bytes),0) FROM attachments WHERE hot_deleted_at IS NULL`
 
 // attachmentChargedBytes is the storage-fuse total for a new attachment
@@ -4426,89 +4425,7 @@ const attachmentChargedBytesMySQL = `SELECT (` + attachmentHotBytesSQL + `) + (S
 // PutAttachment records an immutable object and its reference after S3 PUT has
 // succeeded. It serializes quota accounting with a locked monthly usage row.
 func (s *Store) PutAttachment(ctx context.Context, x Attachment, storageCap, putCap int64) (Attachment, bool, error) {
-	var out Attachment
-	var created bool
-	err := s.retryTx(ctx, func() error {
-		var err error
-		out, created, err = s.putAttachmentOnce(ctx, x, storageCap, putCap)
-		return err
-	})
-	return out, created, err
-}
-
-// putAttachmentOnce is one attempt of PutAttachment's transaction.
-func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap, putCap int64) (Attachment, bool, error) {
-	if !ValidSHA256(x.SHA256) || x.SizeBytes < 0 || x.MIME == "" || !validText(x.OriginalName, 512) || !validAttachmentRef(x.RefKind, x.RefID) {
-		return x, false, errors.New("invalid attachment")
-	}
-	if !ValidActor(x.CreatedBy) {
-		return x, false, errors.New("invalid attachment created_by")
-	}
-	if x.RefKind == "" {
-		x.RefKind = "none"
-	}
-	tx, release, e := s.begin(ctx)
-	if e != nil {
-		return x, false, e
-	}
-	defer release()
-	defer tx.Rollback(ctx)
-	// Serialize with ReserveAttachmentUpload under the staging-budget lock so
-	// a buffered write and a direct-upload reservation cannot both pass the
-	// same storage fuse. Taken before the usage-row lock; Reserve takes no
-	// row lock, so no cycle is possible (lockorder.go).
-	if e = lockAttachmentStagingBudget(ctx, s, tx); e != nil {
-		return x, false, e
-	}
-	month := monthNow()
-	if _, e = tx.Exec(ctx, s.q(`INSERT INTO attachment_usage(month) VALUES($1) ON CONFLICT DO NOTHING`, `INSERT INTO attachment_usage(month) VALUES(?) ON DUPLICATE KEY UPDATE month=month`), month); e != nil {
-		return x, false, e
-	}
-	var puts, total int64
-	if e = tx.QueryRow(ctx, s.q(`SELECT puts FROM attachment_usage WHERE month=$1 FOR UPDATE`, `SELECT puts FROM attachment_usage WHERE month=? FOR UPDATE`), month).Scan(&puts); e != nil {
-		return x, false, e
-	}
-	if e = tx.QueryRow(ctx, s.q(attachmentChargedBytes, attachmentChargedBytesMySQL), emptyExceptUploadArgs(s.dialect, "")...).Scan(&total); e != nil {
-		return x, false, e
-	}
-	var present bool
-	var archivedAt *time.Time
-	e = tx.QueryRow(ctx, s.q(`SELECT archived_at FROM attachments WHERE sha256=$1 FOR UPDATE`, `SELECT archived_at FROM attachments WHERE sha256=? FOR UPDATE`), x.SHA256).Scan(&archivedAt)
-	if e != nil && !errors.Is(e, ErrNoRows) {
-		return x, false, e
-	}
-	present = e == nil
-	if !present {
-		if total+x.SizeBytes > storageCap {
-			return x, false, ErrAttachmentStorageCap
-		}
-		if puts+1 > putCap {
-			return x, false, ErrAttachmentPutCap
-		}
-		x.CreatedAt = time.Now().UTC()
-		if _, e = tx.Exec(ctx, s.q(`INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at,object_location) VALUES($1,$2,$3,$4,$5,$6,$7)`, `INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at,object_location) VALUES(?,?,?,?,?,?,?)`), x.SHA256, x.SizeBytes, x.MIME, x.OriginalName, x.CreatedBy, x.CreatedAt, x.ObjectLocation); e != nil {
-			return x, false, e
-		}
-		if _, e = tx.Exec(ctx, s.q(`UPDATE attachment_usage SET puts=puts+1,bytes_added=bytes_added+$2 WHERE month=$1`, `UPDATE attachment_usage SET puts=puts+1,bytes_added=bytes_added+? WHERE month=?`), attachmentUsageArgs(s.dialect, month, x.SizeBytes)...); e != nil {
-			return x, false, e
-		}
-	} else {
-		// The row lock above is what orders a new ref against an archive
-		// record: the archive's candidate check takes the same lock, so it
-		// either sees this ref or this put sees archived_at and is refused.
-		// Without it a ref to an open task could commit after the archive
-		// query and leave a deleted hot copy referenced by live work.
-		if archivedAt != nil {
-			return x, false, ErrAttachmentArchived
-		}
-		if e = tx.QueryRow(ctx, s.q(`SELECT size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,'') FROM attachments WHERE sha256=$1`, `SELECT size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,'') FROM attachments WHERE sha256=?`), x.SHA256).Scan(&x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.ObjectLocation); e != nil {
-			return x, false, e
-		}
-	}
-	if _, e = tx.Exec(ctx, s.q(`INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, `INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES(?,?,?) ON DUPLICATE KEY UPDATE sha256=sha256`), x.SHA256, x.RefKind, x.RefID); e != nil {
-		return x, false, e
-	}
-	return x, !present, tx.Commit(ctx)
+	return s.commitAttachment(ctx, x, storageCap, putCap, nil)
 }
 
 func emptyExceptUploadArgs(d storeDialect, id string) []any {
@@ -4573,25 +4490,30 @@ func (s *Store) checkAttachmentCapacityOnce(ctx context.Context, size, storageCa
 var ErrUploadClaimLost = errors.New("upload_claim_lost")
 
 // FinalizeAttachmentUpload commits a verified direct upload in one
-// transaction: it validates the completing claim, inserts or dedups the
+// transaction: it validates the completing claim, inserts, restores or dedups the
 // attachment metadata and refs, charges the write once against the fuses, and
 // marks the upload done — consuming its reservation atomically, so no other
 // writer can ever see the bytes as both committed and still reserved. Lock
 // order follows ReserveAttachmentUpload and the capacity checks: the
 // staging-budget advisory lock, then the upload row, then the usage row.
 func (s *Store) FinalizeAttachmentUpload(ctx context.Context, id, nonce string, x Attachment, storageCap, putCap int64) (Attachment, bool, error) {
+	return s.commitAttachment(ctx, x, storageCap, putCap, &AttachmentUpload{ID: id, ClaimNonce: nonce})
+}
+
+// commitAttachment keeps buffered puts and upload completions under the same
+// row lock and accounting rules. Only a completion has a claim to consume.
+func (s *Store) commitAttachment(ctx context.Context, x Attachment, storageCap, putCap int64, claim *AttachmentUpload) (Attachment, bool, error) {
 	var out Attachment
 	var created bool
 	err := s.retryTx(ctx, func() error {
 		var err error
-		out, created, err = s.finalizeAttachmentUploadOnce(ctx, id, nonce, x, storageCap, putCap)
+		out, created, err = s.putAttachmentOnce(ctx, x, storageCap, putCap, claim)
 		return err
 	})
 	return out, created, err
 }
 
-// finalizeAttachmentUploadOnce is one attempt of FinalizeAttachmentUpload's transaction.
-func (s *Store) finalizeAttachmentUploadOnce(ctx context.Context, id, nonce string, x Attachment, storageCap, putCap int64) (Attachment, bool, error) {
+func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap, putCap int64, claim *AttachmentUpload) (Attachment, bool, error) {
 	if !ValidSHA256(x.SHA256) || x.SizeBytes < 0 || x.MIME == "" || !validText(x.OriginalName, 512) || !validAttachmentRef(x.RefKind, x.RefID) {
 		return x, false, errors.New("invalid attachment")
 	}
@@ -4607,20 +4529,28 @@ func (s *Store) finalizeAttachmentUploadOnce(ctx context.Context, id, nonce stri
 	}
 	defer release()
 	defer tx.Rollback(ctx)
+	// Serialize with ReserveAttachmentUpload under the staging-budget lock so
+	// a buffered write and a direct-upload reservation cannot both pass the
+	// same storage fuse. Taken before the usage-row lock; Reserve takes no
+	// row lock, so no cycle is possible (lockorder.go).
 	if e = lockAttachmentStagingBudget(ctx, s, tx); e != nil {
 		return x, false, e
 	}
-	var status, claimNonce, rowSHA string
-	var rowSize int64
-	e = tx.QueryRow(ctx, s.q(`SELECT status, COALESCE(claim_nonce,''), sha256, size_bytes FROM attachment_uploads WHERE id=$1 FOR UPDATE`, `SELECT status, COALESCE(claim_nonce,''), sha256, size_bytes FROM attachment_uploads WHERE id=? FOR UPDATE`), id).Scan(&status, &claimNonce, &rowSHA, &rowSize)
-	if e != nil {
-		if errors.Is(e, ErrNoRows) {
+	var id, nonce string
+	if claim != nil {
+		id, nonce = claim.ID, claim.ClaimNonce
+		var status, claimNonce, rowSHA string
+		var rowSize int64
+		e = tx.QueryRow(ctx, s.q(`SELECT status, COALESCE(claim_nonce,''), sha256, size_bytes FROM attachment_uploads WHERE id=$1 FOR UPDATE`, `SELECT status, COALESCE(claim_nonce,''), sha256, size_bytes FROM attachment_uploads WHERE id=? FOR UPDATE`), id).Scan(&status, &claimNonce, &rowSHA, &rowSize)
+		if e != nil {
+			if errors.Is(e, ErrNoRows) {
+				return x, false, ErrUploadClaimLost
+			}
+			return x, false, e
+		}
+		if status != AttachmentUploadCompleting || claimNonce != nonce || rowSHA != x.SHA256 || rowSize != x.SizeBytes {
 			return x, false, ErrUploadClaimLost
 		}
-		return x, false, e
-	}
-	if status != AttachmentUploadCompleting || claimNonce != nonce || rowSHA != x.SHA256 || rowSize != x.SizeBytes {
-		return x, false, ErrUploadClaimLost
 	}
 	month := monthNow()
 	if _, e = tx.Exec(ctx, s.q(`INSERT INTO attachment_usage(month) VALUES($1) ON CONFLICT DO NOTHING`, `INSERT INTO attachment_usage(month) VALUES(?) ON DUPLICATE KEY UPDATE month=month`), month); e != nil {
@@ -4633,56 +4563,80 @@ func (s *Store) finalizeAttachmentUploadOnce(ctx context.Context, id, nonce stri
 	if e = tx.QueryRow(ctx, s.q(attachmentChargedBytes, attachmentChargedBytesMySQL), emptyExceptUploadArgs(s.dialect, id)...).Scan(&total); e != nil {
 		return x, false, e
 	}
-	var present bool
-	var archivedAt *time.Time
-	e = tx.QueryRow(ctx, s.q(`SELECT archived_at FROM attachments WHERE sha256=$1 FOR UPDATE`, `SELECT archived_at FROM attachments WHERE sha256=? FOR UPDATE`), x.SHA256).Scan(&archivedAt)
+	// The same lock orders archive eligibility and new refs. Only a caller
+	// that actually rewrote a cold object can reopen its ref set. A second
+	// restore sees a hot row here and just adds its own ref.
+	location, size, restore := x.ObjectLocation, x.SizeBytes, x.Restore
+	x.Restore = false
+	x.ArchivedAt, x.ArchiveLocation, x.HotDeletedAt = nil, "", nil
+	var archivedAt, hotDeletedAt *time.Time
+	var archiveLocation string
+	e = tx.QueryRow(ctx, s.q(
+		`SELECT size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,''),archived_at,archive_location,hot_deleted_at FROM attachments WHERE sha256=$1 FOR UPDATE`,
+		`SELECT size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,''),archived_at,archive_location,hot_deleted_at FROM attachments WHERE sha256=? FOR UPDATE`),
+		x.SHA256).Scan(&x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.ObjectLocation, &archivedAt, &archiveLocation, &hotDeletedAt)
 	if e != nil && !errors.Is(e, ErrNoRows) {
 		return x, false, e
 	}
-	present = e == nil
-	if !present {
+	present := e == nil
+	if restore && !present {
+		return x, false, ErrAttachmentNotFound
+	}
+	if archivedAt != nil && (!restore || hotDeletedAt == nil) {
+		return x, false, ErrAttachmentArchived
+	}
+	if restore && size != x.SizeBytes {
+		return x, false, ErrAttachmentArchiveMismatch
+	}
+	if !present || archivedAt != nil {
 		if total+x.SizeBytes > storageCap {
 			return x, false, ErrAttachmentStorageCap
 		}
 		if puts+1 > putCap {
 			return x, false, ErrAttachmentPutCap
 		}
-		x.CreatedAt = time.Now().UTC()
-		if _, e = tx.Exec(ctx, s.q(`INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at,object_location) VALUES($1,$2,$3,$4,$5,$6,$7)`, `INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at,object_location) VALUES(?,?,?,?,?,?,?)`), x.SHA256, x.SizeBytes, x.MIME, x.OriginalName, x.CreatedBy, x.CreatedAt, x.ObjectLocation); e != nil {
-			return x, false, e
+		if present {
+			x.ObjectLocation = location
+			_, e = tx.Exec(ctx, s.q(
+				`UPDATE attachments SET archived_at=NULL,archive_location='',hot_deleted_at=NULL,object_location=$2 WHERE sha256=$1`,
+				`UPDATE attachments SET archived_at=NULL,archive_location='',hot_deleted_at=NULL,object_location=? WHERE sha256=?`),
+				attachmentLocationArgs(s.dialect, x.SHA256, location)...)
+			if e != nil {
+				return x, false, e
+			}
+		} else {
+			x.CreatedAt = time.Now().UTC()
+			if _, e = tx.Exec(ctx, s.q(`INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at,object_location) VALUES($1,$2,$3,$4,$5,$6,$7)`, `INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at,object_location) VALUES(?,?,?,?,?,?,?)`), x.SHA256, x.SizeBytes, x.MIME, x.OriginalName, x.CreatedBy, x.CreatedAt, x.ObjectLocation); e != nil {
+				return x, false, e
+			}
 		}
 		if _, e = tx.Exec(ctx, s.q(`UPDATE attachment_usage SET puts=puts+1,bytes_added=bytes_added+$2 WHERE month=$1`, `UPDATE attachment_usage SET puts=puts+1,bytes_added=bytes_added+? WHERE month=?`), attachmentUsageArgs(s.dialect, month, x.SizeBytes)...); e != nil {
-			return x, false, e
-		}
-	} else {
-		// The row lock above is what orders a new ref against an archive
-		// record: the archive's candidate check takes the same lock, so it
-		// either sees this ref or this put sees archived_at and is refused.
-		// Without it a ref to an open task could commit after the archive
-		// query and leave a deleted hot copy referenced by live work.
-		if archivedAt != nil {
-			return x, false, ErrAttachmentArchived
-		}
-		if e = tx.QueryRow(ctx, s.q(`SELECT size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,'') FROM attachments WHERE sha256=$1`, `SELECT size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,'') FROM attachments WHERE sha256=?`), x.SHA256).Scan(&x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.ObjectLocation); e != nil {
 			return x, false, e
 		}
 	}
 	if _, e = tx.Exec(ctx, s.q(`INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, `INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES(?,?,?) ON DUPLICATE KEY UPDATE sha256=sha256`), x.SHA256, x.RefKind, x.RefID); e != nil {
 		return x, false, e
 	}
-	// The status flip consumes the reservation: a done row leaves the
-	// pending/completing sum, so committed and reserved bytes never overlap.
-	if _, e = tx.Exec(ctx, s.q(`UPDATE attachment_uploads SET status='done', reason='', updated_at=$3, claim_nonce=NULL WHERE id=$1 AND status='completing' AND claim_nonce=$2`, `UPDATE attachment_uploads SET status='done',reason='',updated_at=?,claim_nonce=NULL WHERE id=? AND status='completing' AND claim_nonce=?`), uploadTouchArgs(s.dialect, id, nonce, time.Now().UTC())...); e != nil {
-		return x, false, e
+	if claim != nil {
+		// The status flip consumes the reservation: a done row leaves the
+		// pending/completing sum, so committed and reserved bytes never overlap.
+		if _, e = tx.Exec(ctx, s.q(`UPDATE attachment_uploads SET status='done', reason='', updated_at=$3, claim_nonce=NULL WHERE id=$1 AND status='completing' AND claim_nonce=$2`, `UPDATE attachment_uploads SET status='done',reason='',updated_at=?,claim_nonce=NULL WHERE id=? AND status='completing' AND claim_nonce=?`), uploadTouchArgs(s.dialect, id, nonce, time.Now().UTC())...); e != nil {
+			return x, false, e
+		}
 	}
-	return x, !present, tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return x, false, err
+	}
+	if archivedAt != nil {
+		log.Printf("attachment.restored sha256=%s archive_location=%q", x.SHA256, archiveLocation)
+	}
+	return x, !present, nil
 }
 
 var ErrAttachmentStorageCap = errors.New("attachment_storage_cap")
 
-// ErrAttachmentArchived means the blob's hot copy was archived: its ref set is
-// closed to new puts, so an archived blob cannot gain a reference to open
-// work. Its text is the wire code.
+// ErrAttachmentArchived refuses a ref while deletion is pending or when
+// the caller did not write verified bytes for a restore.
 var ErrAttachmentArchived = errors.New("attachment_archived")
 var ErrAttachmentPutCap = errors.New("attachment_put_cap")
 

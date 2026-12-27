@@ -121,17 +121,21 @@ func (*memAttachmentDB) ListAttachmentArchiveCandidates(context.Context, int, st
 	return nil, "", nil
 }
 
-func (m *memAttachmentDB) MarkAttachmentHotDeleted(_ context.Context, sha string, now time.Time) error {
+func (m *memAttachmentDB) MarkAttachmentHotDeleted(ctx context.Context, sha, location string, now time.Time, deleteObject func(context.Context) error) (bool, error) {
 	x, ok := m.rows[sha]
 	if !ok {
-		return store.ErrAttachmentNotFound
+		return false, store.ErrAttachmentNotFound
 	}
-	if x.HotDeletedAt == nil {
-		at := now.UTC()
-		x.HotDeletedAt = &at
-		m.rows[sha] = x
+	if !x.PendingHotDelete(location) {
+		return x.HotDeletedAt != nil && x.ArchiveLocation == location, nil
 	}
-	return nil
+	if err := deleteObject(ctx); err != nil {
+		return false, err
+	}
+	at := now.UTC()
+	x.HotDeletedAt = &at
+	m.rows[sha] = x
+	return true, nil
 }
 func (*memAttachmentDB) AttachmentUsage(context.Context) (store.AttachmentUsage, error) {
 	return store.AttachmentUsage{}, nil
