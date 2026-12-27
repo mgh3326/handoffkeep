@@ -4,11 +4,74 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
+	"strconv"
+	"time"
 
 	"github.com/mgh3326/handoffkeep/client"
 	"github.com/mgh3326/handoffkeep/internal/attachmentarchive"
 )
+
+// attachRestoreCmd verifies archived copies by digest and optionally uploads
+// them to restore hk's hot attachment objects.
+func attachRestoreCmd(args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("attach restore", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	root := fs.String("root", "", "Drive 마운트 아카이브 루트")
+	task := fs.String("task", "", "hk 작업 ID")
+	apply := fs.Bool("apply", false, "검증한 아카이브 바이트 업로드 (기본값은 드라이런)")
+	readTimeout := fs.Duration("read-timeout", 5*time.Minute, "아카이브 파일별 최대 읽기 시간")
+	rc := remoteClient(fs)
+	ordered, err := splitArgs(args, "root", "task", "read-timeout", "url", "token")
+	if err != nil {
+		return err
+	}
+	if err := fs.Parse(ordered); err != nil {
+		return err
+	}
+	if *root == "" || *task == "" {
+		return errors.New("attach restore에는 --root와 --task가 필요합니다")
+	}
+	taskID, err := strconv.ParseInt(*task, 10, 64)
+	if err != nil || taskID <= 0 || strconv.FormatInt(taskID, 10) != *task {
+		return errors.New("--task는 양의 작업 ID여야 합니다")
+	}
+	if *readTimeout <= 0 {
+		return errors.New("--read-timeout은 양수여야 합니다")
+	}
+	if fs.NArg() == 0 {
+		return errors.New("attach restore에는 SHA-256 다이제스트가 하나 이상 필요합니다")
+	}
+	digests := make([]string, 0, fs.NArg())
+	seen := make(map[string]bool, fs.NArg())
+	for _, sha := range fs.Args() {
+		if !attachmentarchive.ValidAttachmentDigest(sha) {
+			return fmt.Errorf("잘못된 SHA-256 다이제스트: %q", sha)
+		}
+		if seen[sha] {
+			return fmt.Errorf("SHA-256 다이제스트가 중복되었습니다: %s", sha)
+		}
+		seen[sha] = true
+		digests = append(digests, sha)
+	}
+	if err := mustClient(rc); err != nil {
+		return err
+	}
+	sum, err := attachmentarchive.Restore(context.Background(), client.Client(*rc), attachmentarchive.RestoreOptions{
+		Root: *root, TaskID: taskID, Digests: digests, Apply: *apply, ReadTimeout: *readTimeout,
+	})
+	if err != nil {
+		return err
+	}
+	if err := printJSON(out, sum); err != nil {
+		return err
+	}
+	if len(sum.Failed) > 0 {
+		return exitCodeError{code: 1, err: errors.New("일부 첨부 파일 복원에 실패했습니다")}
+	}
+	return nil
+}
 
 // attachArchiveCmd copies attachments whose every referring task is closed
 // into the Drive archive and records each copy with hk (design
