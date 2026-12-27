@@ -509,6 +509,53 @@ func TestAttachRestoreBlockedManifestTimesOutAndContinues(t *testing.T) {
 	requireUnchangedArchive(t, before, archiveSnapshot(t, root))
 }
 
+func TestAttachRestoreManifestFIFOWithoutWriterDoesNotBlockBatch(t *testing.T) {
+	data := []byte("archived bytes")
+	sha := restoreSHA(data)
+	hotSHA := restoreSHA([]byte("already hot"))
+	location := filepath.ToSlash(filepath.Join("fleet-artifacts/archive/tasks/77/attachments", sha+"-fifo.txt"))
+	root := makeRestoreRoot(t, 77, map[string]struct {
+		data             []byte
+		name, mime, path string
+	}{sha: {data: data, name: "fifo.txt", mime: "text/plain", path: location}})
+	manifestPath := filepath.Join(root, "fleet-artifacts/archive/tasks/77/manifest.json")
+	if err := os.Remove(manifestPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(manifestPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recorder := &restoreRecorder{replies: map[string]restoreReply{sha: {status: http.StatusGone, location: location}, hotSHA: {status: http.StatusOK}}}
+	server := httptest.NewServer(http.HandlerFunc(recorder.handler))
+	defer server.Close()
+	before := archiveSnapshot(t, root)
+	type restoreResult struct {
+		out string
+		err error
+	}
+	finished := make(chan restoreResult, 1)
+	go func() {
+		args := []string{"attach", "restore", "--url", server.URL, "--token", "fixture", "--root", root, "--task", "77", "--read-timeout", "50ms", sha, hotSHA}
+		var output bytes.Buffer
+		err := run(args, &output, io.Discard)
+		finished <- restoreResult{out: output.String(), err: err}
+	}()
+	select {
+	case got := <-finished:
+		requireRestoreExitOne(t, got.err)
+		var sum attachmentarchive.RestoreSummary
+		if err := json.Unmarshal([]byte(got.out), &sum); err != nil {
+			t.Fatalf("summary %q: %v", got.out, err)
+		}
+		if sum.AlreadyHot != 1 || len(sum.Failed) != 1 || sum.Failed[0].SHA256 != sha || sum.Failed[0].Reason != attachmentarchive.RestoreManifestFailed {
+			t.Fatalf("summary=%+v", sum)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("restore batch blocked opening a manifest FIFO without a writer")
+	}
+	requireUnchangedArchive(t, before, archiveSnapshot(t, root))
+}
+
 func TestAttachRestoreStopsAtManifestSizePlusOne(t *testing.T) {
 	data := []byte("short manifest size")
 	sha := restoreSHA(data)

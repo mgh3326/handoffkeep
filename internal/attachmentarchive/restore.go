@@ -16,6 +16,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/mgh3326/handoffkeep/client"
@@ -272,10 +273,23 @@ func readRootFile(ctx context.Context, root *os.Root, rel string, timeout time.D
 	completed := make(chan result, 1)
 	opened := make(chan *os.File)
 	go func() {
-		f, err := root.Open(rel)
+		if restorePathHasSymlink(root, rel) {
+			completed <- result{err: errRestoreLocationRefused}
+			return
+		}
+		f, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 		if err != nil {
-			if os.IsPermission(err) || restorePathHasSymlink(root, rel) {
+			if os.IsPermission(err) {
 				err = fmt.Errorf("%w: %v", errRestoreLocationRefused, err)
+			}
+			completed <- result{err: err}
+			return
+		}
+		info, err := f.Stat()
+		if err != nil || (!info.Mode().IsRegular() && !info.IsDir() && info.Mode()&os.ModeNamedPipe == 0) {
+			_ = f.Close()
+			if err == nil {
+				err = errRestoreLocationRefused
 			}
 			completed <- result{err: err}
 			return
