@@ -205,13 +205,24 @@ func mapsEqual(a, b map[string]string) bool {
 func TestAttachRestoreDryRunAndApply(t *testing.T) {
 	data := []byte("archived bytes")
 	sha := restoreSHA(data)
-	location := filepath.ToSlash(filepath.Join("fleet-artifacts/archive/tasks/77/attachments", sha+"-original.txt"))
+	location := filepath.ToSlash(filepath.Join("fleet-artifacts/archive/tasks/42/attachments", sha+"-original.txt"))
 	root := makeRestoreRoot(t, 77, map[string]struct {
 		data []byte
 		name string
 		mime string
 		path string
 	}{sha: {data: data, name: "original.txt", mime: "text/plain", path: location}})
+	storageManifestDir := filepath.Join(root, "fleet-artifacts/archive/tasks/42")
+	if err := os.MkdirAll(storageManifestDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	storageManifest, err := json.Marshal(attachmentarchive.Manifest{Attachments: []attachmentarchive.ManifestEntry{{SHA256: sha, Size: int64(len(data)), MIME: "text/plain", OriginalName: "original.txt", Path: location}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(storageManifestDir, attachmentarchive.ManifestName), storageManifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	recorder := &restoreRecorder{replies: map[string]restoreReply{sha: {status: http.StatusGone, location: location}}}
 	server := httptest.NewServer(http.HandlerFunc(recorder.handler))
 	defer server.Close()
@@ -333,6 +344,12 @@ func TestAttachRestoreRejectsLocationsManifestAndBytes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, want: attachmentarchive.RestoreFileMismatch},
+		{name: "longer than manifest size", location: valid, setup: func(t *testing.T, root string) {
+			p := filepath.Join(root, filepath.FromSlash(valid))
+			if err := os.WriteFile(p, append(bytes.Clone(data), []byte("extra")...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, want: attachmentarchive.RestoreFileMismatch},
 		{name: "directory read", location: valid, setup: func(t *testing.T, root string) {
 			p := filepath.Join(root, filepath.FromSlash(valid))
 			_ = os.Remove(p)
@@ -449,6 +466,137 @@ func TestAttachRestoreReadTimeoutContinues(t *testing.T) {
 	requireUnchangedArchive(t, before, archiveSnapshot(t, root))
 }
 
+func TestAttachRestoreBlockedManifestTimesOutAndContinues(t *testing.T) {
+	data := []byte("archived but manifest is blocked")
+	sha := restoreSHA(data)
+	hotSHA := restoreSHA([]byte("already hot"))
+	location := filepath.ToSlash(filepath.Join("fleet-artifacts/archive/tasks/77/attachments", sha+"-blocked.txt"))
+	root := makeRestoreRoot(t, 77, map[string]struct {
+		data             []byte
+		name, mime, path string
+	}{sha: {data: data, name: "blocked.txt", mime: "text/plain", path: location}})
+	manifestPath := filepath.Join(root, "fleet-artifacts/archive/tasks/77/manifest.json")
+	if err := os.Remove(manifestPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(manifestPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recorder := &restoreRecorder{replies: map[string]restoreReply{sha: {status: http.StatusGone, location: location}, hotSHA: {status: http.StatusOK}}}
+	server := httptest.NewServer(http.HandlerFunc(recorder.handler))
+	defer server.Close()
+	writerReady := make(chan *os.File, 1)
+	go func() {
+		f, err := os.OpenFile(manifestPath, os.O_WRONLY, 0)
+		if err == nil {
+			time.AfterFunc(100*time.Millisecond, func() { _ = f.Close() })
+			writerReady <- f
+		}
+	}()
+	before := archiveSnapshot(t, root)
+	out, err := runRestore(t, server, root, []string{sha, hotSHA}, "--read-timeout", "30ms")
+	if f, ok := <-writerReady; ok && f != nil {
+		_ = f.Close()
+	}
+	requireRestoreExitOne(t, err)
+	var sum attachmentarchive.RestoreSummary
+	if err := json.Unmarshal([]byte(out), &sum); err != nil {
+		t.Fatalf("summary %q: %v", out, err)
+	}
+	if sum.AlreadyHot != 1 || len(sum.Failed) != 1 || sum.Failed[0].SHA256 != sha || sum.Failed[0].Reason != attachmentarchive.RestoreReadTimeout {
+		t.Fatalf("summary=%+v", sum)
+	}
+	requireUnchangedArchive(t, before, archiveSnapshot(t, root))
+}
+
+func TestAttachRestoreStopsAtManifestSizePlusOne(t *testing.T) {
+	data := []byte("short manifest size")
+	sha := restoreSHA(data)
+	location := filepath.ToSlash(filepath.Join("fleet-artifacts/archive/tasks/77/attachments", sha+"-stream.bin"))
+	root := makeRestoreRoot(t, 77, map[string]struct {
+		data             []byte
+		name, mime, path string
+	}{sha: {data: data, name: "stream.bin", mime: "application/octet-stream", path: location}})
+	fifo := filepath.Join(root, filepath.FromSlash(location))
+	if err := os.Remove(fifo); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recorder := &restoreRecorder{replies: map[string]restoreReply{sha: {status: http.StatusGone, location: location}}}
+	server := httptest.NewServer(http.HandlerFunc(recorder.handler))
+	defer server.Close()
+	writerDone := make(chan struct{})
+	go func() {
+		defer close(writerDone)
+		f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		chunk := bytes.Repeat([]byte("x"), 1024)
+		for {
+			if _, err := f.Write(chunk); err != nil {
+				return
+			}
+		}
+	}()
+	before := archiveSnapshot(t, root)
+	out, err := runRestore(t, server, root, []string{sha}, "--read-timeout", "1s")
+	<-writerDone
+	requireRestoreExitOne(t, err)
+	var sum attachmentarchive.RestoreSummary
+	if err := json.Unmarshal([]byte(out), &sum); err != nil {
+		t.Fatalf("summary %q: %v", out, err)
+	}
+	if len(sum.Failed) != 1 || sum.Failed[0].Reason != attachmentarchive.RestoreFileMismatch {
+		t.Fatalf("summary=%+v", sum)
+	}
+	requireUnchangedArchive(t, before, archiveSnapshot(t, root))
+}
+
+func TestAttachRestoreOversizeManifestRefusesBeforeOpeningFile(t *testing.T) {
+	sha := strings.Repeat("a", 64)
+	location := filepath.ToSlash(filepath.Join("fleet-artifacts/archive/tasks/77/attachments", sha+"-oversize.bin"))
+	root := makeRestoreRoot(t, 77, map[string]struct {
+		data             []byte
+		name, mime, path string
+	}{sha: {name: "oversize.bin", mime: "application/octet-stream", path: location}})
+	manifestPath := filepath.Join(root, "fleet-artifacts/archive/tasks/77/manifest.json")
+	manifest := attachmentarchive.Manifest{Attachments: []attachmentarchive.ManifestEntry{{SHA256: sha, Size: (64 << 20) + 1, MIME: "application/octet-stream", OriginalName: "oversize.bin", Path: location}}}
+	content, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(manifestPath, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recorder := &restoreRecorder{replies: map[string]restoreReply{sha: {status: http.StatusGone, location: location}}}
+	server := httptest.NewServer(http.HandlerFunc(recorder.handler))
+	defer server.Close()
+	before := archiveSnapshot(t, root)
+	for _, apply := range []bool{false, true} {
+		flags := []string{}
+		if apply {
+			flags = append(flags, "--apply")
+		}
+		out, err := runRestore(t, server, root, []string{sha}, flags...)
+		requireRestoreExitOne(t, err)
+		var sum attachmentarchive.RestoreSummary
+		if err := json.Unmarshal([]byte(out), &sum); err != nil {
+			t.Fatalf("summary %q: %v", out, err)
+		}
+		if len(sum.Failed) != 1 || sum.Failed[0].Reason != "file_too_large" {
+			t.Fatalf("summary=%+v", sum)
+		}
+	}
+	if len(recorder.puts) != 0 {
+		t.Fatalf("oversized file uploaded %d times", len(recorder.puts))
+	}
+	requireUnchangedArchive(t, before, archiveSnapshot(t, root))
+}
+
 func TestAttachRestoreRefusalReportsCode(t *testing.T) {
 	data := []byte("restore refusal")
 	sha := restoreSHA(data)
@@ -461,6 +609,17 @@ func TestAttachRestoreRefusalReportsCode(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(recorder.handler))
 	defer server.Close()
 	before := archiveSnapshot(t, root)
+	dryOut, dryErr := runRestore(t, server, root, []string{sha})
+	if dryErr != nil {
+		t.Fatalf("dry run: %v", dryErr)
+	}
+	var dry attachmentarchive.RestoreSummary
+	if err := json.Unmarshal([]byte(dryOut), &dry); err != nil {
+		t.Fatalf("dry summary %q: %v", dryOut, err)
+	}
+	if len(dry.Planned) != 1 || dry.Planned[0] != sha || len(recorder.puts) != 0 {
+		t.Fatalf("dry summary=%+v puts=%d", dry, len(recorder.puts))
+	}
 	out, err := runRestore(t, server, root, []string{sha}, "--apply")
 	requireRestoreExitOne(t, err)
 	var sum attachmentarchive.RestoreSummary

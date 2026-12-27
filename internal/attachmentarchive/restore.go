@@ -1,6 +1,7 @@
 package attachmentarchive
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -20,6 +21,15 @@ import (
 	"github.com/mgh3326/handoffkeep/client"
 )
 
+var errRestoreLocationRefused = errors.New("restore location refused")
+
+const (
+	// restoreMaxBytes matches PUT /v1/attachments' 64 MiB body limit.
+	restoreMaxBytes int64 = 64 << 20
+	// maxRestoreManifestBytes bounds metadata buffering before JSON decoding.
+	maxRestoreManifestBytes int64 = 16 << 20
+)
+
 // RestoreFailure reasons are stable operator-facing summary codes.
 const (
 	RestoreNotFound        = "not_found"
@@ -30,6 +40,7 @@ const (
 	RestoreReadFailed      = "read_failed"
 	RestoreReadTimeout     = "read_timeout"
 	RestoreRefused         = "restore_refused"
+	RestoreFileTooLarge    = "file_too_large"
 )
 
 // RestoreAPI is the attachment API used to find and restore archived bytes.
@@ -116,19 +127,17 @@ func restoreOne(ctx context.Context, api RestoreAPI, root *os.Root, opts Restore
 }
 
 func restoreArchived(ctx context.Context, api RestoreAPI, root *os.Root, opts RestoreOptions, sum *RestoreSummary, sha, location string) {
-	if !validRestoreLocation(location, opts.TaskID, sha) {
+	storageTaskID, validLocation := restoreLocationTaskID(location, sha)
+	if !validLocation {
 		restoreFail(sum, opts.TaskID, sha, RestoreLocationRefused, "server location is not a clean path for this task and digest")
 		return
 	}
-	taskDir := path.Join(ArchiveDir, "tasks", strconv.FormatInt(opts.TaskID, 10))
-	manifestFile, err := root.Open(path.Join(taskDir, ManifestName))
-	if err != nil {
-		restoreFail(sum, opts.TaskID, sha, RestoreManifestFailed, err.Error())
+	taskDir := path.Join(ArchiveDir, "tasks", strconv.FormatInt(storageTaskID, 10))
+	manifest, timedOut, err := loadRestoreManifest(ctx, root, path.Join(taskDir, ManifestName), opts.ReadTimeout)
+	if timedOut {
+		restoreFail(sum, opts.TaskID, sha, RestoreReadTimeout, "manifest read exceeded --read-timeout")
 		return
 	}
-	var manifest Manifest
-	err = json.NewDecoder(manifestFile).Decode(&manifest)
-	_ = manifestFile.Close()
 	if err != nil {
 		restoreFail(sum, opts.TaskID, sha, RestoreManifestFailed, err.Error())
 		return
@@ -144,72 +153,54 @@ func restoreArchived(ctx context.Context, api RestoreAPI, root *os.Root, opts Re
 		restoreFail(sum, opts.TaskID, sha, RestoreManifestFailed, "manifest has no matching usable entry")
 		return
 	}
-	readCtx, cancel := context.WithTimeout(ctx, opts.ReadTimeout)
-	defer cancel()
-	type readResult struct {
-		data []byte
-		err  error
-	}
-	result := make(chan readResult, 1)
-	opened := make(chan *os.File, 1)
-	go func() {
-		f, openErr := root.Open(location)
-		if openErr != nil {
-			result <- readResult{err: openErr}
-			return
-		}
-		if readCtx.Err() != nil {
-			_ = f.Close()
-			return
-		}
-		select {
-		case opened <- f:
-		case <-readCtx.Done():
-			_ = f.Close()
-			return
-		}
-		data, readErr := io.ReadAll(f)
-		_ = f.Close()
-		result <- readResult{data: data, err: readErr}
-	}()
-	var data []byte
-	select {
-	case <-readCtx.Done():
-		select {
-		case f := <-opened:
-			_ = f.Close()
-		default:
-		}
-		restoreFail(sum, opts.TaskID, sha, RestoreReadTimeout, readCtx.Err().Error())
+	if !restoreSizeWithinLimit(entry.Size) {
+		restoreFail(sum, opts.TaskID, sha, RestoreFileTooLarge, "manifest size exceeds the 64 MiB PUT limit")
 		return
-	case f := <-opened:
-		select {
-		case <-readCtx.Done():
-			_ = f.Close()
-			restoreFail(sum, opts.TaskID, sha, RestoreReadTimeout, readCtx.Err().Error())
-			return
-		case got := <-result:
-			if got.err != nil {
-				recordRestoreReadError(sum, opts.TaskID, sha, got.err)
-				return
-			}
-			data = got.data
-		}
-	case got := <-result:
-		if got.err != nil {
-			recordRestoreReadError(sum, opts.TaskID, sha, got.err)
-			return
-		}
-		data = got.data
 	}
-	h := sha256.Sum256(data)
-	if int64(len(data)) != entry.Size || hex.EncodeToString(h[:]) != sha {
+	var temp *os.File
+	var destination io.Writer = io.Discard
+	if opts.Apply {
+		temp, err = os.CreateTemp("", "hk-attachment-restore-*")
+		if err != nil {
+			restoreFail(sum, opts.TaskID, sha, RestoreReadFailed, err.Error())
+			return
+		}
+		defer func() {
+			_ = temp.Close()
+			_ = os.Remove(temp.Name())
+		}()
+		destination = temp
+	}
+	h := sha256.New()
+	readLimit := entry.Size + 1
+	count, timedOut, err := readRootFile(ctx, root, location, opts.ReadTimeout, readLimit, io.MultiWriter(h, destination))
+	if timedOut {
+		restoreFail(sum, opts.TaskID, sha, RestoreReadTimeout, "attachment read exceeded --read-timeout")
+		return
+	}
+	if err != nil {
+		recordRestoreReadError(sum, opts.TaskID, sha, err)
+		return
+	}
+	if count != entry.Size || hex.EncodeToString(h.Sum(nil)) != sha {
 		restoreFail(sum, opts.TaskID, sha, RestoreFileMismatch, "archived bytes do not match manifest size and digest")
 		return
 	}
 	if !opts.Apply {
 		sum.Planned = append(sum.Planned, sha)
 		log.Printf("attachment_restore.planned sha256=%s task_id=%d", sha, opts.TaskID)
+		return
+	}
+	if _, err := temp.Seek(0, io.SeekStart); err != nil {
+		restoreFail(sum, opts.TaskID, sha, RestoreReadFailed, err.Error())
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(temp, restoreMaxBytes))
+	if err != nil || int64(len(data)) != entry.Size {
+		if err == nil {
+			err = errors.New("verified spool size changed")
+		}
+		restoreFail(sum, opts.TaskID, sha, RestoreReadFailed, err.Error())
 		return
 	}
 	_, _, err = api.PutAttachment(ctx, entry.OriginalName, entry.MIME, "task:"+strconv.FormatInt(opts.TaskID, 10), data)
@@ -226,23 +217,135 @@ func restoreArchived(ctx context.Context, api RestoreAPI, root *os.Root, opts Re
 }
 
 func recordRestoreReadError(sum *RestoreSummary, taskID int64, sha string, err error) {
-	if errors.Is(err, fs.ErrPermission) || os.IsPermission(err) || strings.Contains(err.Error(), "path escapes from parent") {
+	if errors.Is(err, errRestoreLocationRefused) || errors.Is(err, fs.ErrPermission) || os.IsPermission(err) {
 		restoreFail(sum, taskID, sha, RestoreLocationRefused, "archive path escapes the root")
 		return
 	}
 	restoreFail(sum, taskID, sha, RestoreReadFailed, err.Error())
 }
 
-func validRestoreLocation(location string, taskID int64, sha string) bool {
+func loadRestoreManifest(ctx context.Context, root *os.Root, rel string, timeout time.Duration) (Manifest, bool, error) {
+	timedCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	type result struct {
+		manifest Manifest
+		err      error
+	}
+	completed := make(chan result, 1)
+	go func() {
+		var content bytes.Buffer
+		n, timedOut, err := readRootFile(timedCtx, root, rel, timeout, maxRestoreManifestBytes+1, &content)
+		if timedOut {
+			completed <- result{err: context.DeadlineExceeded}
+			return
+		}
+		if err == nil && n > maxRestoreManifestBytes {
+			err = errors.New("manifest exceeds the 16 MiB read limit")
+		}
+		var manifest Manifest
+		if err == nil {
+			err = json.Unmarshal(content.Bytes(), &manifest)
+		}
+		completed <- result{manifest: manifest, err: err}
+	}()
+	select {
+	case <-timedCtx.Done():
+		return Manifest{}, true, nil
+	case got := <-completed:
+		if errors.Is(got.err, context.DeadlineExceeded) {
+			return Manifest{}, true, nil
+		}
+		return got.manifest, false, got.err
+	}
+}
+
+// readRootFile bounds opening and reading a rooted file. The copy stops at
+// limit bytes, allowing callers to detect a size+1 overflow without loading
+// an untrusted file into memory.
+func readRootFile(ctx context.Context, root *os.Root, rel string, timeout time.Duration, limit int64, dst io.Writer) (int64, bool, error) {
+	readCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	type result struct {
+		count int64
+		err   error
+	}
+	completed := make(chan result, 1)
+	opened := make(chan *os.File)
+	go func() {
+		f, err := root.Open(rel)
+		if err != nil {
+			if os.IsPermission(err) || restorePathHasSymlink(root, rel) {
+				err = fmt.Errorf("%w: %v", errRestoreLocationRefused, err)
+			}
+			completed <- result{err: err}
+			return
+		}
+		select {
+		case opened <- f:
+		case <-readCtx.Done():
+			_ = f.Close()
+			return
+		}
+		count, copyErr := io.Copy(dst, io.LimitReader(f, limit))
+		closeErr := f.Close()
+		if copyErr == nil {
+			copyErr = closeErr
+		}
+		completed <- result{count: count, err: copyErr}
+	}()
+	select {
+	case <-readCtx.Done():
+		return 0, true, nil
+	case f := <-opened:
+		select {
+		case <-readCtx.Done():
+			_ = f.Close()
+			return 0, true, nil
+		case got := <-completed:
+			return got.count, false, got.err
+		}
+	case got := <-completed:
+		if errors.Is(got.err, context.DeadlineExceeded) {
+			return got.count, true, nil
+		}
+		return got.count, false, got.err
+	}
+}
+
+func restorePathHasSymlink(root *os.Root, rel string) bool {
+	current := ""
+	for _, component := range strings.Split(rel, "/") {
+		current = path.Join(current, component)
+		info, err := root.Lstat(current)
+		if err != nil {
+			return false
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func restoreLocationTaskID(location, sha string) (int64, bool) {
 	if location == "" || path.IsAbs(location) || path.Clean(location) != location || strings.Contains(location, "\\") {
-		return false
+		return 0, false
 	}
 	parts := strings.Split(location, "/")
-	if len(parts) != 6 || parts[0] != "fleet-artifacts" || parts[1] != "archive" || parts[2] != "tasks" || parts[3] != strconv.FormatInt(taskID, 10) || parts[4] != "attachments" {
-		return false
+	if len(parts) != 6 || parts[0] != "fleet-artifacts" || parts[1] != "archive" || parts[2] != "tasks" || parts[4] != "attachments" {
+		return 0, false
 	}
-	return strings.HasPrefix(parts[5], sha+"-") && len(parts[5]) > len(sha)+1
+	taskID, err := strconv.ParseInt(parts[3], 10, 64)
+	if err != nil || taskID <= 0 || strconv.FormatInt(taskID, 10) != parts[3] {
+		return 0, false
+	}
+	if !strings.HasPrefix(parts[5], sha+"-") || len(parts[5]) <= len(sha)+1 {
+		return 0, false
+	}
+	return taskID, true
 }
+
+func restoreSizeWithinLimit(size int64) bool { return size >= 0 && size <= restoreMaxBytes }
 
 func restoreFail(sum *RestoreSummary, taskID int64, sha, reason, detail string) {
 	sum.Failed = append(sum.Failed, RestoreFailure{SHA256: sha, Reason: reason, Detail: detail})
@@ -261,6 +364,8 @@ func restoreFail(sum *RestoreSummary, taskID int64, sha, reason, detail string) 
 		log.Printf("attachment_restore.read_failed sha256=%s task_id=%d detail=%q", sha, taskID, detail)
 	case RestoreReadTimeout:
 		log.Printf("attachment_restore.read_timeout_failed sha256=%s task_id=%d detail=%q", sha, taskID, detail)
+	case RestoreFileTooLarge:
+		log.Printf("attachment_restore.file_too_large_failed sha256=%s task_id=%d detail=%q", sha, taskID, detail)
 	case RestoreRefused:
 		log.Printf("attachment_restore.restore_refused_failed sha256=%s task_id=%d detail=%q", sha, taskID, detail)
 	}
