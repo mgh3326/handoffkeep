@@ -186,8 +186,10 @@ the location and sha on the download route, say "archived at `<location>`" in
 `attachment_read` and `attachment_get_url`, and the console shows the file as
 보관됨 with its location. Metadata (name, size, mime, sha) stays listed.
 
-After hk deletes the hot copy, upload the same bytes from Drive with a normal
-put or a direct upload. hk verifies the bytes, writes the hot copy again and
+After hk deletes the hot copy, restore files up to 256 MiB by uploading the
+same bytes from Drive with a normal put or a buffered direct upload. Streamed
+completion for larger files still returns `attachment_archived`.
+hk verifies the buffered bytes, writes the hot copy again and
 adds the new ref to the existing attachment. This counts as one put and uses
 storage again. The Drive copy and manifest stay in place. A recorded attachment
 whose hot deletion is still pending refuses the upload with `attachment_archived`.

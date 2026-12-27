@@ -585,7 +585,7 @@ func (m *Manager) putBytes(ctx context.Context, client, name, mime, ref string, 
 	endHash(int64(len(body)), false)
 	sha := hex.EncodeToString(sum[:])
 	k := key(sha)
-	return m.putVerified(ctx, client, name, mime, ref, sha, int64(len(body)), "", false, nil, func(ctx context.Context, _ bool) error {
+	return m.putVerified(ctx, client, name, mime, ref, sha, int64(len(body)), "", false, nil, func(ctx context.Context) error {
 		return m.Objects.Put(ctx, k, bytes.NewReader(body), int64(len(body)), mime)
 	})
 }
@@ -601,7 +601,7 @@ func (m *Manager) putBytes(ctx context.Context, client, name, mime, ref string, 
 // reservation is not counted twice; commit is the metadata write —
 // PutAttachment for a plain buffered put (nil selects it),
 // FinalizeAttachmentUpload for a direct upload.
-func (m *Manager) putVerified(ctx context.Context, client, name, mime, ref, sha string, size int64, exceptUpload string, alwaysWrite bool, commit func(store.Attachment) (store.Attachment, bool, error), write func(context.Context, bool) error) (store.Attachment, bool, error) {
+func (m *Manager) putVerified(ctx context.Context, client, name, mime, ref, sha string, size int64, exceptUpload string, alwaysWrite bool, commit func(store.Attachment) (store.Attachment, bool, error), write func(context.Context) error) (store.Attachment, bool, error) {
 	if !store.ValidActor(client) {
 		return store.Attachment{}, false, errors.New("invalid attachment created_by")
 	}
@@ -636,8 +636,15 @@ func (m *Manager) putVerified(ctx context.Context, client, name, mime, ref, sha 
 		old.RefKind, old.RefID = kind, id
 		return commitSpanned(old)
 	}
-	if restore && old.SizeBytes != size {
-		return old, false, store.ErrAttachmentArchiveMismatch
+	if restore {
+		// Only buffered writers restore from bytes already verified in memory.
+		// Streamed completion verifies the shared key after publishing it.
+		if alwaysWrite {
+			return old, false, store.ErrAttachmentArchived
+		}
+		if old.SizeBytes != size {
+			return old, false, store.ErrAttachmentArchiveMismatch
+		}
 	}
 	capCtx, endCap := telemetry.Span(ctx, "attachment.db_capacity")
 	e = m.Store.CheckAttachmentCapacity(capCtx, size, m.Config.StorageCap, m.Config.PutCap, exceptUpload)
@@ -663,7 +670,7 @@ func (m *Manager) putVerified(ctx context.Context, client, name, mime, ref, sha 
 	// Only a new buffered object can be adopted on a Stat hit.
 	objCtx, endObject := telemetry.Span(ctx, "attachment.object_put")
 	if restore || alwaysWrite || m.Objects.Stat(objCtx, key(sha)) != nil {
-		e = write(objCtx, restore)
+		e = write(objCtx)
 	} else {
 		e = nil
 	}

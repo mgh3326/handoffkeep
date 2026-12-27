@@ -286,7 +286,7 @@ func (m *Manager) completeBuffered(ctx context.Context, row store.AttachmentUplo
 	}
 	x, created, err := m.putVerified(ctx, row.CreatedBy, row.Name, mime, uploadRefString(row), row.SHA256, row.SizeBytes, row.ID, false,
 		m.finalizeCommit(ctx, row),
-		func(ctx context.Context, _ bool) error {
+		func(ctx context.Context) error {
 			return m.Objects.Put(ctx, key(row.SHA256), bytes.NewReader(body), row.SizeBytes, mime)
 		})
 	if err != nil {
@@ -387,7 +387,7 @@ func (m *Manager) completeStreamed(ctx context.Context, row store.AttachmentUplo
 	}
 	x, created, err := m.putVerified(ctx, row.CreatedBy, row.Name, mime, uploadRefString(row), row.SHA256, row.SizeBytes, row.ID, true,
 		m.finalizeCommit(ctx, row),
-		func(ctx context.Context, restore bool) error {
+		func(ctx context.Context) error {
 			tr, err := m.Objects.Get(ctx, holdingKey)
 			if err != nil {
 				return err
@@ -409,16 +409,19 @@ func (m *Manager) completeStreamed(ctx context.Context, row store.AttachmentUplo
 				return errors.New("promoted object failed verification")
 			}
 			published := key(row.SHA256)
-			// Verify the published key after copying. A mismatch describes
-			// only the bytes just read. During restore, another caller
-			// may already have replaced them and committed a live ref.
-			// Never delete the shared key on a failed restore. Its private
-			// keys are cleaned up and a still-cold row forces a fresh write
-			// on retry. For a new sha, retain proven-bad cleanup so a later
-			// Stat hit cannot adopt corrupt bytes.
+			// The published object is what readers adopt, so it is re-hashed
+			// after the copy — a backend fault between promo and content key
+			// must not reach the dedup path. A completed verification that
+			// still mismatches proves the key does not hold this sha's bytes,
+			// so it is deleted on a detached context (the request ctx may
+			// already be cancelled) — it cannot be valid committed content.
+			// A copy or read error leaves the object's state unknown and a
+			// concurrent commit may reference it, so nothing is deleted then:
+			// alwaysWrite makes the next attempt re-copy and re-verify,
+			// which repairs whatever is there.
 			verified, provenBad := false, false
 			defer func() {
-				if !restore && !verified && provenBad {
+				if !verified && provenBad {
 					dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 					defer cancel()
 					_ = m.Objects.Delete(dctx, published)
@@ -608,8 +611,8 @@ func uploadRefusalReason(err error) (string, bool) {
 	case errors.Is(err, store.ErrAttachmentPutCap):
 		return "attachment_put_cap", true
 	case errors.Is(err, store.ErrAttachmentArchived):
-		// A recorded archive awaiting deletion or a lost race with archive
-		// is final for this upload. A new upload can restore deleted bytes.
+		// This refusal is final for the upload. Only buffered uploads
+		// can restore an attachment after its hot copy has been deleted.
 		return "attachment_archived", true
 	case isSecretRefusal(err):
 		return "secret_like_content", true

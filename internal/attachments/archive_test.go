@@ -187,10 +187,10 @@ func TestPutToAnArchivedBlobIsRefused(t *testing.T) {
 }
 
 func TestRestoreVerifiedAttachment(t *testing.T) {
-	for _, path := range []string{"put", "buffered", "streamed"} {
+	for _, path := range []string{"put", "buffered"} {
 		t.Run(path, func(t *testing.T) {
 			ctx := t.Context()
-			m, db, objs := newUploadManager(t)
+			m, _, objs := newUploadManager(t)
 			m.ArchiveMode = ArchiveModeOn
 			body := []byte("\x89PNG\r\n\x1a\nhello")
 			sha := shaOf(body)
@@ -210,20 +210,7 @@ func TestRestoreVerifiedAttachment(t *testing.T) {
 			} else {
 				tk := begin(t, m, "other", "second.png", "image/png", body, "task:2")
 				clientPUT(objs, tk, body)
-				if path == "streamed" {
-					row := db.uploads[tk.UploadID]
-					row.Status, row.ClaimNonce = store.AttachmentUploadCompleting, "claim"
-					db.uploads[row.ID] = row
-					x, created, err = m.completeStreamed(ctx, row, func(e error) (store.Attachment, bool, error) {
-						t.Fatal(e)
-						return store.Attachment{}, false, e
-					}, func(reason string) (store.Attachment, bool, error) {
-						t.Fatal(reason)
-						return store.Attachment{}, false, nil
-					})
-				} else {
-					x, created, err = m.CompleteUpload(ctx, "other", tk.UploadID)
-				}
+				x, created, err = m.CompleteUpload(ctx, "other", tk.UploadID)
 			}
 			if err != nil || created || x.ArchivedAt != nil || x.HotDeletedAt != nil || x.ArchiveLocation != "" || x.OriginalName != "first.png" || x.RefID != "2" {
 				t.Fatalf("restore=%+v created=%v err=%v", x, created, err)
@@ -469,84 +456,49 @@ func TestRestoreLosesPublicationToAnotherArchive(t *testing.T) {
 	}
 }
 
-// Resume a competing restore after the final mismatching read and
-// before the failed completion can clean up the shared key.
-type delayedBadCopy struct {
-	*corruptCopyObjects
-	k      string
-	reads  int
-	resume func()
-}
+func TestStreamedCompletionRefusesColdAttachment(t *testing.T) {
+	for _, capErr := range []error{nil, store.ErrAttachmentStorageCap} {
+		t.Run(fmt.Sprint(capErr), func(t *testing.T) {
+			ctx := t.Context()
+			m, db, objs := newUploadManager(t)
+			body := []byte("\x89PNG\r\n\x1a\nhello")
+			sha := shaOf(body)
+			at := m.now()
+			cold := store.Attachment{SHA256: sha, SizeBytes: int64(len(body)), ArchivedAt: &at, HotDeletedAt: &at, ArchiveLocation: "archive/first.png"}
+			db.rows[sha] = cold
+			tk := begin(t, m, "other", "second.png", "image/png", body, "task:2")
+			clientPUT(objs, tk, body)
+			row := db.uploads[tk.UploadID]
+			row.Status, row.ClaimNonce = store.AttachmentUploadCompleting, "claim"
+			db.uploads[row.ID] = row
+			db.capErr = capErr
 
-type delayedReadClose struct {
-	io.ReadCloser
-	resume func()
-}
-
-func (c delayedReadClose) Close() error {
-	err := c.ReadCloser.Close()
-	c.resume()
-	return err
-}
-
-func (a *delayedBadCopy) Get(ctx context.Context, k string) (io.ReadCloser, error) {
-	r, err := a.fakeObjects.Get(ctx, k)
-	if err == nil && k == a.k {
-		a.reads++
-		if a.reads == 2 {
-			return delayedReadClose{r, a.resume}, nil
-		}
-	}
-	return r, err
-}
-
-func TestFailedStreamedRestoreCannotDeleteWinner(t *testing.T) {
-	ctx := t.Context()
-	m, db, objs := newUploadManager(t)
-	m.ArchiveMode = ArchiveModeOn
-	body := []byte("\x89PNG\r\n\x1a\nhello")
-	sha := shaOf(body)
-	if _, _, err := m.Put(ctx, "node", "first.png", "image/png", "task:1", body); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.Archive(ctx, sha, "archive/first.png", int64(len(body))); err != nil {
-		t.Fatal(err)
-	}
-	makeRow := func(ref string) store.AttachmentUpload {
-		tk := begin(t, m, "other", "second.png", "image/png", body, ref)
-		clientPUT(objs, tk, body)
-		row := db.uploads[tk.UploadID]
-		row.Status, row.ClaimNonce = store.AttachmentUploadCompleting, "claim"
-		db.uploads[row.ID] = row
-		return row
-	}
-	a, b := makeRow("task:2"), makeRow("task:3")
-	release := func(e error) (store.Attachment, bool, error) { return store.Attachment{}, false, e }
-	refuse := func(reason string) (store.Attachment, bool, error) {
-		t.Fatal(reason)
-		return store.Attachment{}, false, nil
-	}
-	winner := *m
-	fault := &delayedBadCopy{corruptCopyObjects: &corruptCopyObjects{fakeObjects: objs}, k: key(sha)}
-	fault.resume = func() {
-		if _, _, err := winner.completeStreamed(ctx, b, release, refuse); err != nil {
-			t.Fatal(err)
-		}
-	}
-	m.Objects = fault
-	if _, _, err := m.completeStreamed(ctx, a, release, refuse); !errors.Is(err, ErrObjectStore) {
-		t.Fatalf("corrupt completion err=%v", err)
-	}
-	if fault.reads != 2 || db.rows[sha].RefID != "3" || db.rows[sha].ArchivedAt != nil {
-		t.Fatal("winner did not commit")
-	}
-	_, r, err := m.Get(ctx, sha)
-	if err != nil {
-		t.Fatalf("hot row lost the verified winner: %v", err)
-	}
-	defer r.Close()
-	got, err := io.ReadAll(r)
-	if err != nil || !bytes.Equal(got, body) {
-		t.Fatalf("winner got %q err=%v", got, err)
+			// A previous failed commit may have left bytes at the shared key.
+			// A sentinel exposes both replacement by Copy and deletion.
+			objs.objects[key(sha)] = []byte("stale")
+			objs.beforePut = func(k string) {
+				if k == key(sha) {
+					t.Error("streamed completion wrote the content key")
+				}
+			}
+			// Exercise the streamed path directly with a small binary fixture.
+			var reason string
+			_, _, err := m.completeStreamed(ctx, row, func(e error) (store.Attachment, bool, error) {
+				t.Fatalf("released upload: %v", e)
+				return store.Attachment{}, false, e
+			}, func(r string) (store.Attachment, bool, error) {
+				reason = r
+				return store.Attachment{}, false, nil
+			})
+			if err != nil || reason != "attachment_archived" {
+				t.Errorf("refusal=%q err=%v, want attachment_archived", reason, err)
+			}
+			if string(objs.objects[key(sha)]) != "stale" {
+				t.Error("streamed completion replaced or deleted the content key")
+			}
+			if db.rows[sha] != cold {
+				t.Error("streamed completion changed the cold row")
+			}
+		})
 	}
 }
