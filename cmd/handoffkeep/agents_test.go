@@ -121,25 +121,29 @@ func TestAgentsRequestSendsTheNamedAgent(t *testing.T) {
 func TestAgentsRequestNeedsAKnownAgent(t *testing.T) {
 	h, seen := agentServer(t)
 	tail := []string{"--title", "T", "--body", "B", "--requester-lane", "desk"}
-	cases := map[string][]string{
-		"missing agent":   append([]string{"agents", "request"}, tail...),
-		"unknown agent":   append([]string{"agents", "request", "--agent", "claude"}, tail...),
-		"old target flag": append([]string{"agents", "request", "--target-service", "duet"}, tail...),
+	cases := []struct {
+		name        string
+		args        []string
+		listsAgents bool // the usage error names every known agent
+	}{
+		{"missing agent", append([]string{"agents", "request"}, tail...), true},
+		{"unknown agent", append([]string{"agents", "request", "--agent", "claude"}, tail...), true},
+		{"old target flag", append([]string{"agents", "request", "--target-service", "duet"}, tail...), false},
 	}
-	for name, args := range cases {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
 			*seen = nil
-			_, err := runAgainst(h, args...)
+			_, err := runAgainst(h, tc.args...)
 			if err == nil {
 				t.Fatal("expected a usage error")
 			}
 			if len(*seen) != 0 {
-				t.Fatalf("sent %+v on a refused request", *seen)
+				t.Fatalf("%s: sent %+v on a refused request", tc.name, *seen)
 			}
-			if name != "old target flag" {
+			if tc.listsAgents {
 				for _, agent := range store.MCPServices() {
 					if !strings.Contains(err.Error(), agent) {
-						t.Fatalf("error %q does not list %s", err, agent)
+						t.Fatalf("%s: usage error %q does not list agent %s", tc.name, err, agent)
 					}
 				}
 			}
@@ -163,8 +167,11 @@ func TestDotsWritesTheRetiredNoticeAndAgentsDoesNot(t *testing.T) {
 	if agentsErr != "" {
 		t.Fatalf("agents stderr = %q", agentsErr)
 	}
-	if dotsOut != agentsOut || !strings.Contains(dotsOut, `"results"`) {
-		t.Fatalf("stdout dots=%q agents=%q", dotsOut, agentsOut)
+	if dotsOut != agentsOut {
+		t.Fatalf("agents results stdout differs from dots: dots=%q agents=%q", dotsOut, agentsOut)
+	}
+	if !strings.Contains(dotsOut, `"results"`) {
+		t.Fatalf("results stdout lacks the \"results\" key: %q", dotsOut)
 	}
 }
 
