@@ -2,6 +2,10 @@ package store
 
 // Lock order.
 //
+// Check run and due writers lock one task_projects row first, then only
+// that project's check_runs or check_run_due rows. Findings read tasks
+// without locking them. No task writer locks a check run.
+//
 // Attachment writes take the staging budget, optional upload claim, monthly
 // usage row, then attachment row before adding refs. RecordAttachmentArchive
 // and MarkAttachmentHotDeleted lock only the attachment row. The latter

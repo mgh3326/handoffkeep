@@ -331,6 +331,16 @@ comments:
       Presence heartbeat per account, written with each presence report and read by placement to see which accounts are live.
       Stands alone by design: account_key is text and no table holds accounts; quota_latest and quota_leases share the key but have no parent.
       Retention: rows whose last_seen is older than 30 days (QuotaPresenceRetention, quota.go) are deleted by putQuotaPresence, per account.
+  - table: check_runs
+    labels: [source-of-record]
+    tableComment: |
+      Project check runs numbered in recording order, with drives, findings and figures in the content JSON.
+      Retention: none.
+  - table: check_run_due
+    labels: [source-of-record]
+    tableComment: |
+      Per-project thresholds and last notified run for check reminders.
+      Retention: removed when the rule is turned off.
   - table: project_milestones
     labels: [source-of-record]
     tableComment: |
@@ -770,6 +780,8 @@ viewpoints:
       - quota_leases
       - quota_observations
       - quota_presence
+      - check_runs
+      - check_run_due
       - project_milestones
       - project_owner_events
       - dots_inbox_reads
@@ -816,6 +828,8 @@ viewpoints:
           - quota_leases
           - quota_observations
           - quota_presence
+          - check_runs
+          - check_run_due
           - project_milestones
           - project_owner_events
       - name: "Dots and memory"
