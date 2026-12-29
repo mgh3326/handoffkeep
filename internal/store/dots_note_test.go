@@ -223,7 +223,7 @@ func TestDotsNoteOnEachServiceRequest(t *testing.T) {
 func TestDotsNoteNoneForDiscussionTask(t *testing.T) {
 	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
 		dotsNoteProject(t, s, "dn-disc-proj", "dn-disc-design")
-		x, created, err := s.IntakeTask(t.Context(), IntakeInput{Source: "chatgpt", SourceRef: "dn-discussion", Title: "discussion task", Discussion: true, Project: strPtr("dn-disc-proj"), CreatedBy: "caller"})
+		x, created, err := s.IntakeTask(t.Context(), IntakeInput{Source: "chatgpt", SourceRef: "dn-discussion", Title: "discussion task", Lane: LaneDiscussion, Discussion: true, Project: strPtr("dn-disc-proj"), CreatedBy: "caller"})
 		if err != nil || !created || x.Lane != LaneDiscussion {
 			t.Fatalf("discussion task lane=%q created=%v err=%v", x.Lane, created, err)
 		}
