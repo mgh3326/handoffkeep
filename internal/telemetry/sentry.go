@@ -171,7 +171,7 @@ func (m *Monitor) Handler(next http.Handler) http.Handler {
 		next = m.otlp.trace(routes, next)
 	}
 	next = m.observeMetrics(routes, next)
-	return withRequestID(queryBudgetLine(routes, next))
+	return withRequestMetrics(m.RequestMetrics(), withRequestID(queryBudgetLine(routes, next)))
 }
 
 // QueryBudget is the coarse per-request alarm: the number of database

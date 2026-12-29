@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -383,5 +384,54 @@ func TestRequestMetricsConcurrentRecordAndScrape(t *testing.T) {
 	if !strings.Contains(body, `handoffkeep_http_requests_total{method="GET",route="/v1/things/{id}",status="200"} 400`) ||
 		!strings.Contains(body, `handoffkeep_http_request_duration_seconds_count{route="/v1/things/{id}"} 400`) {
 		t.Fatalf("concurrent records lost counts:\n%s", body)
+	}
+}
+
+// Tool calls are one counter family: HELP and TYPE once, one series per
+// (tool, agent, result), sorted, and a nil registry records nothing.
+func TestRequestMetricsToolCallSeries(t *testing.T) {
+	var nilMetrics *RequestMetrics
+	nilMetrics.RecordToolCall("agent_inbox", "duet", "ok")
+
+	m := newRequestMetrics()
+	m.RecordToolCall("dots_inbox", "dots", "ok")
+	m.RecordToolCall("agent_inbox", "duet", "ok")
+	m.RecordToolCall("agent_inbox", "duet", "ok")
+	m.RecordToolCall("other", "none", "error")
+	out := metricsText(&Monitor{metrics: m})
+	want := []string{
+		"# HELP handoffkeep_mcp_tool_calls_total MCP tools/call requests by tool name, caller service and result.",
+		"# TYPE handoffkeep_mcp_tool_calls_total counter",
+		`handoffkeep_mcp_tool_calls_total{tool="agent_inbox",agent="duet",result="ok"} 2`,
+		`handoffkeep_mcp_tool_calls_total{tool="dots_inbox",agent="dots",result="ok"} 1`,
+		`handoffkeep_mcp_tool_calls_total{tool="other",agent="none",result="error"} 1`,
+	}
+	last := -1
+	for _, line := range want {
+		i := strings.Index(out, line+"\n")
+		if i < 0 {
+			t.Fatalf("missing %q in:\n%s", line, out)
+		}
+		if i < last {
+			t.Fatalf("%q out of order in:\n%s", line, out)
+		}
+		last = i
+	}
+	if n := strings.Count(out, "# TYPE handoffkeep_mcp_tool_calls_total"); n != 1 {
+		t.Fatalf("TYPE lines = %d", n)
+	}
+}
+
+func TestRequestMetricsFromContext(t *testing.T) {
+	if RequestMetricsFrom(context.Background()) != nil {
+		t.Fatal("empty context carries a registry")
+	}
+	m := newRequestMetrics()
+	ctx := WithRequestMetrics(context.Background(), m)
+	if RequestMetricsFrom(ctx) != m {
+		t.Fatal("context lost the registry")
+	}
+	if RequestMetricsFrom(WithRequestMetrics(context.Background(), nil)) != nil {
+		t.Fatal("nil registry was attached")
 	}
 }
