@@ -318,7 +318,9 @@ func agentRequestsMigration(t *testing.T, s *Store) {
 				// A foreign source with a request-like reference.
 				ref = "hk-" + ref
 			}
-			x, created, err := s.IntakeTask(ctx, IntakeInput{Source: source, SourceRef: ref, Title: "Not a request " + ref, CreatedBy: "caller"})
+			// The settled copy is marked completed, which the schema allows only
+			// for a task with a kind.
+			x, created, err := s.IntakeTask(ctx, IntakeInput{Source: source, SourceRef: ref, Title: "Not a request " + ref, Kind: "verify", CreatedBy: "caller"})
 			if err != nil || !created {
 				t.Fatalf("intake created=%v err=%v", created, err)
 			}
