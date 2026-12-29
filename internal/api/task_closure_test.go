@@ -80,7 +80,7 @@ func TestTaskTransitionAPICannotMarkTaskCloseAutomatic(t *testing.T) {
 	}
 	got, found, err := st.GetTask(t.Context(), x.ID)
 	events, eventErr := st.ListTaskEvents(t.Context(), x.ID, 0, 10)
-	if err != nil || !found || got.State != store.StateUnstarted || eventErr != nil || len(events) != 0 {
+	if err != nil || !found || got.State != x.State || eventErr != nil || len(events) != 0 {
 		t.Fatalf("task after rejected automatic-source request = %+v found=%t events=%+v err=%v event_err=%v, want unchanged with no event", got, found, events, err, eventErr)
 	}
 }
