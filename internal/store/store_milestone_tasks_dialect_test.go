@@ -55,6 +55,8 @@ func caseCoreMilestoneTasks(t *testing.T, s *Store) {
 	relate(outside, unstarted)    // an open blocker outside the milestone still blocks
 	relate(merged, backlog)       // merged blocker: backlog is not blocked
 	relate(dropped, triage)       // dropped blocker: triage is not blocked
+	relate(unstarted, merged)     // open blocker of a merged task: merged lists no blockers
+	relate(outside, dropped)      // open blocker of a dropped task: dropped lists no blockers
 	relate(unstarted, developing) // archived below: does not block
 	if _, err := s.RemoveTaskRelation(ctx, unstarted.ID, RelationBlocks, developing.ID, "tester"); err != nil {
 		t.Fatal(err)

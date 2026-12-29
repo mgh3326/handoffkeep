@@ -95,13 +95,14 @@ func (s *Store) MilestoneWithTasks(ctx context.Context, id int64, limit int, now
 	return out, nil
 }
 
-// milestoneBlockers maps the tasks of milestone id to the open tasks that block
-// them, in id order. It is one query for the whole milestone; the rule is
-// openBlockerSQL, the same one the milestone counts use.
+// milestoneBlockers maps the open tasks of milestone id to the open tasks that
+// block them, in id order. It is one query for the whole milestone; the rule is
+// openBlockerSQL, and the blocked task is limited to the open states the
+// milestone counts use, so a finished or dropped task never lists blockers.
 func (s *Store) milestoneBlockers(ctx context.Context, id int64) (map[int64][]int64, error) {
 	rows, err := s.db().Query(ctx, `SELECT r.dst_id,b.id FROM tasks t
 		JOIN task_relations r ON r.dst_id=t.id JOIN tasks b ON b.id=r.src_id
-		WHERE t.milestone_id=`+s.q("$1", "?")+` AND `+openBlockerSQL+` ORDER BY r.dst_id,b.id`, id)
+		WHERE t.milestone_id=`+s.q("$1", "?")+` AND t.state IN (`+milestoneOpenSQL+`) AND `+openBlockerSQL+` ORDER BY r.dst_id,b.id`, id)
 	if err != nil {
 		return nil, err
 	}
