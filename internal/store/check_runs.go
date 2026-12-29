@@ -159,6 +159,35 @@ type CheckRunResult struct {
 	Created bool     `json:"created"`
 }
 
+// CheckRunProject is one project with recorded check runs, ordered by its
+// newest run update and then by project name.
+type CheckRunProject struct {
+	Name    string    `json:"name"`
+	Updated time.Time `json:"updated_at"`
+}
+
+// ListCheckRunProjects returns projects that have at least one recorded run,
+// newest run first. The name tie-break makes the default project stable.
+func (s *Store) ListCheckRunProjects(ctx context.Context) ([]CheckRunProject, error) {
+	rows, err := s.db().Query(ctx, `SELECT project, MAX(updated_at) AS newest FROM check_runs GROUP BY project ORDER BY newest DESC, project ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	projects := []CheckRunProject{}
+	for rows.Next() {
+		var project CheckRunProject
+		if err = rows.Scan(&project.Name, &project.Updated); err != nil {
+			return nil, err
+		}
+		projects = append(projects, project)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	return projects, nil
+}
+
 func invalidRun(field string) error { return fmt.Errorf("%w: %s", ErrCheckRunInvalid, field) }
 
 type CheckRunSecretError struct {

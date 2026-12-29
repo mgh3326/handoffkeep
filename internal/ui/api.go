@@ -120,6 +120,10 @@ func (h *Handler) serveAPI(w http.ResponseWriter, r *http.Request, identity cfac
 		h.milestones(w, r, identity)
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/ui/api/milestones/"):
 		h.milestoneDetail(w, r, identity, strings.TrimPrefix(r.URL.Path, "/ui/api/milestones/"))
+	case r.Method == http.MethodGet && r.URL.Path == "/ui/api/check-runs":
+		h.checkRuns(w, r, identity)
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/ui/api/check-runs/"):
+		h.checkRunDetail(w, r, identity, strings.TrimPrefix(r.URL.Path, "/ui/api/check-runs/"))
 	case r.Method == http.MethodGet && r.URL.Path == "/ui/api/search":
 		h.search(w, r, identity)
 	case r.Method == http.MethodGet && r.URL.Path == "/ui/api/work-status":

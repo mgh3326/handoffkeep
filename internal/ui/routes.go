@@ -16,12 +16,16 @@ func routePattern(path string) string {
 		"/ui/api/inbox/state", "/ui/api/inbox/undo", "/ui/api/work-status", "/ui/api/work-status/backlog",
 		"/ui/api/search",
 		"/ui/waits", "/ui/api/waits",
-		"/ui/milestones", "/ui/api/milestones":
+		"/ui/milestones", "/ui/api/milestones", "/ui/check-runs", "/ui/api/check-runs":
 		return path // only literal, exact matches can reach here
 	}
 	switch {
 	case strings.HasPrefix(path, "/ui/api/milestones/"):
 		return "/ui/api/milestones/{id}"
+	case strings.HasPrefix(path, "/ui/api/check-runs/"):
+		return "/ui/api/check-runs/{project}/{number}"
+	case strings.HasPrefix(path, "/ui/check-runs/"):
+		return "/ui/check-runs/{project}/{number}"
 	case strings.HasPrefix(path, "/ui/milestones/"):
 		return "/ui/milestones/{id}"
 	case taskPriorityPathRE.MatchString(path):
