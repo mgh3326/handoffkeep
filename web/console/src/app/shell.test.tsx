@@ -4,13 +4,14 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { destinations, Shell } from "./Shell";
 import { STORAGE_KEYS } from "../shared/storage";
 
-// 홈 · 결정 · 작업 · 작업 현황 · 마일스톤 · 대기 · 배포 · 플릿 현황: a pending decision outranks work, so 결정 is second.
+// 홈 · 결정 · 작업 · 작업 현황 · 마일스톤 · 점검 실행 · 대기 · 배포 · 플릿 현황.
 const EXPECTED = [
   ["홈", "/ui"],
   ["결정", "/ui/decisions"],
   ["작업", "/ui/work"],
   ["작업 현황", "/ui/work-status"],
   ["마일스톤", "/ui/milestones"],
+  ["점검 실행", "/ui/check-runs"],
   ["대기", "/ui/waits"],
   ["배포", "/ui/deploys"],
   ["플릿 현황", "/ui/fleet-status"],
@@ -42,11 +43,12 @@ afterEach(() => {
 });
 
 describe("Shell navigation", () => {
-  it("destinations has exactly the seven rows, in order", () => {
+  it("destinations has exactly the nine rows, in order", () => {
     expect(destinations.map((d) => [d.label, d.href])).toEqual(EXPECTED);
+    expect(destinations.find((d) => d.key === "check-runs")).toMatchObject({ label: "점검 실행", tab: false });
   });
 
-  it.each([390, 1440])("keeps all eight links in the nav, in order, with their hrefs at %i px", (width) => {
+  it.each([390, 1440])("keeps all nine links in the nav, in order, with their hrefs at %i px", (width) => {
     setWidth(width);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 503 })));
     render(
@@ -60,7 +62,7 @@ describe("Shell navigation", () => {
     expect(links.find((a) => a.getAttribute("aria-current") === "page")?.textContent).toBe("작업");
   });
 
-  it("puts four tabs on the bar and the other four behind 더보기", () => {
+  it("puts four tabs on the bar and the other five behind 더보기", () => {
     setWidth(320);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 503 })));
     render(
@@ -160,7 +162,7 @@ describe("Shell navigation", () => {
     expect(link.textContent).toContain("열린 결정 3건");
     expect(link.textContent).toContain("기한 경과 1건");
     // The other six links carry no counter.
-    for (const name of ["홈", "작업", "작업 현황", "마일스톤", "배포", "플릿 현황"]) {
+    for (const name of ["홈", "작업", "작업 현황", "마일스톤", "점검 실행", "배포", "플릿 현황"]) {
       expect(within(screen.getByRole("link", { name, hidden: true })).queryByText(/\d/)).toBeNull();
     }
     // One polite region carries the whole summary.

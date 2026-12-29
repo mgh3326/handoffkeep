@@ -1,0 +1,89 @@
+.cr-root {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1040px;
+  min-width: 0;
+  padding: var(--hk-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-5);
+  color: var(--hk-text-primary);
+  font-family: var(--hk-font-ui);
+  overflow-wrap: anywhere;
+}
+
+.cr-header,
+.cr-run-meta,
+.cr-projects,
+.cr-row-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--hk-space-2) var(--hk-space-3);
+  min-width: 0;
+}
+
+.cr-header { justify-content: space-between; }
+.cr-title { margin: 0; color: var(--hk-text-heading); font-size: var(--hk-type-page); line-height: var(--hk-line-page); }
+.cr-as-of,
+.cr-project-name,
+.cr-run-meta,
+.cr-row-meta,
+.cr-figure-limit,
+.cr-figure-change,
+.cr-finding-state {
+  margin: 0;
+  color: var(--hk-text-muted);
+  font-size: var(--hk-type-meta);
+}
+.cr-project-name { color: var(--hk-text-secondary); }
+.cr-project-heading { margin: 0; color: var(--hk-text-heading); font-size: var(--hk-type-section); font-weight: var(--hk-weight-strong); }
+.cr-list,
+.cr-figure-list { display: flex; flex-direction: column; gap: var(--hk-space-2); min-width: 0; margin: 0; padding: 0; list-style: none; }
+.cr-run,
+.cr-drive,
+.cr-finding,
+.cr-figure {
+  min-width: 0;
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-radius: var(--hk-radius-card);
+  background: var(--hk-surface-1);
+}
+.cr-run-link {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-2);
+  min-height: var(--hk-touch-height);
+  padding: var(--hk-space-3);
+  color: var(--hk-text-primary);
+  text-decoration: none;
+}
+.cr-run-link:hover { background: var(--hk-surface-2); }
+.cr-run-title { color: var(--hk-text-heading); font-size: var(--hk-type-row); }
+.cr-attention-text,
+.cr-over { color: var(--hk-danger); font-size: var(--hk-type-meta); font-weight: var(--hk-weight-strong); }
+.cr-run--attention { border-inline-start: var(--hk-border-width) solid var(--hk-danger); }
+.cr-projects { align-items: center; }
+.cr-projects a,
+.cr-back a { display: inline-flex; align-items: center; min-height: var(--hk-touch-height); color: var(--hk-text-primary); }
+.cr-empty { margin: 0; color: var(--hk-text-muted); font-size: var(--hk-type-meta); }
+.cr-notice { margin: 0; padding: var(--hk-space-2) var(--hk-space-3); border: var(--hk-border-width) solid var(--hk-border-subtle); border-radius: var(--hk-radius-control); background: var(--hk-surface-1); color: var(--hk-text-secondary); font-size: var(--hk-type-meta); }
+.cr-back { margin: 0; font-size: var(--hk-type-meta); }
+.cr-detail-header { flex-direction: column; align-items: flex-start; }
+.cr-section { display: flex; flex-direction: column; gap: var(--hk-space-3); min-width: 0; }
+.cr-section-title { margin: 0; color: var(--hk-text-heading); font-size: var(--hk-type-section); line-height: var(--hk-line-section); font-weight: var(--hk-weight-strong); }
+.cr-drive,
+.cr-finding { padding: var(--hk-space-3); }
+.cr-drive--failed { border-inline-start: var(--hk-border-width) solid var(--hk-danger); }
+.cr-drive--failed .cr-verdict { color: var(--hk-danger); }
+.cr-row-head strong { color: var(--hk-text-heading); }
+.cr-verdict { color: var(--hk-text-secondary); font-size: var(--hk-type-meta); }
+.cr-row-meta { margin-top: var(--hk-space-1); }
+.cr-preserve-text { margin: var(--hk-space-2) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--hk-text-primary); font-size: var(--hk-type-body); }
+.cr-finding a { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--hk-space-1) var(--hk-space-2); min-height: var(--hk-touch-height); color: var(--hk-text-primary); }
+.cr-finding a strong { color: var(--hk-text-heading); }
+.cr-figure-list { gap: var(--hk-space-2); }
+.cr-figure { display: flex; flex-direction: column; align-items: flex-start; gap: var(--hk-space-1); padding: var(--hk-space-3); }
+.cr-figure-name { color: var(--hk-text-heading); font-size: var(--hk-type-row); font-weight: var(--hk-weight-strong); }
+.cr-figure-value { color: var(--hk-text-primary); font-size: var(--hk-type-body); font-weight: var(--hk-weight-strong); }
+.cr-note { margin: 0; }

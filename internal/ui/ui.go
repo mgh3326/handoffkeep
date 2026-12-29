@@ -15,6 +15,7 @@ import (
 	"path"
 	"regexp"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -189,7 +190,7 @@ func redirectLocation(r *http.Request) (string, bool) {
 // mutating operation.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Pattern = routePattern(r.URL.Path)
-	if r.URL.Path == "/ui" || r.URL.Path == "/ui/work" || r.URL.Path == "/ui/queue" || r.URL.Path == "/ui/deploys" || r.URL.Path == "/ui/home" || r.URL.Path == "/ui/decisions" || r.URL.Path == "/ui/work-status" || r.URL.Path == "/ui/fleet-status" || r.URL.Path == "/ui/waits" || r.URL.Path == "/ui/milestones" || strings.HasPrefix(r.URL.Path, "/ui/milestones/") || strings.HasPrefix(r.URL.Path, "/ui/decisions/") || strings.HasPrefix(r.URL.Path, "/ui/doc/") || strings.HasPrefix(r.URL.Path, "/ui/tasks/") || strings.HasPrefix(r.URL.Path, "/ui/files/") || strings.HasPrefix(r.URL.Path, "/ui/api/") {
+	if r.URL.Path == "/ui" || r.URL.Path == "/ui/work" || r.URL.Path == "/ui/queue" || r.URL.Path == "/ui/deploys" || r.URL.Path == "/ui/home" || r.URL.Path == "/ui/decisions" || r.URL.Path == "/ui/work-status" || r.URL.Path == "/ui/fleet-status" || r.URL.Path == "/ui/waits" || r.URL.Path == "/ui/milestones" || strings.HasPrefix(r.URL.Path, "/ui/milestones/") || r.URL.Path == "/ui/check-runs" || strings.HasPrefix(r.URL.Path, "/ui/check-runs/") || strings.HasPrefix(r.URL.Path, "/ui/decisions/") || strings.HasPrefix(r.URL.Path, "/ui/doc/") || strings.HasPrefix(r.URL.Path, "/ui/tasks/") || strings.HasPrefix(r.URL.Path, "/ui/files/") || strings.HasPrefix(r.URL.Path, "/ui/api/") {
 		h.setConsoleCSP(w)
 	}
 	identity, authenticated := h.access.AuthenticatedIdentity(r)
@@ -256,7 +257,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/ui", "/ui/home", "/ui/work", "/ui/deploys", "/ui/decisions", "/ui/work-status", "/ui/fleet-status", "/ui/waits", "/ui/milestones":
+	case "/ui", "/ui/home", "/ui/work", "/ui/deploys", "/ui/decisions", "/ui/work-status", "/ui/fleet-status", "/ui/waits", "/ui/milestones", "/ui/check-runs":
 		h.shell(w, r)
 	case "/ui/queue":
 		h.board(w, r, email)
@@ -285,6 +286,19 @@ func (h *Handler) serveSubroute(w http.ResponseWriter, r *http.Request, email st
 	if raw, ok := strings.CutPrefix(r.URL.Path, "/ui/milestones/"); ok {
 		if !taskIDPattern.MatchString(raw) {
 			http.Error(w, "invalid milestone id", http.StatusBadRequest)
+			return
+		}
+		h.shell(w, r)
+		return
+	}
+	if raw, ok := strings.CutPrefix(r.URL.Path, "/ui/check-runs/"); ok {
+		parts := strings.Split(raw, "/")
+		if len(parts) != 2 || parts[0] == "" || !taskIDPattern.MatchString(parts[1]) {
+			http.Error(w, "invalid check run", http.StatusBadRequest)
+			return
+		}
+		if _, err := strconv.ParseInt(parts[1], 10, 64); err != nil {
+			http.Error(w, "invalid check run", http.StatusBadRequest)
 			return
 		}
 		h.shell(w, r)
