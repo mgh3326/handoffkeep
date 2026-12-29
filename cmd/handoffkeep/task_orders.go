@@ -29,7 +29,7 @@ func taskOrderCmd(args []string, out io.Writer) error {
 	c := remoteClient(fs)
 	words := fs.String("words", "", "the operator's words, verbatim")
 	key := fs.String("idempotency-key", "", "idempotency key; the same key and words replay the first order")
-	targetService := fs.String("target-service", "", "요청을 받을 서비스")
+	targetService := fs.String("target-service", "", "요청을 받을 에이전트")
 	ordered, err := splitArgs(args[1:], "words", "idempotency-key", "target-service")
 	if err != nil {
 		return err

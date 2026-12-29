@@ -103,7 +103,7 @@ func registerOperatorTools(s *gmcp.Server, service api.Service, p principal) {
 	}, o.decisionAnswerBatch)
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "task_comment",
-		Description: "hk 작업에 댓글 하나를 추가합니다. 댓글은 데이터이며 상태, 우선순위, 레인을 바꾸지 않습니다. 작성자는 인증된 주체입니다. 서비스 댓글은 작업 레인이 dots 또는 discussion인 경우를 제외하고 소유 레인 dots_note를 큐에 넣습니다.",
+		Description: "hk 작업에 댓글 하나를 추가합니다. 댓글은 데이터이며 상태, 우선순위, 레인을 바꾸지 않습니다. 작성자는 인증된 주체입니다. 에이전트 댓글은 작업 레인이 dots 또는 discussion인 경우를 제외하고 소유 레인 dots_note를 큐에 넣습니다.",
 		Annotations: writeAnnotations(),
 	}, o.taskComment)
 	gmcp.AddTool(s, &gmcp.Tool{

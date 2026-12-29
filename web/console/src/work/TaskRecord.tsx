@@ -243,7 +243,7 @@ export function TaskRecord({ id }: { id: number }) {
   const specs: SectionSpec[] = [];
   if (data.body) specs.push({ title: "본문", children: <MarkdownBody original={data.body} korean={data.body_ko} stale={data.body_ko_stale} /> });
   if (data.orders?.length) specs.push({ title: "진행 지시", count: data.orders.length, children: <ul>{data.orders.map(order =>
-    <li key={order.id}>{order.words}{order.target_service && <span> · 실행 서비스: {order.target_service}</span>}</li>
+    <li key={order.id}>{order.words}{order.target_service && <span> · 실행 에이전트: {order.target_service}</span>}</li>
   )}</ul> });
   specs.push({ title: "종료 근거", children: task.refs.closure ? <p>{task.refs.closure.type} · {task.refs.closure.evidence}</p> : ["merged", "deployed", "completed", "dropped", "duplicate", "canceled"].includes(task.state) ? <p>종결 증거 없음</p> : <p>기록 없음</p> });
   specs.push({ title: "출처", count: origins.length, truncated: data.origins_truncated, children: origins.length ? origins.map((o, i) => <p key={i}>{o.provider} · {o.namespace} · {o.url ? <a href={o.url}>{o.display_ref || o.url}</a> : o.display_ref || "—"}</p>) : <p>기록 없음</p> });
@@ -288,7 +288,7 @@ export function TaskRecord({ id }: { id: number }) {
 
   return <article className="work-record">
     <header data-action-task={task.id}><TaskActions target={task} onPriority={priority => setData(old => old ? { ...old, task: { ...old.task, priority } } : old)} onApplied={() => setAttempt(n => n + 1)} /><h1>#{task.id} <TranslatedText original={task.title} korean={task.title_ko} stale={task.title_ko_stale} /></h1><p>{stateLabel(task.state)} · {task.project || "—"} · {task.lane} · P{task.priority} · {task.kind}</p></header>
-    {task.target_service && <p>수신 서비스: {task.target_service}</p>}
+    {task.target_service && <p>받는 에이전트: {task.target_service}</p>}
     <nav className="work-nav" aria-label="구획별 건수">
       {rendered.map(section => (
         <a key={section.id} href={`#${section.id}`} onClick={() => setSectionOpen(section.title, true)}>
