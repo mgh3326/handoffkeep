@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"testing"
@@ -26,14 +27,14 @@ func TestModelConstraintsAndHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, err := s.SaveMilestone(ctx, ProjectMilestone{Project: "wrk", Name: "other"})
+	m, err := s.CreateMilestone(ctx, ProjectMilestone{Project: "wrk", Name: "other"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err = s.SetTaskMilestone(ctx, x.ID, &m.ID, "test"); !errors.Is(err, ErrMilestoneProject) {
 		t.Fatalf("cross-project milestone: %v", err)
 	}
-	m, err = s.SaveMilestone(ctx, ProjectMilestone{Project: "handoffkeep", Name: "same"})
+	m, err = s.CreateMilestone(ctx, ProjectMilestone{Project: "handoffkeep", Name: "same"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,8 +49,8 @@ func TestModelConstraintsAndHistory(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	errs := make(chan error, 2)
-	concurrentName, concurrentStatus := "concurrent-name", "concurrent-status"
-	for _, patch := range []MilestonePatch{{Name: &concurrentName}, {Status: &concurrentStatus}} {
+	concurrentName, concurrentOrder := "concurrent-name", 7
+	for _, patch := range []MilestonePatch{{Name: &concurrentName}, {SortOrder: &concurrentOrder}} {
 		wg.Add(1)
 		go func(p MilestonePatch) { defer wg.Done(); _, err := s.PatchMilestone(ctx, m.ID, p); errs <- err }(patch)
 	}
@@ -60,9 +61,9 @@ func TestModelConstraintsAndHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	patched, err = s.GetMilestone(ctx, m.ID)
-	if err != nil || patched.Name != concurrentName || patched.Status != concurrentStatus {
-		t.Fatalf("concurrent updates=%+v err=%v", patched, err)
+	listed, err := milestoneSummary(ctx, s, "handoffkeep", m.ID)
+	if err != nil || listed.Name != concurrentName || listed.SortOrder != concurrentOrder {
+		t.Fatalf("concurrent updates=%+v err=%v", listed, err)
 	}
 	if _, changed, err := s.SetTaskMilestone(ctx, x.ID, &m.ID, "test"); err != nil || !changed {
 		t.Fatalf("set milestone changed=%t err=%v", changed, err)
@@ -89,4 +90,19 @@ func TestModelConstraintsAndHistory(t *testing.T) {
 	if _, err = s.PatchProjectMetadata(ctx, "wrk", ProjectMetadataPatch{StartAt: &start}); err == nil {
 		t.Fatal("accepted start without set_start")
 	}
+}
+
+// milestoneSummary reads one milestone back through ListMilestones. The shared
+// test schema holds other milestones, so a test finds its own by id.
+func milestoneSummary(ctx context.Context, s *Store, project string, id int64) (MilestoneSummary, error) {
+	all, err := s.ListMilestones(ctx, project)
+	if err != nil {
+		return MilestoneSummary{}, err
+	}
+	for _, m := range all {
+		if m.ID == id {
+			return m, nil
+		}
+	}
+	return MilestoneSummary{}, ErrMilestoneNotFound
 }

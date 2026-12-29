@@ -1,7 +1,10 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
+	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -619,74 +622,249 @@ func caseCoreMilestones(t *testing.T, s *Store) {
 	ctx := t.Context()
 	project := coreProject(t, s, "core-mile")
 	other := coreProject(t, s, "core-mile-other")
-	target := time.Date(2026, 6, 30, 12, 0, 0, 0, time.UTC)
 
-	m, err := s.SaveMilestone(ctx, ProjectMilestone{Project: "core-mile", Name: "beta", Description: "first cut", TargetAt: &target, Status: "open", SortOrder: 2})
-	if err != nil || m.ID < 1 {
-		t.Fatalf("create milestone = %+v, %v", m, err)
+	// Four milestones: alpha holds one task in each of the twelve states, with
+	// the blockers the counts below depend on; beta is finished; gamma is empty;
+	// delta belongs to the other project.
+	alpha, err := s.CreateMilestone(ctx, ProjectMilestone{Project: "core-mile", Name: "alpha", Description: "every state", SortOrder: 2})
+	if err != nil || alpha.ID < 1 || alpha.Name != "alpha" {
+		t.Fatalf("create alpha = %+v, %v", alpha, err)
 	}
-	got, err := s.GetMilestone(ctx, m.ID)
-	if err != nil || got.Name != "beta" || got.Project != "core-mile" || got.SortOrder != 2 || got.TargetAt == nil || !got.TargetAt.Equal(target) {
-		t.Fatalf("milestone = %+v, %v", got, err)
-	}
-	m.Name, m.Status = "beta two", "closed"
-	if _, err := s.SaveMilestone(ctx, m); err != nil {
+	beta, err := s.CreateMilestone(ctx, ProjectMilestone{Project: "core-mile", Name: "beta", SortOrder: 1})
+	if err != nil {
 		t.Fatal(err)
 	}
-	got, _ = s.GetMilestone(ctx, m.ID)
-	if got.Name != "beta two" || got.Status != "closed" {
-		t.Fatalf("updated milestone = %+v", got)
+	gamma, err := s.CreateMilestone(ctx, ProjectMilestone{Project: "core-mile", Name: "gamma", SortOrder: 0})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := s.SaveMilestone(ctx, ProjectMilestone{Project: "core-missing", Name: "x"}); !errors.Is(err, ErrProjectNotFound) {
+	delta, err := s.CreateMilestone(ctx, ProjectMilestone{Project: "core-mile-other", Name: "delta", SortOrder: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateMilestone(ctx, ProjectMilestone{Project: "core-missing", Name: "x"}); !errors.Is(err, ErrProjectNotFound) {
 		t.Fatalf("milestone of a missing project = %v", err)
 	}
-	if _, err := s.SaveMilestone(ctx, ProjectMilestone{ID: m.ID + 1000, Project: "core-mile", Name: "ghost"}); !errors.Is(err, ErrMilestoneNotFound) {
-		t.Fatalf("update of a missing milestone = %v", err)
+
+	// Filing with a milestone stores it. The states are set with SQL: the state
+	// machine is not what these counts test.
+	byState := map[string]Task{}
+	for _, state := range TaskStates() {
+		lane := "core-lane"
+		if state == StateDeveloping {
+			lane = "core-lane-b"
+		}
+		x, err := s.CreateTask(ctx, Task{Lane: lane, Title: "alpha " + state, Kind: "implement", CreatedBy: "tester", Project: project, MilestoneID: &alpha.ID})
+		if err != nil || x.MilestoneID == nil || *x.MilestoneID != alpha.ID {
+			t.Fatalf("file %s into alpha = %+v, %v", state, x.MilestoneID, err)
+		}
+		setCoreState(t, s, x.ID, state)
+		byState[state] = x
 	}
-	if _, err := s.GetMilestone(ctx, m.ID+1000); !errors.Is(err, ErrMilestoneNotFound) {
-		t.Fatalf("get missing = %v", err)
+	// A task with no milestone, open, blocks icebox: an open blocker outside the
+	// milestone still blocks it.
+	free := coreTask(t, s, project, "core-lane", "free blocker")
+	if x, err := s.CreateTask(ctx, Task{Lane: "core-lane", Title: "unfiled", Kind: "implement", CreatedBy: "tester", Project: project}); err != nil || x.MilestoneID != nil {
+		t.Fatalf("file without a milestone = %+v, %v", x.MilestoneID, err)
+	} else if raw, _ := json.Marshal(x); !strings.Contains(string(raw), `"milestone_id":null`) {
+		t.Fatalf("milestone_id is not null in %s", raw)
+	}
+	relate := func(src, dst Task) {
+		t.Helper()
+		if _, err := s.AddTaskRelation(ctx, src.ID, RelationBlocks, dst.ID, "tester"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relate(byState[StateBacklog], byState[StateDeveloping])  // open blocker: developing is blocked
+	relate(byState[StateTriage], byState[StateReviewing])    // two open blockers on one task
+	relate(byState[StateUnstarted], byState[StateReviewing]) // ... counted once
+	relate(byState[StateMerged], byState[StateResearching])  // merged blocker: no longer blocks
+	relate(byState[StateDropped], byState[StateTriage])      // dropped blocker: does not block
+	relate(free, byState[StateIcebox])                       // open blocker outside the milestone
+	relate(byState[StateBacklog], byState[StateUnstarted])   // archived below: does not block
+	if _, err := s.RemoveTaskRelation(ctx, byState[StateBacklog].ID, RelationBlocks, byState[StateUnstarted].ID, "tester"); err != nil {
+		t.Fatal(err)
 	}
 
+	// beta: two settled tasks, nothing open, so it is finished.
+	for _, state := range []string{StateMerged, StateCompleted} {
+		x, err := s.CreateTask(ctx, Task{Lane: "core-lane", Title: "beta " + state, Kind: "implement", CreatedBy: "tester", Project: project, MilestoneID: &beta.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setCoreState(t, s, x.ID, state)
+	}
+	_, err = s.CreateTask(ctx, Task{Lane: "core-lane", Title: "delta open", Kind: "implement", CreatedBy: "tester", Project: other, MilestoneID: &delta.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Counts and order of one project: gamma (not finished, sort 0), alpha (not
+	// finished, sort 2), then beta (finished).
+	want := []MilestoneSummary{
+		{ProjectMilestone: gamma, Tasks: MilestoneCounts{}},
+		{ProjectMilestone: alpha, Tasks: MilestoneCounts{Open: 7, Blocked: 3, Merged: 3, Dropped: 2}},
+		{ProjectMilestone: beta, Tasks: MilestoneCounts{Merged: 2}},
+	}
+	got, err := s.ListMilestones(ctx, "core-mile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ListMilestones(core-mile) = %+v\nwant %+v", got, want)
+	}
+	// Every project: the other project's milestone is there too, with its count.
+	all, err := s.ListMilestones(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, m := range all {
+		if m.ID == delta.ID {
+			found = m.Project == "core-mile-other" && m.Tasks == MilestoneCounts{Open: 1}
+		}
+	}
+	if !found {
+		t.Fatalf("ListMilestones(all) has no delta with one open task: %+v", all)
+	}
+	if _, err := s.ListMilestones(ctx, "core-missing"); !errors.Is(err, ErrProjectNotFound) {
+		t.Fatalf("unknown project = %v", err)
+	}
+
+	// The filter keeps exactly the milestone's tasks, alone and combined.
+	inAlpha := func(q TaskQuery) []int64 {
+		t.Helper()
+		q.MilestoneID = &alpha.ID
+		q.Limit = 100
+		xs, err := s.ListTasksFiltered(ctx, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids := []int64{}
+		for _, x := range xs {
+			if x.MilestoneID == nil || *x.MilestoneID != alpha.ID {
+				t.Fatalf("filter returned %d outside alpha: %+v", x.ID, x.MilestoneID)
+			}
+			ids = append(ids, x.ID)
+		}
+		return ids
+	}
+	if ids := inAlpha(TaskQuery{}); len(ids) != len(TaskStates()) {
+		t.Fatalf("alpha filter = %d tasks, want %d", len(ids), len(TaskStates()))
+	}
+	if ids := inAlpha(TaskQuery{State: StateMerged}); !reflect.DeepEqual(ids, []int64{byState[StateMerged].ID}) {
+		t.Fatalf("alpha merged = %v", ids)
+	}
+	if ids := inAlpha(TaskQuery{Lane: "core-lane-b"}); !reflect.DeepEqual(ids, []int64{byState[StateDeveloping].ID}) {
+		t.Fatalf("alpha lane core-lane-b = %v", ids)
+	}
+	if ids := inAlpha(TaskQuery{Project: project}); len(ids) != len(TaskStates()) {
+		t.Fatalf("alpha filtered by its own project = %d tasks", len(ids))
+	}
+	// Stalled: age developing's creation and its events past the stall window.
+	// Created just now, the other started tasks are not stalled.
+	old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	if _, err := s.db().Exec(ctx, s.q("UPDATE tasks SET created_at=$1 WHERE id=$2", "UPDATE tasks SET created_at=? WHERE id=?"), old, byState[StateDeveloping].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db().Exec(ctx, s.q("UPDATE task_events SET at=$1 WHERE task_id=$2", "UPDATE task_events SET at=? WHERE task_id=?"), old, byState[StateDeveloping].ID); err != nil {
+		t.Fatal(err)
+	}
+	if ids := inAlpha(TaskQuery{Stalled: true}); !reflect.DeepEqual(ids, []int64{byState[StateDeveloping].ID}) {
+		t.Fatalf("alpha stalled = %v", ids)
+	}
+	// Paging by (updated_at, id): the first page's last row, then everything after it.
+	all12, err := s.ListTasksFiltered(ctx, TaskQuery{MilestoneID: &alpha.ID, UpdatedSince: &old, Limit: 100})
+	if err != nil || len(all12) != len(TaskStates()) {
+		t.Fatalf("alpha by updated_at = %d, %v", len(all12), err)
+	}
+	after := all12[4]
+	rest, err := s.ListTasksFiltered(ctx, TaskQuery{MilestoneID: &alpha.ID, AfterUpdatedAt: &after.UpdatedAt, AfterID: &after.ID, Limit: 100})
+	if err != nil || len(rest) != len(all12)-5 || rest[0].ID != all12[5].ID {
+		t.Fatalf("alpha page after row 5 = %d, %v", len(rest), err)
+	}
+
+	// The refusals: an unknown milestone and a non-positive one are not lists.
+	missing := alpha.ID + 1000
+	if _, err := s.ListTasksFiltered(ctx, TaskQuery{MilestoneID: &missing}); !errors.Is(err, ErrMilestoneNotFound) {
+		t.Fatalf("unknown milestone filter = %v", err)
+	}
+	zero := int64(0)
+	if _, err := s.ListTasksFiltered(ctx, TaskQuery{MilestoneID: &zero}); !errors.Is(err, ErrInvalidTask) {
+		t.Fatalf("zero milestone filter = %v", err)
+	}
+	one := int64(1)
+	if _, err := s.ListTasksFiltered(ctx, TaskQuery{MilestoneID: &one, ChangeID: &one}); !errors.Is(err, ErrInvalidTask) {
+		t.Fatalf("milestone with change = %v", err)
+	}
+
+	// Filing refuses an unknown milestone and a milestone of another project,
+	// and writes nothing.
+	countProject := func() int {
+		t.Helper()
+		xs, err := s.ListTasksFiltered(ctx, TaskQuery{Project: project, Limit: 1000})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(xs)
+	}
+	before := countProject()
+	if _, err := s.CreateTask(ctx, Task{Lane: "core-lane", Title: "ghost", Kind: "implement", CreatedBy: "tester", Project: project, MilestoneID: &missing}); !errors.Is(err, ErrMilestoneNotFound) {
+		t.Fatalf("file into unknown milestone = %v", err)
+	}
+	if _, err := s.CreateTask(ctx, Task{Lane: "core-lane", Title: "foreign", Kind: "implement", CreatedBy: "tester", Project: project, MilestoneID: &delta.ID}); !errors.Is(err, ErrMilestoneProject) {
+		t.Fatalf("file into a foreign milestone = %v", err)
+	}
+	if got := countProject(); got != before {
+		t.Fatalf("refused filing wrote tasks: %d before, %d after", before, got)
+	}
+
+	// Patch changes name, description and order only; the project is fixed.
 	desc, order := "second cut", 5
-	patched, err := s.PatchMilestone(ctx, m.ID, MilestonePatch{Description: &desc, SortOrder: &order, SetTarget: true})
-	if err != nil || patched.Description != "second cut" || patched.SortOrder != 5 || patched.TargetAt != nil || patched.Name != "beta two" {
+	renamed := "delta two"
+	patched, err := s.PatchMilestone(ctx, delta.ID, MilestonePatch{Name: &renamed, Description: &desc, SortOrder: &order})
+	if err != nil || patched.Name != renamed || patched.Description != desc || patched.SortOrder != order || patched.Project != "core-mile-other" {
 		t.Fatalf("patched = %+v, %v", patched, err)
 	}
-	if _, err := s.PatchMilestone(ctx, m.ID, MilestonePatch{Project: other}); !errors.Is(err, ErrMilestoneProject) {
+	if _, err := s.PatchMilestone(ctx, delta.ID, MilestonePatch{Project: project}); !errors.Is(err, ErrMilestoneProject) {
 		t.Fatalf("project change = %v", err)
 	}
-	if _, err := s.PatchMilestone(ctx, m.ID+1000, MilestonePatch{Description: &desc}); !errors.Is(err, ErrMilestoneNotFound) {
+	if _, err := s.PatchMilestone(ctx, delta.ID+1000, MilestonePatch{Description: &desc}); !errors.Is(err, ErrMilestoneNotFound) {
 		t.Fatalf("patch missing = %v", err)
 	}
 
 	// A task takes a milestone of its own project only, and clears it again.
 	x := coreTask(t, s, project, "core-lane", "milestone task")
-	set, changed, err := s.SetTaskMilestone(ctx, x.ID, &m.ID, "tester")
-	if err != nil || !changed || set.MilestoneID == nil || *set.MilestoneID != m.ID {
+	set, changed, err := s.SetTaskMilestone(ctx, x.ID, &alpha.ID, "tester")
+	if err != nil || !changed || set.MilestoneID == nil || *set.MilestoneID != alpha.ID {
 		t.Fatalf("set milestone = %+v, %v, %v", set.MilestoneID, changed, err)
 	}
-	if _, changed, err := s.SetTaskMilestone(ctx, x.ID, &m.ID, "tester"); err != nil || changed {
+	if _, changed, err := s.SetTaskMilestone(ctx, x.ID, &alpha.ID, "tester"); err != nil || changed {
 		t.Fatalf("same milestone = %v, %v", changed, err)
 	}
 	if _, _, err := s.SetTaskProject(ctx, x.ID, "core-mile-other", "tester", "move"); !errors.Is(err, ErrMilestoneProject) {
 		t.Fatalf("project move with a milestone = %v", err)
 	}
-	foreign, err := s.SaveMilestone(ctx, ProjectMilestone{Project: "core-mile-other", Name: "foreign"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := s.SetTaskMilestone(ctx, x.ID, &foreign.ID, "tester"); !errors.Is(err, ErrMilestoneProject) {
+	if _, _, err := s.SetTaskMilestone(ctx, x.ID, &delta.ID, "tester"); !errors.Is(err, ErrMilestoneProject) {
 		t.Fatalf("foreign milestone = %v", err)
 	}
-	missing := m.ID + 1000
 	if _, _, err := s.SetTaskMilestone(ctx, x.ID, &missing, "tester"); !errors.Is(err, ErrMilestoneNotFound) {
 		t.Fatalf("missing milestone = %v", err)
 	}
-	if _, _, err := s.SetTaskMilestone(ctx, x.ID+1000, &m.ID, "tester"); !errors.Is(err, ErrTaskNotFound) {
+	if _, _, err := s.SetTaskMilestone(ctx, x.ID+1000, &alpha.ID, "tester"); !errors.Is(err, ErrTaskNotFound) {
 		t.Fatalf("missing task = %v", err)
 	}
 	cleared, changed, err := s.SetTaskMilestone(ctx, x.ID, nil, "tester")
 	if err != nil || !changed || cleared.MilestoneID != nil {
 		t.Fatalf("cleared milestone = %+v, %v, %v", cleared.MilestoneID, changed, err)
+	}
+}
+
+// setCoreState writes a task's state with SQL. The counts and filters under
+// test read tasks.state; the state machine has its own tests.
+func setCoreState(t *testing.T, s *Store, id int64, state string) {
+	t.Helper()
+	if _, err := s.db().Exec(t.Context(), s.q("UPDATE tasks SET state=$1 WHERE id=$2", "UPDATE tasks SET state=? WHERE id=?"), state, id); err != nil {
+		t.Fatal(err)
 	}
 }

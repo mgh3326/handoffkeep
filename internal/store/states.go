@@ -1,6 +1,9 @@
 package store
 
-import "sort"
+import (
+	"sort"
+	"strings"
+)
 
 // Task states (git show 1e3d2fa8:docs/linear-internalize.md, "State model"). tasks.state holds
 // one of twelve leaf states. The category is derived from the leaf by
@@ -89,6 +92,28 @@ const taskSetClosedSQL = `state IN (` + settledStatesSQL + `) AND NOT awaiting_d
 
 // startedStatesSQL is the started category as a SQL list.
 const startedStatesSQL = `'researching','developing','reviewing'`
+
+// stateListSQL renders the task states keep selects as a SQL list, in the
+// display order of TaskStates.
+func stateListSQL(keep func(state string) bool) string {
+	var parts []string
+	for _, state := range TaskStates() {
+		if keep(state) {
+			parts = append(parts, "'"+state+"'")
+		}
+	}
+	return strings.Join(parts, ",")
+}
+
+// The three groups a milestone's task counts split into, derived from the
+// settled rule and the category table above: merged is a settled completed
+// state, dropped a settled canceled one, and open every state that is not
+// settled (icebox, which is canceled but not settled, is open).
+var (
+	milestoneMergedSQL  = stateListSQL(func(s string) bool { return IsSettledState(s) && TaskCategory(s) == CategoryCompleted })
+	milestoneDroppedSQL = stateListSQL(func(s string) bool { return IsSettledState(s) && TaskCategory(s) == CategoryCanceled })
+	milestoneOpenSQL    = stateListSQL(func(s string) bool { return !IsSettledState(s) })
+)
 
 // closureEvidenceMaxBytes bounds a closure's evidence text. applyLifecycle and
 // taskClosureRules read it from here, so a reader of the state machine cannot
