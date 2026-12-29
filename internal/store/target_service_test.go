@@ -63,27 +63,26 @@ func targetServiceCase(t *testing.T, s *Store) {
 		t.Fatalf("invalid writes left %d tasks and %d orders", tasks, orders)
 	}
 
-	// An order without a target stays without one; its request would be dots'.
-	for _, tc := range []struct{ target, stored, otherRequest, otherOrder string }{
+	for _, tc := range []struct{ target, lane, otherRequest, otherOrder string }{
 		{"", "dots", "muse", "dots"},
-		{"dots", "dots", "muse", ""},
-		{"duet", "duet", "muse", "muse"},
-		{"gemini", "gemini", "duet", "duet"},
+		{"dots", LaneAgentRequests, "muse", ""},
+		{"duet", LaneAgentRequests, "muse", "muse"},
+		{"gemini", LaneAgentRequests, "duet", "duet"},
 	} {
 		t.Run("target "+tc.target, func(t *testing.T) {
 			request.IdempotencyKey, request.TargetService = "request-"+tc.target, tc.target
 			order.Key, order.TargetService = "order-"+tc.target, tc.target
 
 			task, err := s.CreateDotsRequest(ctx, "caller", request)
-			if err != nil || task.Lane != LaneAgentRequests {
-				t.Fatalf("create request: lane = %q, want %q, err = %v", task.Lane, LaneAgentRequests, err)
+			if err != nil || task.Lane != tc.lane {
+				t.Fatalf("create request: lane = %q, want %q, err = %v", task.Lane, tc.lane, err)
 			}
-			checkTargetServiceJSON(t, task, task.TargetService, tc.stored)
+			checkTargetServiceJSON(t, task, task.TargetService, tc.target)
 			stored, found, err := s.GetTask(ctx, task.ID)
 			if err != nil || !found {
 				t.Fatalf("read request: found = %v, err = %v", found, err)
 			}
-			checkTargetServiceJSON(t, stored, stored.TargetService, tc.stored)
+			checkTargetServiceJSON(t, stored, stored.TargetService, tc.target)
 			replayed, err := s.CreateDotsRequest(ctx, "caller", request)
 			if err != nil || replayed.ID != task.ID {
 				t.Fatalf("replay request: id = %d, want %d, err = %v", replayed.ID, task.ID, err)

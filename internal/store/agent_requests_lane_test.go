@@ -2,6 +2,7 @@ package store
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,8 +11,9 @@ import (
 	"time"
 )
 
-// One lane holds every request to an outside agent (hk 11631). Each case runs
-// on PostgreSQL and MySQL.
+// One lane holds every request that names its agent; a request that names none
+// stays dots' in lane dots until hk 11632 (hk 11631). Each case runs on
+// PostgreSQL and MySQL.
 func init() {
 	registerTaskAreaCase("dots/agent_requests_one_lane", agentRequestsOneLane)
 	registerTaskAreaCase("dots/agent_requests_previous_release_writes", agentRequestsPreviousReleaseWrites)
@@ -19,6 +21,32 @@ func init() {
 	registerTaskAreaCase("dots/agent_requests_notes_and_attachments", agentRequestsNotesAndAttachments)
 	registerTaskAreaCase("dots/agent_requests_migration", agentRequestsMigration)
 	registerTaskAreaCase("dots/agent_requests_migration_keeps_requests", agentRequestsMigrationKeepsRequests)
+}
+
+// A request is prepared with the target its caller named: none stays none, the
+// value the previous release compares a retry with (hk 11631 Amendment 1).
+func TestDotsRequestPreparedWithTheNamedTarget(t *testing.T) {
+	for _, target := range []string{"", MCPServiceDots, MCPServiceDuet} {
+		got, err := prepareDotsRequest("requester", "requester", DotsRequestInput{Title: "Review", Body: "Review the work", TargetService: target}, true)
+		if err != nil || got.input.TargetService != target {
+			t.Fatalf("target %q: prepared %q, err=%v", target, got.input.TargetService, err)
+		}
+	}
+}
+
+// previousReleaseRow rewrites a request as the previous release stores it: in
+// lane, with target, or with no target when target is empty. updated_at is left
+// alone, as a migration leaves it.
+func previousReleaseRow(t *testing.T, s *Store, id int64, lane, target string) Task {
+	t.Helper()
+	claimedOpenUpdate(t, t.Context(), s,
+		`UPDATE tasks SET lane=$1,target_service=$2 WHERE id=$3`,
+		`UPDATE tasks SET lane=?,target_service=? WHERE id=?`, lane, nullIfEmpty(target), id)
+	x, found, err := s.GetTask(t.Context(), id)
+	if err != nil || !found {
+		t.Fatalf("task %d found=%v err=%v", id, found, err)
+	}
+	return x
 }
 
 // inboxIDs is one service's inbox, checked against its count.
@@ -43,13 +71,16 @@ func agentRequestsOneLane(t *testing.T, s *Store) {
 	want := map[string][]int64{}
 	for _, target := range append([]string{""}, MCPServices()...) {
 		x, _ := serviceRequestFixture(t, s, target, "one-"+target)
-		owner := cmp.Or(target, MCPServiceDots)
+		owner, lane := cmp.Or(target, MCPServiceDots), LaneAgentRequests
+		if target == "" {
+			lane = "dots"
+		}
 		stored, found, err := s.GetTask(t.Context(), x.ID)
 		if err != nil || !found {
 			t.Fatalf("task found=%v err=%v", found, err)
 		}
 		for _, task := range []Task{x, stored} {
-			if task.Lane != LaneAgentRequests || deref(task.TargetService) != owner {
+			if task.Lane != lane || deref(task.TargetService) != target {
 				t.Fatalf("target %q: lane=%q target_service=%q", target, task.Lane, deref(task.TargetService))
 			}
 		}
@@ -99,13 +130,19 @@ func agentRequestsPreviousReleaseWrites(t *testing.T, s *Store) {
 		}
 	}
 
-	// The previous release stored no target for a request that named none; a
-	// retry of it still finds that request.
-	filed, in := serviceRequestFixture(t, s, "", "old-replay")
-	previousReleaseRow(t, s, filed.ID, "dots", "")
-	again, err := s.CreateDotsRequest(t.Context(), "requester", in)
-	if err != nil || again.ID != filed.ID {
-		t.Fatalf("replay=%d, want %d, err=%v", again.ID, filed.ID, err)
+	// No target and 'dots' are the same request: a retry that says the other
+	// one finds it. hk 11632 writes 'dots' on rows that have no target.
+	for _, tc := range []struct{ filed, retried string }{{"", MCPServiceDots}, {MCPServiceDots, ""}} {
+		filed, in := serviceRequestFixture(t, s, tc.filed, "replay-"+tc.filed)
+		in.TargetService = tc.retried
+		again, err := s.CreateDotsRequest(t.Context(), "requester", in)
+		if err != nil || again.ID != filed.ID {
+			t.Fatalf("filed %q retried %q: id=%d, want %d, err=%v", tc.filed, tc.retried, again.ID, filed.ID, err)
+		}
+		in.TargetService = MCPServiceDuet
+		if _, err := s.CreateDotsRequest(t.Context(), "requester", in); !errors.Is(err, ErrDotsRequestInvalid) {
+			t.Fatalf("filed %q retried duet: %v", tc.filed, err)
+		}
 	}
 }
 
@@ -126,11 +163,14 @@ func agentRequestsRelane(t *testing.T, s *Store) {
 		}
 	}
 
-	for _, target := range []string{"", MCPServiceDuet} {
+	for _, target := range []string{MCPServiceDots, MCPServiceDuet} {
 		x, _ := serviceRequestFixture(t, s, target, "out-"+target)
 		refused(x.ID, "other")
 		refused(x.ID, "dots")
 	}
+	unnamed, _ := serviceRequestFixture(t, s, "", "unnamed")
+	refused(unnamed.ID, "other")
+	refused(unnamed.ID, LaneAgentRequests)
 	// A request without a target that a previous release moved into the lane.
 	stray, _ := serviceRequestFixture(t, s, "", "stray")
 	previousReleaseRow(t, s, stray.ID, LaneAgentRequests, "")
@@ -150,11 +190,13 @@ func agentRequestsRelane(t *testing.T, s *Store) {
 		t.Fatalf("ordinary task leaving: %+v changed=%v err=%v", moved, changed, err)
 	}
 
-	// A request moved by hand before the refusal comes back as dots'.
+	// A request moved by hand before the refusal returns to lane dots, not to
+	// the shared lane, and is dots' again there.
 	hand, _ := serviceRequestFixture(t, s, "", "hand")
 	moveLegacyServiceRequestFixture(t, s, hand.ID)
-	back, changed, err := s.RelaneTask(ctx, hand.ID, LaneAgentRequests, "operator", "return", true)
-	if err != nil || !changed || back.Lane != LaneAgentRequests || deref(back.TargetService) != MCPServiceDots {
+	refused(hand.ID, LaneAgentRequests)
+	back, changed, err := s.RelaneTask(ctx, hand.ID, "dots", "operator", "return", true)
+	if err != nil || !changed || back.Lane != "dots" || back.TargetService != nil {
 		t.Fatalf("return: %+v changed=%v err=%v", back, changed, err)
 	}
 	if !slices.Contains(inboxIDs(t, s, MCPServiceDots), hand.ID) {
@@ -164,11 +206,12 @@ func agentRequestsRelane(t *testing.T, s *Store) {
 
 func agentRequestsNotesAndAttachments(t *testing.T, s *Store) {
 	ctx := t.Context()
-	filedDots, _ := serviceRequestFixture(t, s, "", "notes-dots")
+	filedUnnamed, _ := serviceRequestFixture(t, s, "", "notes-unnamed")
+	filedDots, _ := serviceRequestFixture(t, s, MCPServiceDots, "notes-dots")
 	filedDuet, _ := serviceRequestFixture(t, s, MCPServiceDuet, "notes-duet")
 	oldDots := previousReleaseInsert(t, s, "dots", "", "hk-notes-null")
 	oldDuet := previousReleaseInsert(t, s, "service-requests", MCPServiceDuet, "hk-notes-duet")
-	ids := []int64{filedDots.ID, filedDuet.ID, oldDots, oldDuet}
+	ids := []int64{filedUnnamed.ID, filedDots.ID, filedDuet.ID, oldDots, oldDuet}
 
 	for i, id := range ids {
 		dotsNoteMCPComment(t, s, id, DotsLabel, MCPServiceDots, fmt.Sprintf("notes-%d", i), "a comment on a request")
@@ -193,7 +236,7 @@ func agentRequestsNotesAndAttachments(t *testing.T, s *Store) {
 			t.Fatal(err)
 		}
 	}
-	for service, want := range map[string][]int64{MCPServiceDots: {filedDots.ID, oldDots}, MCPServiceDuet: {filedDuet.ID, oldDuet}, MCPServiceMuse: nil} {
+	for service, want := range map[string][]int64{MCPServiceDots: {filedUnnamed.ID, filedDots.ID, oldDots}, MCPServiceDuet: {filedDuet.ID, oldDuet}, MCPServiceMuse: nil} {
 		files, err := s.ListDotsInboxAttachments(ctx, service, ids, 1)
 		if err != nil {
 			t.Fatal(err)
@@ -283,7 +326,7 @@ func agentRequestsMigration(t *testing.T, s *Store) {
 		}
 	}
 	// One line per row of the rule table an old row can be.
-	add("lane-dots-no-target", "dots", "", LaneAgentRequests, "dots", request(""))
+	add("lane-dots-no-target", "dots", "", "dots", "", request(""))
 	add("lane-dots", "dots", "dots", LaneAgentRequests, "dots", request("dots"))
 	for _, service := range []string{MCPServiceDuet, MCPServiceMuse, MCPServicePickle, MCPServiceGemini} {
 		add("service-"+service, "service-requests", service, LaneAgentRequests, service, request(service))
@@ -424,30 +467,62 @@ func agentRequestsMigration(t *testing.T, s *Store) {
 }
 
 // An open request seen before the migration is STARTed after it with the
-// updated_at read before, and a retry of its filing finds it.
+// updated_at read before, and a retry of its filing finds it. A request filed
+// without a target is stored after the migration as it was before, which is
+// what the previous release compares a retry with.
 func agentRequestsMigrationKeepsRequests(t *testing.T, s *Store) {
 	ctx := t.Context()
-	cases := []struct{ service, target, oldLane string }{
-		{MCPServiceDots, "", "dots"},
-		{MCPServiceDuet, MCPServiceDuet, "service-requests"},
+	cases := []struct{ service, target, oldLane, lane string }{
+		{MCPServiceDots, "", "dots", "dots"},
+		{MCPServiceDots, MCPServiceDots, "dots", LaneAgentRequests},
+		{MCPServiceDuet, MCPServiceDuet, "service-requests", LaneAgentRequests},
 	}
 	filed := make([]Task, len(cases))
 	inputs := make([]DotsRequestInput, len(cases))
 	for i, tc := range cases {
-		filed[i], inputs[i] = serviceRequestFixture(t, s, tc.target, "keep-"+tc.service)
+		filed[i], inputs[i] = serviceRequestFixture(t, s, tc.target, "keep-"+tc.service+"-"+tc.target)
 		previousReleaseRow(t, s, filed[i].ID, tc.oldLane, tc.target)
 	}
 	rewindAgentRequestsLane(t, s)
 
+	stored := func(id int64) string {
+		t.Helper()
+		x, found, err := s.GetTask(ctx, id)
+		if err != nil || !found {
+			t.Fatalf("task %d found=%v err=%v", id, found, err)
+		}
+		body, err := json.Marshal(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	inbox := func(service string, id int64) Task {
+		t.Helper()
+		rows, err := s.DotsInbox(ctx, service, 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range rows {
+			if x.ID == id {
+				return x
+			}
+		}
+		t.Fatalf("task %d is not in %s's inbox: %+v", id, service, rows)
+		return Task{}
+	}
 	seen := make([]Task, len(cases))
 	for i, tc := range cases {
-		rows, err := s.DotsInbox(ctx, tc.service, 0, 100)
-		if err != nil || len(rows) != 1 || rows[0].ID != filed[i].ID || rows[0].Lane != tc.oldLane {
-			t.Fatalf("%s inbox before: %+v err=%v", tc.service, rows, err)
+		seen[i] = inbox(tc.service, filed[i].ID)
+		if seen[i].Lane != tc.oldLane {
+			t.Fatalf("%s lane before = %q", tc.service, seen[i].Lane)
 		}
-		seen[i] = rows[0]
 	}
+	unnamed := stored(filed[0].ID)
 	applyAgentRequestsLane(t, s)
+	if got := stored(filed[0].ID); got != unnamed {
+		t.Fatalf("request without a target changed:\nbefore %s\nafter  %s", unnamed, got)
+	}
 
 	var tasks int
 	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks`).Scan(&tasks); err != nil {
@@ -455,20 +530,19 @@ func agentRequestsMigrationKeepsRequests(t *testing.T, s *Store) {
 	}
 	for i, tc := range cases {
 		replay, err := s.CreateDotsRequest(ctx, "requester", inputs[i])
-		if err != nil || replay.ID != filed[i].ID || replay.Lane != LaneAgentRequests {
+		if err != nil || replay.ID != filed[i].ID || replay.Lane != tc.lane {
 			t.Fatalf("%s replay: %+v err=%v", tc.service, replay, err)
 		}
-		if got := inboxIDs(t, s, tc.service); !slices.Equal(got, []int64{filed[i].ID}) {
-			t.Fatalf("%s inbox after = %v", tc.service, got)
-		}
+		inbox(tc.service, filed[i].ID)
+		key := strconv.Itoa(i)
 		run, err := s.ReplyDots(ctx, "operator", "chatgpt", tc.service, DotsReplyInput{
-			TaskID: filed[i].ID, Kind: "START", Body: "Starting", IdempotencyKey: "start", ExpectedUpdatedAt: &seen[i].UpdatedAt,
+			TaskID: filed[i].ID, Kind: "START", Body: "Starting", IdempotencyKey: "start-" + key, ExpectedUpdatedAt: &seen[i].UpdatedAt,
 		})
 		if err != nil {
 			t.Fatalf("%s start: %v", tc.service, err)
 		}
 		done, err := s.ReplyDots(ctx, "operator", "chatgpt", tc.service, DotsReplyInput{
-			TaskID: filed[i].ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "result", RunToken: run.RunToken,
+			TaskID: filed[i].ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "result-" + key, RunToken: run.RunToken,
 		})
 		if err != nil || done.State != StateCompleted {
 			t.Fatalf("%s result: %+v err=%v", tc.service, done, err)

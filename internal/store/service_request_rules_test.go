@@ -29,7 +29,6 @@ func serviceRequestFixture(t *testing.T, s *Store, service, key string) (Task, D
 func serviceRequestInboxAndMutations(t *testing.T, s *Store) {
 	ctx := t.Context()
 	legacy, _ := serviceRequestFixture(t, s, "", "legacy")
-	legacy = previousReleaseRow(t, s, legacy.ID, "dots", "")
 	duet, in := serviceRequestFixture(t, s, "duet", "duet")
 	explicit, _ := serviceRequestFixture(t, s, "dots", "dots")
 
@@ -108,14 +107,7 @@ func serviceRequestInboxAndMutations(t *testing.T, s *Store) {
 		t.Fatal(err)
 	}
 	page("dots", legacy.ID, explicit.ID)
-	// A request filed with no target is dots', so no one else claims it; the
-	// previous release's row has no target and stays claimable.
-	untargeted, _ := serviceRequestFixture(t, s, "", "untargeted")
-	if _, err := s.ClaimTask(ctx, untargeted.ID, "worker", "job", ""); !errors.Is(err, ErrServiceRequestConflict) {
-		t.Fatalf("claim of a request filed with no target: %v", err)
-	}
 	legacy, _ = serviceRequestFixture(t, s, "", "legacy-general")
-	legacy = previousReleaseRow(t, s, legacy.ID, "dots", "")
 	claimed, err := s.ClaimTask(ctx, legacy.ID, "worker", "job", "")
 	if err != nil || claimed.ClaimedBy != "worker" {
 		t.Fatalf("legacy claim: %+v err=%v", claimed, err)
@@ -227,7 +219,6 @@ func TestServiceRequestTarget(t *testing.T) {
 func serviceRequestRelanedRun(t *testing.T, s *Store) {
 	ctx := t.Context()
 	x, _ := serviceRequestFixture(t, s, "", "legacy")
-	x = previousReleaseRow(t, s, x.ID, "dots", "")
 	start := DotsReplyInput{TaskID: x.ID, Kind: "START", Body: "Starting", IdempotencyKey: "start", ExpectedUpdatedAt: &x.UpdatedAt}
 	run, err := s.ReplyDots(ctx, "operator", "chatgpt", "dots", start)
 	if err != nil {
@@ -268,34 +259,6 @@ func serviceRequestRelanedRun(t *testing.T, s *Store) {
 	}
 }
 
-// previousReleaseRow rewrites a request as the previous release stores it: in
-// lane, with target, or with no target when target is empty. updated_at is left
-// alone, as a migration leaves it.
-func previousReleaseRow(t *testing.T, s *Store, id int64, lane, target string) Task {
-	t.Helper()
-	ctx := t.Context()
-	// The store transaction assigns sync IDs to the rows created by MySQL triggers.
-	tx, release, err := s.begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, s.q(
-		`UPDATE tasks SET lane=$1,target_service=$2 WHERE id=$3`,
-		`UPDATE tasks SET lane=?,target_service=? WHERE id=?`), lane, nullIfEmpty(target), id); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	x, found, err := s.GetTask(ctx, id)
-	if err != nil || !found {
-		t.Fatalf("task %d found=%v err=%v", id, found, err)
-	}
-	return x
-}
-
 // moveLegacyServiceRequestFixture represents a row moved before relane refused legacy requests.
 func moveLegacyServiceRequestFixture(t *testing.T, s *Store, id int64) {
 	t.Helper()
@@ -309,8 +272,8 @@ func moveLegacyServiceRequestFixture(t *testing.T, s *Store, id int64) {
 	defer tx.Rollback(ctx)
 
 	if _, err := tx.Exec(ctx, s.q(
-		`UPDATE tasks SET lane='other',target_service=NULL WHERE id=$1`,
-		`UPDATE tasks SET lane='other',target_service=NULL WHERE id=?`), id); err != nil {
+		`UPDATE tasks SET lane='other' WHERE id=$1`,
+		`UPDATE tasks SET lane='other' WHERE id=?`), id); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -321,7 +284,6 @@ func moveLegacyServiceRequestFixture(t *testing.T, s *Store, id int64) {
 func serviceRequestLegacyRelaneRefused(t *testing.T, s *Store) {
 	ctx := t.Context()
 	task, _ := serviceRequestFixture(t, s, "", "legacy")
-	previousReleaseRow(t, s, task.ID, "dots", "")
 	before, found, err := s.GetTask(ctx, task.ID)
 	if err != nil || !found {
 		t.Fatalf("legacy task found=%v err=%v", found, err)
@@ -351,7 +313,6 @@ func serviceRequestLegacyRelaneRules(t *testing.T, s *Store) {
 
 	// A legacy open request relaned to dots stays in dots and writes nothing.
 	open, _ := serviceRequestFixture(t, s, "", "legacy-open-same")
-	previousReleaseRow(t, s, open.ID, "dots", "")
 	before, found, err := s.GetTask(ctx, open.ID)
 	if err != nil || !found {
 		t.Fatalf("legacy open found=%v err=%v", found, err)
@@ -376,7 +337,6 @@ func serviceRequestLegacyRelaneRules(t *testing.T, s *Store) {
 
 	// A legacy settled request relaned to dots is terminal.
 	settled, _ := serviceRequestFixture(t, s, "", "legacy-settled-same")
-	previousReleaseRow(t, s, settled.ID, "dots", "")
 	if _, err := s.CancelDotsRequest(ctx, settled.ID, "requester", DotsCancelInput{RequesterLane: "requester", Reason: "withdraw"}); err != nil {
 		t.Fatal(err)
 	}

@@ -114,7 +114,7 @@ func dotsNoteOwnerTx(ctx context.Context, tx transaction, project *string) (stri
 
 // queueDotsCommentNoteTx queues an MCP service comment note inside the write's
 // transaction. A request queues none: dots_reply queues its own notices. Lane
-// dots stays quiet for any task, as before requests moved to their own lane.
+// dots stays quiet for any task.
 //
 // Comments written through dots_reply and the decision answers never reach
 // this function: they insert their comments through their own paths and queue

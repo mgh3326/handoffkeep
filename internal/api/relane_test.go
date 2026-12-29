@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/store"
 	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
@@ -25,13 +24,6 @@ var apiTestProject = "experiment"
 // EXCLUSIVE and can wedge behind another suite's open snapshot transaction.
 func relaneAPIServer(t *testing.T) (*httptest.Server, *store.Store) {
 	t.Helper()
-	h, st, _ := relaneAPIServerAt(t)
-	return h, st
-}
-
-// relaneAPIServerAt is relaneAPIServer for a test that also writes rows itself.
-func relaneAPIServerAt(t *testing.T) (*httptest.Server, *store.Store, string) {
-	t.Helper()
 	ctx := context.Background()
 	_, dbURL := testdb.Schema(t, "relane_api")
 	st, err := store.Open(ctx, dbURL)
@@ -41,7 +33,7 @@ func relaneAPIServerAt(t *testing.T) (*httptest.Server, *store.Store, string) {
 	h := httptest.NewServer(Server{Service: Service{Store: st}, Tokens: Tokens{"tester": "tok"}}.Handler())
 	t.Cleanup(h.Close)
 	t.Cleanup(st.Close)
-	return h, st, dbURL
+	return h, st
 }
 
 func relaneLane(t *testing.T, prefix string) string {
@@ -194,21 +186,12 @@ func TestTasksRelaneAPIBatchPartialFailure(t *testing.T) {
 // A single legacy dots request relaned to dots is already there: the bulk
 // route answers 200 with one unchanged item rather than 409.
 func TestTasksRelaneAPILegacyRequestToDotsUnchanged(t *testing.T) {
-	h, st, dbURL := relaneAPIServerAt(t)
+	h, st := relaneAPIServer(t)
 	ctx := context.Background()
 	x, err := st.CreateDotsRequest(ctx, "requester", store.DotsRequestInput{
 		Title: "Review", Body: "Review the work", RequesterLane: "requester", IdempotencyKey: "legacy-relane-api",
 	})
 	if err != nil {
-		t.Fatal(err)
-	}
-	// The previous release's row: lane dots and no target.
-	db, err := pgx.Connect(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close(context.Background()) })
-	if _, err := db.Exec(ctx, `UPDATE tasks SET lane='dots',target_service=NULL WHERE id=$1`, x.ID); err != nil {
 		t.Fatal(err)
 	}
 	beforeEvents, err := st.ListTaskEvents(ctx, x.ID, 0, 100)

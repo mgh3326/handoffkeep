@@ -10,7 +10,7 @@ func init() {
 		steps: []string{
 			mysqlUnlessCheckLists("tasks_target_service_check", LaneAgentRequests,
 				`ALTER TABLE tasks DROP CHECK tasks_target_service_check, ADD `+tasksTargetServiceAgentRequestsCheck),
-			mysqlSynced("tasks", agentRequestsLaneBackfill),
+			mysqlSynced("tasks", agentRequestsLaneMove),
 		},
 	})
 }

@@ -167,12 +167,12 @@ func TestTaskOrderRequestAPI(t *testing.T) {
 func TestDotsRequestTargetServiceAPI(t *testing.T) {
 	h, _ := orderAPIServer(t)
 	for _, tc := range []struct {
-		name, target, stored, lane string
-		status                     int
+		name, target, lane string
+		status             int
 	}{
-		{"omitted", "", "dots", store.LaneAgentRequests, http.StatusCreated},
-		{"targeted", "duet", "duet", store.LaneAgentRequests, http.StatusCreated},
-		{"invalid", "unknown", "", "", http.StatusBadRequest},
+		{"omitted", "", "dots", http.StatusCreated},
+		{"targeted", "duet", store.LaneAgentRequests, http.StatusCreated},
+		{"invalid", "unknown", "", http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := map[string]any{"title": "검토", "body": "계획을 검토해 주세요."}
@@ -191,7 +191,7 @@ func TestDotsRequestTargetServiceAPI(t *testing.T) {
 			}
 			task, ok := out["task"].(map[string]any)
 			target, _ := task["target_service"].(string)
-			if !ok || task["lane"] != tc.lane || target != tc.stored {
+			if !ok || task["lane"] != tc.lane || target != tc.target {
 				t.Fatalf("body=%v", out)
 			}
 		})

@@ -23,7 +23,7 @@ func TestDotsRequestAPI(t *testing.T) {
 	input := map[string]any{"title": "Research", "body": "Investigate"}
 	code, out := projectRequest(t, h.URL, http.MethodPost, "/v1/dots/requests", "test-token", input)
 	task, _ := out["task"].(map[string]any)
-	if code != http.StatusCreated || task["lane"] != store.LaneAgentRequests || task["target_service"] != store.MCPServiceDots || task["parent_lane"] != "caller" || task["source"] != "dots" {
+	if code != http.StatusCreated || task["lane"] != "dots" || task["parent_lane"] != "caller" || task["source"] != "dots" {
 		t.Fatalf("status=%d body=%v", code, out)
 	}
 	code, _ = projectRequest(t, h.URL, http.MethodPost, "/v1/dots/requests", "", input)

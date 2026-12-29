@@ -19,7 +19,7 @@ func TestCreateDotsRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.ID == second.ID || first.Lane != LaneAgentRequests || deref(first.TargetService) != MCPServiceDots || first.ParentLane != "requester" || first.CreatedBy != "caller" || first.State != StateBacklog || first.Source != "dots" || first.SourceRef == "" || second.ParentLane != "caller" {
+	if first.ID == second.ID || first.Lane != "dots" || first.ParentLane != "requester" || first.CreatedBy != "caller" || first.State != StateBacklog || first.Source != "dots" || first.SourceRef == "" || second.ParentLane != "caller" {
 		t.Fatalf("first=%+v second=%+v", first, second)
 	}
 	doc, found, err := s.GetDocument(ctx, first.BodyDoc)
@@ -34,7 +34,7 @@ func TestCreateDotsRequest(t *testing.T) {
 	if err != nil || len(page) != 1 || page[0].ID != second.ID {
 		t.Fatalf("second page=%+v err=%v", page, err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane='other',target_service=NULL WHERE id=$1`, first.ID); err != nil {
+	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane='other' WHERE id=$1`, first.ID); err != nil {
 		t.Fatal(err)
 	}
 	page, err = s.DotsInbox(ctx, "dots", first.ID, 1)

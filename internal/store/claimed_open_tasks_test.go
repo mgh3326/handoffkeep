@@ -161,10 +161,9 @@ func TestAgentAssignmentsDotsInboxCount(t *testing.T) {
 		if _, _, err := s.IntakeTask(ctx, IntakeInput{Source: "dots", SourceRef: claimedOpenName("non-hk"), Title: claimedOpenName("intake"), Lane: "dots", CreatedBy: "caller"}); err != nil {
 			t.Fatal(err)
 		}
-		// The previous release's row: lane dots and no target.
-		claimedOpenUpdate(t, ctx, s,
-			`UPDATE tasks SET lane=$1,target_service=NULL WHERE id=$2`,
-			`UPDATE tasks SET lane=?,target_service=NULL WHERE id=?`, "dots", legacy.ID)
+		if legacy.Lane != "dots" {
+			t.Fatalf("legacy lane=%q", legacy.Lane)
+		}
 		for service, want := range map[string]int{MCPServiceDots: 2, MCPServiceDuet: 1, MCPServiceMuse: 0} {
 			got, err := s.DotsInboxCount(ctx, service)
 			if err != nil {
