@@ -775,8 +775,8 @@ it("shows the receiving service on the task and the execution service on its ord
     });
   }));
   render(<TaskRecord id={101} />);
-  expect(await screen.findByText("수신 서비스: duet")).toBeTruthy();
-  expect(screen.getByText(/실행 서비스: muse/)).toBeTruthy();
+  expect(await screen.findByText("받는 에이전트: duet")).toBeTruthy();
+  expect(screen.getByText(/실행 에이전트: muse/)).toBeTruthy();
 });
 
 it("disables comment submit for blank text and while sending, clears and reloads on success", async () => {

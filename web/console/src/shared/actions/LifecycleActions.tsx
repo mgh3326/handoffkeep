@@ -274,7 +274,7 @@ function OrderDialog({ target, eventKey, close, onApplied }: { target: ActionTar
     <p>{stateLabel(target.state)} 작업을 담당 레인에 진행하라고 지시합니다. 적은 말이 운영자의 지시로 그대로 기록됩니다.</p>
     <p>이 지시에는 머지·배포·비용·시크릿·정책 승인이 포함되지 않으며, hk는 작업자를 시작하지 않습니다.</p>
     <label>지시 <textarea value={words} onChange={e => { setWords(e.target.value); setKey(randomID()); }} /></label>
-    <label>실행 서비스 <select value={targetService} onChange={e => { setTargetService(e.target.value); setKey(randomID()); }}>
+    <label>실행 에이전트 <select value={targetService} onChange={e => { setTargetService(e.target.value); setKey(randomID()); }}>
       <option value="">없음</option>
       {MCP_SERVICES.map(service => <option key={service} value={service}>{service}</option>)}
     </select></label>

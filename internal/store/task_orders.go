@@ -322,7 +322,7 @@ func (s *Store) queueTaskOrderNotice(ctx context.Context, tx transaction, x Task
 	body := fmt.Sprintf("%s | 운영자 지시: %q | 채널: %s (%s) | 승인(머지, 배포, 비용, 시크릿, 정책)은 포함하지 않음",
 		x.Title, in.Words, in.Channel, trust)
 	if in.TargetService != "" {
-		body += fmt.Sprintf(" | 실행 서비스: %s | 요청 발행: handoffkeep tasks order-request %s --title <t> --body <b>", in.TargetService, orderID)
+		body += fmt.Sprintf(" | 실행 에이전트: %s | 요청 발행: handoffkeep tasks order-request %s --title <t> --body <b>", in.TargetService, orderID)
 	}
 	body += " | 확인: handoffkeep tasks order-ack " + orderID + " --comment <text>"
 	if base := s.decisionConsoleURL(); base != "" {

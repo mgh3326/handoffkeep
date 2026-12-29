@@ -516,7 +516,7 @@ func ordersCaseIssueRequest(t *testing.T, s *Store) {
 	}
 	id := created.Order.ID
 	notices := ordersOutbox(t, s)
-	want := " | 실행 서비스: duet | 요청 발행: handoffkeep tasks order-request " + id + " --title <t> --body <b> | 확인:"
+	want := " | 실행 에이전트: duet | 요청 발행: handoffkeep tasks order-request " + id + " --title <t> --body <b> | 확인:"
 	if len(notices) != 1 || notices[0].EventID != taskOrderNoticeEventID(id) || !strings.Contains(notices[0].Text, want) {
 		t.Fatalf("targeted notice = %+v, want %q", notices, want)
 	}

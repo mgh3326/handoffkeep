@@ -7,8 +7,8 @@ assertion. The existing bearer-token clients keep using the same route.
 
 ## Dots requests
 
-Create a standalone hk request with `handoffkeep dots request --title TITLE
---body BODY`, optionally adding `--requester-lane L` and `--project P`.
+Create a standalone hk request with `handoffkeep agents request --agent AGENT
+--title TITLE --body BODY`, optionally adding `--requester-lane L` and `--project P`.
 The authenticated caller is the default requester lane. The equivalent API
 is `POST /v1/dots/requests` with `title`, `body`, `requester_lane`, and
 `project`. Pass `--idempotency-key` to retry a request without creating a
@@ -26,7 +26,7 @@ attachment sha256 (64 hex characters), an `hk:doc` document key, or a
 `원본:`/`source:` line that describes the material — and then needs neither.
 Otherwise the request is refused. A refused request answers 400
 `invalid_context` with a `reason` naming the rule that failed, and
-`handoffkeep dots request` prints it after the code. The stored body starts
+`handoffkeep agents request` prints it after the code. The stored body starts
 with a `[유형]` line. Requests with no type (research, for example) take no
 template. `dots adopt` may record the adopted Canva design with
 `--canva-url` (an https canva.com design link),
@@ -102,7 +102,7 @@ opens the operator's decision and leaves the task waiting on it (above). A
 `QUESTION` is delivered
 to the requester; set `ask_operator` when it needs an hk decision request and
 the task should await that decision. A plain `QUESTION` is answered by the
-request's requester lane with `handoffkeep dots answer TASK --text ...`
+request's requester lane with `handoffkeep agents answer TASK --text ...`
 (`--requester-lane` defaults to `PANEWIRE_LANE`), or by
 `POST /v1/dots/answer` with `requester_lane`. Answering closes the question
 once: a second answer is refused with `no_open_dots_question`, and another
@@ -119,7 +119,7 @@ attributed to the authenticated operator.
 The result's `source` is `hk`, or `linear` for a row the retired Linear
 webhook recorded before hk 4425.
 
-The request's requester lane cancels its own request with `handoffkeep dots
+The request's requester lane cancels its own request with `handoffkeep agents
 cancel TASK --reason REASON`, or `POST /v1/dots/requests/{id}/cancel` with
 `requester_lane` and `reason`. A comment does not cancel a request: the task
 settles as `dropped` (category `canceled`), the reason is recorded as its
@@ -194,7 +194,7 @@ can also cite a document it does not own by reference, so several requests can
 check one living document, such as a schema document, without rebinding it
 (hk 6125). A reference is a row in `task_doc_refs`; the binding is unchanged.
 
-- `handoffkeep dots request ... --doc KEY` (repeatable, at most 20) records a
+- `handoffkeep agents request ... --doc KEY` (repeatable, at most 20) records a
   reference on the request task in the same transaction as the task. The
   request's API field is `docs`. A key with no stored document refuses the whole
   request with 400 `doc_not_found`; no task is created.
@@ -301,7 +301,7 @@ An Access identity becomes the principal `operator:<email>` with channel
 - `task_comment` stores the author `dots` for a write through this channel. The
   principal `operator:<email>` and channel `chatgpt` are recorded in the
   `mcp_write_audit` row and in the response, so the record reads as dots while
-  the operator's own console writes keep `operator:<email>`. 서비스 주체의 댓글은
+  the operator's own console writes keep `operator:<email>`. 에이전트 주체의 댓글은
   작업 레인이 `dots` 또는 `discussion`일 때를 제외하고 소유 레인 `dots_note`를
   큐에 넣습니다.
 - `decision_answer` closes the request with actor `operator:<email>` and, on an
@@ -340,7 +340,7 @@ that carries the operator's words and the exact request id.
 
 ## Services
 
-요청은 `target_service`로 라우팅되며 각 서비스의 받은편지함에는 해당 서비스에
+요청은 `target_service`로 라우팅되며 각 에이전트의 받은편지함에는 해당 에이전트에
 배정된 요청만 표시됩니다. `target_service`를 생략한 기존 요청은 `dots`가
 받습니다.
 
@@ -399,7 +399,7 @@ attachment id) is untouched.
 | `operator_attention` | read | none | Counts and bounded items for open decisions and tasks awaiting a decision or stalled |
 | `decision_answer` | write | `request_id`, `option` or `text`, optional `note`, optional `idempotency_key`, and on the dots channel optional `provenance`/`operator_quote`/`decision_ref` for an operator-only request | Store result with channel `mcp` or `dots`; an operator-only request refuses a dots answer that lacks the operator's words and request id, keeping the refusal as an attempt; an already answered or stale request returns its error code |
 | `decision_answer_batch` | write | `request_ids` (1 to 20 distinct ids), `option` or `text`, optional `note`, optional `idempotency_key`; no `provenance`, `operator_quote` or `decision_ref` | One result per request id in input order: `{"request_id", "ok": true, "result", "task": {"id", "state", "console_url"}}` or `{"request_id", "ok": false, "error"}`, plus `answered` and `refused` counts. Each item goes through the same `decision_answer` path and writes its own `mcp_write_audit` row as `decision_answer`; one refusal does not stop or roll back the others. With `idempotency_key` K, request R uses key `K/R`, so a retry replays each item's first result without new audit rows. `K/R` must be at most 128 bytes for every request id or the whole call is refused before any item is answered. An `operator_only` request gets the same refusal as `decision_answer` without provenance and stays open; answer it with `decision_answer` and the operator's words |
-| `task_comment` | write | `id`, `body`, optional `idempotency_key` | 추가된 댓글, 작성자, `replayed` (같은 키를 다시 쓰면 처음 만든 댓글 반환). 서비스 댓글은 작업 레인이 `dots` 또는 `discussion`일 때를 빼고 소유 레인 알림을 큐에 넣음 |
+| `task_comment` | write | `id`, `body`, optional `idempotency_key` | 추가된 댓글, 작성자, `replayed` (같은 키를 다시 쓰면 처음 만든 댓글 반환). 에이전트 댓글은 작업 레인이 `dots` 또는 `discussion`일 때를 빼고 소유 레인 알림을 큐에 넣음 |
 | `task_intake` | write | `title`, `body`, `project`, optional `lane`, optional `discussion`, optional `idempotency_key` | triage 작업, `created`, 접수 전 찾은 중복 후보. 같은 키를 다시 쓰면 처음 접수한 작업 반환. `discussion: true`는 레인을 `discussion`으로 만들고 소유 레인 알림을 큐에 넣지 않음. 생략하거나 false면 기존 접수 레인과 알림 동작을 유지 |
 | `task_update` | write | `id`, `expected_updated_at`, `idempotency_key`, one or more of `state`, `lane`, `priority`, optional `note` | `changed`, the new `revision`, `replayed`, `console_url` and `youtrack_sync`; a stale revision returns `revision_conflict` and writes nothing |
 | `decision_ask` | write | `task_id`, `idempotency_key`, `question`, `options`, `default_action`, optional `answer_policy`, `human_only`, `block` and the other `tasks decision-request` fields | The recorded request id and whether it was a duplicate |
@@ -539,10 +539,10 @@ Candidate duplicates come from the same task search the console uses and are
 returned with the new task. 선택 필드인 boolean `discussion`을 true로 설정하면
 제목과 본문을 그대로 유지하고 지정한 프로젝트의 `discussion` 레인에
 `triage` 상태로 작업을 만듭니다. discussion 접수는 프로젝트 소유자에게
-`dots_note`를 큐에 넣지 않습니다. discussion 작업에 서비스 댓글을 달아도
+`dots_note`를 큐에 넣지 않습니다. discussion 작업에 에이전트 댓글을 달아도
 `dots_note`를 큐에 넣지 않습니다. 다른 작업의 댓글은 기존 소유 레인 알림
 동작을 유지합니다. `discussion`을 생략하거나 false로 두면 기존 접수 레인과
-서비스 접수 알림 동작을 유지합니다.
+에이전트 접수 알림 동작을 유지합니다.
 
 The three read-only meta tools answer questions about the queue itself.
 `projects_list` reads the owner rule from the store, so `effective_owner` is

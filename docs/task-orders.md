@@ -28,7 +28,7 @@ settles, briefs and spawns as before. Design: `design/2026-11-18/hk5112-track-b`
 
 `POST /v1/tasks/{id}/orders`와 MCP `task_order`에서 `target_service`를
 지정할 수 있습니다. CLI `tasks order`에서는 `--target-service`, 콘솔의
-**진행시키기**에서는 **실행 서비스**를 사용합니다. 서비스를 생략하면 기존처럼
+**진행시키기**에서는 **실행 에이전트**를 사용합니다. 에이전트를 생략하면 기존처럼
 진행 지시만 보냅니다. 지시 목록은 `GET /v1/tasks/{id}/orders`로 조회합니다.
 
 요청 발행은 `POST /v1/task-orders/{order}/request` 또는 `tasks order-request`로
@@ -54,7 +54,7 @@ handoffkeep tasks order-ack ord-aaaaaaaaaa --comment '접수했습니다.'
 발행된 요청이 43번이면 접수 댓글에 `요청: hk 43`이 붙습니다. 아직 접수하지
 않은 지시를 철회하면 담당 레인에 철회가 전달되고 새 요청 발행이 막힙니다.
 이미 발행한 요청은 별도로 남으므로, 취소하려면 요청을 발행한 레인에서
-`handoffkeep dots cancel 43 --reason '검토가 필요 없어졌습니다.'`를 실행합니다.
+`handoffkeep agents cancel 43 --reason '검토가 필요 없어졌습니다.'`를 실행합니다.
 
 ## Shape notes
 
