@@ -149,7 +149,8 @@ describe("CheckRunPage", () => {
     serve(detailPayload);
     visitDetail();
     expect(window.location.pathname).toBe("/ui/check-runs/demo-project/3");
-    const main = await screen.findByRole("main", { name: "점검 실행" });
+    await screen.findByRole("heading", { name: "3차 점검" });
+    const main = screen.getByRole("main", { name: "점검 실행" });
     const headings = Array.from(main.querySelectorAll("h2")).map((heading) => heading.textContent);
     expect(headings).toEqual(["주행", "발견 사항", "수치", "메모"]);
     const driveNames = Array.from(main.querySelectorAll(".cr-drive .cr-row-head strong")).map((node) => node.textContent);
