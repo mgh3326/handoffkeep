@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
@@ -21,6 +22,11 @@ func registerMetaTools(s *gmcp.Server, o operatorTools) {
 		Annotations: readOnlyAnnotations(),
 	}, o.projectsList)
 	gmcp.AddTool(s, &gmcp.Tool{
+		Name:        "milestones_list",
+		Description: "List the milestones of one project, or of every project when project is empty, each with its task counts: open (every state that is not settled, icebox included), blocked (the open tasks with an open blocker), merged and dropped. Each task is in exactly one of open, merged and dropped. Ordered by project, then unfinished before finished, then sort_order and id. Read-only.",
+		Annotations: readOnlyAnnotations(),
+	}, o.milestonesList)
+	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "task_states",
 		Description: "Describe the hk task state machine: every state with its category, terminal and claimable flags, allowed manual transitions, and the closure requirement for settled states. The values are derived from the tables the store enforces.",
 		Annotations: readOnlyAnnotations(),
@@ -39,6 +45,18 @@ func (o operatorTools) projectsList(ctx context.Context, _ *gmcp.CallToolRequest
 		return nil, nil, err
 	}
 	return jsonResult(map[string]any{"as_of": asOf, "projects": projects})
+}
+
+type milestonesListInput struct {
+	Project string `json:"project,omitempty" jsonschema:"Optional. Restrict to milestones of this project; empty means every project. Example: handoffkeep."`
+}
+
+func (o operatorTools) milestonesList(ctx context.Context, _ *gmcp.CallToolRequest, in milestonesListInput) (*gmcp.CallToolResult, any, error) {
+	milestones, err := o.service.Store.ListMilestones(ctx, strings.TrimSpace(in.Project))
+	if err != nil {
+		return nil, nil, err
+	}
+	return jsonResult(map[string]any{"milestones": milestones})
 }
 
 func (o operatorTools) taskStates(_ context.Context, _ *gmcp.CallToolRequest, _ struct{}) (*gmcp.CallToolResult, any, error) {

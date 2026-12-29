@@ -280,6 +280,13 @@ func (c Client) CreateTask(ctx context.Context, x store.Task) (store.Task, error
 // relates it to an existing task, check.New files it without looking.
 func (c Client) CreateTaskChecked(ctx context.Context, x store.Task, check store.DuplicateCheck) (store.Task, error) {
 	var out store.Task
+	// A server that does not list create_milestone drops milestone_id and
+	// answers 200, so nothing is sent to it. A legacy server has no list at all.
+	if x.MilestoneID != nil {
+		if err := c.requireListedFeature(ctx, capabilities.FeatureCreateMilestone); err != nil {
+			return out, err
+		}
+	}
 	err := c.call(ctx, "POST", "/v1/tasks", createTaskBody{Task: x, Area: x.Area, Link: check.Link, New: check.New}, &out)
 	if err != nil {
 		// The server's code and reason surface unchanged — invalid_context on
@@ -294,6 +301,11 @@ func (c Client) CreateTaskChecked(ctx context.Context, x store.Task, check store
 	}
 	if x.Area != nil && (out.Area == nil || *out.Area != *x.Area) {
 		return out, fmt.Errorf("create_area_not_recorded: server response has area unset — it likely predates the task area field")
+	}
+	// The task exists when this fires: the caller must repair task out.ID
+	// (tasks milestone), not file it again.
+	if x.MilestoneID != nil && (out.MilestoneID == nil || *out.MilestoneID != *x.MilestoneID) {
+		return out, fmt.Errorf("create_milestone_not_recorded: task %d was filed without milestone %d — it likely predates the milestone field; repair it with tasks milestone %d --to %d, do not file it again", out.ID, *x.MilestoneID, out.ID, *x.MilestoneID)
 	}
 	return out, nil
 }

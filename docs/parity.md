@@ -77,7 +77,7 @@ battery-spawn writes refuse them.
 | Projects | Read projects, their owner and health (open counts, in progress / waiting / blocked / done / overdue, assignees, top blocked and overdue tasks) | — | GET /ui/api/board/projects, GET /ui/api/board/lanes | GET /v1/tasks/projects, GET /v1/tasks/projects/owners, GET /v1/tasks/projects/{project}/owner, GET /v1/projects/{name}/frontier | tasks projects, tasks owner, tasks owners | projects_list | Operator, bearer, MCP bearer/Access | None (read) | n/a | internal/api/project_owner_test.go, internal/mcp/meta_test.go |
 | Projects | Create a project / edit project metadata (the create answer carries `youtrack`: `mapped` when the exact `youtrack_projects` row has a project id and short name, else `unmapped`, also when `created` is false; `tasks projects add` prints it and warns on stderr when unmapped) | — | — | POST /v1/tasks/projects, PUT/PATCH /v1/tasks/projects/{project}/metadata | tasks projects add, tasks project-status | — | bearer | project row; task_events for a task move | Set again | cmd/handoffkeep/project_test.go, internal/api/task_project_test.go |
 | Projects | Set the design-lane owner | — | — | PUT /v1/tasks/projects/{project}/owner | tasks owner --set, tasks owner --clear | — | bearer | project owner row; note | Set again or clear | internal/api/project_owner_test.go, cmd/handoffkeep/project_owner_test.go |
-| Projects | Milestones | — | — | POST /v1/milestones, PUT/PATCH /v1/milestones/{milestone}, GET /v1/milestones/{milestone}, POST /v1/tasks/{id}/milestone | tasks milestone | — | bearer | milestone row; task_events for the task link | Update or clear (--clear) | cmd/handoffkeep/task_model_test.go |
+| Projects | Milestones (create; patch name, description, order; list with task counts; set on a task; filter tasks by milestone and file into one) | — | — | POST /v1/milestones, PATCH /v1/milestones/{milestone}, GET /v1/milestones, GET /v1/tasks?milestone=, POST /v1/tasks/{id}/milestone, POST /v1/tasks (milestone_id) | tasks milestone, tasks milestones, tasks add --milestone, tasks list --milestone | milestones_list, task_list (milestone_id) | bearer | milestone row; task_events for the task link | Patch again; set again or clear (--clear) | internal/api/model_test.go, cmd/handoffkeep/task_model_test.go, internal/mcp/milestones_test.go |
 | Projects | Areas | — | — | GET /v1/task-areas, POST /v1/tasks/{id}/area | tasks areas, tasks set-area | — | bearer | task_events field=area | Set again | internal/api/task_area_test.go |
 | Views | Saved searches and views | — | — | — | — | — | — | — | — | — |
 | Deploys | Read deploy records and pending risk | — | GET /ui/api/deploy-pending | GET /v1/deploy-services | services records-list | — | Operator, bearer | None (read) | n/a | internal/ui/dashboard_test.go, internal/api/deploy_services_test.go |
@@ -121,7 +121,6 @@ exception to `ConsoleWrites`.
 | Edit a filed title or body | No surface edits task prose after filing; a design decision is needed before a tool | unscheduled |
 | Project write (create/metadata) | Work-management write | hk 3474 |
 | Project owner write | Work-management write | hk 3474 |
-| Milestones | Work-management write | hk 3474 |
 | Areas | Work-management write | hk 3474 |
 | Saved searches and views | No surface has it yet | hk 3474 |
 | Deploy records read | Read-only deploy surface for dots | unscheduled |
@@ -168,6 +167,7 @@ because that path has an authenticated principal.
 | task_comment | write | HTTP | Comment write |
 | task_intake | write | HTTP | Task create |
 | projects_list | read | HTTP | Projects read |
+| milestones_list | read | HTTP | Milestones of a project with task counts (open, blocked, merged, dropped) |
 | task_states | read | HTTP | State machine |
 | agent_assignments | read | HTTP | Agent assignments: service open requests and claimed open tasks |
 | fleet_capacity | read | HTTP | Fleet quota and placement capacity evidence |

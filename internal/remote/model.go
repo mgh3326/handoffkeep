@@ -18,14 +18,26 @@ func (c Client) SetProjectMetadata(ctx context.Context, p store.ProjectMetadata)
 	err := c.call(ctx, "PUT", "/v1/tasks/projects/"+url.PathEscape(p.Name)+"/metadata", p, &out)
 	return out, err
 }
-func (c Client) SaveMilestone(ctx context.Context, m store.ProjectMilestone) (store.ProjectMilestone, error) {
+
+// CreateMilestone files a milestone of an existing project (POST /v1/milestones).
+func (c Client) CreateMilestone(ctx context.Context, m store.ProjectMilestone) (store.ProjectMilestone, error) {
 	var out store.ProjectMilestone
-	method, path := "POST", "/v1/milestones"
-	if m.ID > 0 {
-		method, path = "PUT", fmt.Sprintf("/v1/milestones/%d", m.ID)
-	}
-	err := c.call(ctx, method, path, m, &out)
+	err := c.call(ctx, "POST", "/v1/milestones", m, &out)
 	return out, err
+}
+
+// ListMilestones returns the milestones of project, or of every project when
+// project is "", with their task counts (GET /v1/milestones).
+func (c Client) ListMilestones(ctx context.Context, project string) ([]store.MilestoneSummary, error) {
+	var out struct {
+		Milestones []store.MilestoneSummary `json:"milestones"`
+	}
+	path := "/v1/milestones"
+	if project != "" {
+		path += "?" + url.Values{"project": {project}}.Encode()
+	}
+	err := c.call(ctx, "GET", path, nil, &out)
+	return out.Milestones, err
 }
 func (c Client) SetTaskMilestone(ctx context.Context, id int64, milestone *int64) (store.Task, error) {
 	var out store.Task
@@ -36,12 +48,6 @@ func (c Client) SetTaskMilestone(ctx context.Context, id int64, milestone *int64
 func (c Client) PatchProjectMetadata(ctx context.Context, name string, p store.ProjectMetadataPatch) (store.ProjectMetadata, error) {
 	var out store.ProjectMetadata
 	err := c.call(ctx, "PATCH", "/v1/tasks/projects/"+url.PathEscape(name)+"/metadata", p, &out)
-	return out, err
-}
-
-func (c Client) GetMilestone(ctx context.Context, id int64) (store.ProjectMilestone, error) {
-	var out store.ProjectMilestone
-	err := c.call(ctx, "GET", fmt.Sprintf("/v1/milestones/%d", id), nil, &out)
 	return out, err
 }
 
