@@ -47,7 +47,10 @@ func (s Server) projectMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonOut(w, http.StatusOK, p)
 }
-func (s Server) milestoneSave(w http.ResponseWriter, r *http.Request) {
+
+// milestoneCreate files a new milestone of an existing project. The id in the
+// body is not read: the store assigns it.
+func (s Server) milestoneCreate(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.auth(w, r); !ok {
 		return
 	}
@@ -56,23 +59,28 @@ func (s Server) milestoneSave(w http.ResponseWriter, r *http.Request) {
 		appErr(w, r, err)
 		return
 	}
-	if r.Method == http.MethodPut {
-		id, err := pathID(r, "milestone")
-		if err != nil || id < 1 {
-			writeError(w, http.StatusBadRequest, "invalid_context")
-			return
-		}
-		m.ID = id
-	} else {
-		m.ID = 0
-	}
-	m, err := s.Service.Store.SaveMilestone(r.Context(), m)
+	m, err := s.Service.Store.CreateMilestone(r.Context(), m)
 	if err != nil {
 		appErr(w, r, err)
 		return
 	}
 	jsonOut(w, http.StatusOK, m)
 }
+
+// milestonesList answers the milestones of ?project, or of every project when
+// it is absent, each with its task counts.
+func (s Server) milestonesList(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.auth(w, r); !ok {
+		return
+	}
+	ms, err := s.Service.Store.ListMilestones(r.Context(), r.URL.Query().Get("project"))
+	if err != nil {
+		appErr(w, r, err)
+		return
+	}
+	jsonOut(w, http.StatusOK, map[string]any{"milestones": ms})
+}
+
 func (s Server) taskMilestone(w http.ResponseWriter, r *http.Request) {
 	by, ok := s.auth(w, r)
 	if !ok {
@@ -96,23 +104,6 @@ func (s Server) taskMilestone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonOut(w, http.StatusOK, x)
-}
-
-func (s Server) milestoneGet(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.auth(w, r); !ok {
-		return
-	}
-	id, err := pathID(r, "milestone")
-	if err != nil || id < 1 {
-		writeError(w, http.StatusBadRequest, "invalid_context")
-		return
-	}
-	m, err := s.Service.Store.GetMilestone(r.Context(), id)
-	if err != nil {
-		appErr(w, r, err)
-		return
-	}
-	jsonOut(w, http.StatusOK, m)
 }
 
 func (s Server) milestonePatch(w http.ResponseWriter, r *http.Request) {
