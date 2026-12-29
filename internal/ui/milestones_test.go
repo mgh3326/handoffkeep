@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
+	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestMilestonesRefuseServicePrincipals(t *testing.T) {
@@ -45,6 +47,53 @@ func TestMilestoneDetailPageRejectsBadIDBeforeShell(t *testing.T) {
 		(&Handler{}).serveSubroute(rec, httptest.NewRequest(http.MethodGet, path, nil), "operator@example.com")
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: status=%d, want 400", path, rec.Code)
+		}
+	}
+}
+
+// The two good console paths serve the shell; the page reads the id itself.
+func TestMilestonePagesServeTheShell(t *testing.T) {
+	h := newAssetTestHandler(t, "")
+	list := httptest.NewRecorder()
+	h.shell(list, httptest.NewRequest(http.MethodGet, "/ui/milestones", nil))
+	if list.Code != http.StatusOK || !strings.Contains(list.Body.String(), `id="shell-root"`) {
+		t.Fatalf("/ui/milestones: status=%d, want the shell", list.Code)
+	}
+	detail := httptest.NewRecorder()
+	h.serveSubroute(detail, httptest.NewRequest(http.MethodGet, "/ui/milestones/12", nil), "operator@example.com")
+	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `id="shell-root"`) {
+		t.Fatalf("/ui/milestones/12: status=%d, want the shell", detail.Code)
+	}
+}
+
+// A store that cannot be used answers the shared store failure codes, never 200.
+func TestMilestonesStoreFailureIsServerSide(t *testing.T) {
+	_, dbURL := testdb.Schema(t, "ui_milestone_failure")
+	st, err := store.Open(context.Background(), dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	h := &Handler{store: st}
+	for name, call := range map[string]func(*httptest.ResponseRecorder){
+		"list": func(rec *httptest.ResponseRecorder) {
+			h.milestones(rec, httptest.NewRequest(http.MethodGet, "/ui/api/milestones", nil), operator)
+		},
+		"detail": func(rec *httptest.ResponseRecorder) {
+			h.milestoneDetail(rec, httptest.NewRequest(http.MethodGet, "/ui/api/milestones/12", nil), operator, "12")
+		},
+	} {
+		rec := httptest.NewRecorder()
+		call(rec)
+		var body map[string]string
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: body %q is not JSON: %v", name, rec.Body.String(), err)
+		}
+		switch {
+		case rec.Code == http.StatusInternalServerError && body["error"] == "internal_error":
+		case rec.Code == http.StatusServiceUnavailable && body["error"] == "store_unavailable":
+		default:
+			t.Fatalf("%s: status=%d body=%s, want 500 internal_error or 503 store_unavailable", name, rec.Code, rec.Body.String())
 		}
 	}
 }
