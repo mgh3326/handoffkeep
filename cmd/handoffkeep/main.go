@@ -2133,14 +2133,21 @@ func runMCP() error {
 // transaction each get a short line that names the request_id to look up in
 // the server log; every other error prints as it always has.
 func reportError(w io.Writer, err error) {
+	fmt.Fprintln(w, "handoffkeep:", errorText(err))
+}
+
+// errorText is the operator's text for a failed command, without the
+// "handoffkeep:" prefix. A store failure keeps the wording that says whether
+// anything was stored.
+func errorText(err error) string {
 	switch remote.ErrorCode(err) {
 	case remote.CodeStoreUnavailable:
-		fmt.Fprintf(w, "handoffkeep: hk database unavailable (request_id=%s)\n", remote.ErrorRequestID(err))
+		return fmt.Sprintf("hk database unavailable (request_id=%s)", remote.ErrorRequestID(err))
 	case remote.CodeStoreOutcomeUnknown:
-		fmt.Fprintf(w, "handoffkeep: hk database connection lost during the write; check whether it was stored before retrying (request_id=%s)\n", remote.ErrorRequestID(err))
+		return fmt.Sprintf("hk database connection lost during the write; check whether it was stored before retrying (request_id=%s)", remote.ErrorRequestID(err))
 	case remote.CodeStoreRetryable:
-		fmt.Fprintf(w, "handoffkeep: hk database busy, nothing stored; retry (request_id=%s)\n", remote.ErrorRequestID(err))
+		return fmt.Sprintf("hk database busy, nothing stored; retry (request_id=%s)", remote.ErrorRequestID(err))
 	default:
-		fmt.Fprintln(w, "handoffkeep:", err)
+		return err.Error()
 	}
 }

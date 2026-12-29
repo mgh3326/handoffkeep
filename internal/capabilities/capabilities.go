@@ -25,6 +25,10 @@ const (
 	// used to skip that lane's own answer notice (hk 5527). The CLI omits it on
 	// a server that does not list it, so the answer is still recorded.
 	FeatureDecisionRecordingLane = "decision_recording_lane"
+	// FeatureCreateMilestone is the create body's milestone_id field: the
+	// store files the task into that milestone (hk 11622). Without it an older
+	// server answers 200 and drops the field, so the CLI refuses first.
+	FeatureCreateMilestone = "create_milestone"
 )
 
 // Features lists every feature this build accepts. Every Feature constant above
@@ -37,4 +41,5 @@ var Features = []string{
 	FeatureDispositionProject,
 	FeatureDotsAnswerQuestion,
 	FeatureDecisionRecordingLane,
+	FeatureCreateMilestone,
 }

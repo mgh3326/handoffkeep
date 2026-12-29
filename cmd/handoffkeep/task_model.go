@@ -94,7 +94,10 @@ func taskModelCmd(args []string, out io.Writer) error {
 		}
 		return printJSON(out, result)
 	}
-	if (*to > 0) == *clear || fs.NArg() < 1 {
+	// Exactly one of --to <id> (an id that is set) and --clear. The presence
+	// map decides, so --to=0 is refused rather than read as unset.
+	toSet := present["to"]
+	if toSet == *clear || (toSet && *to < 1) || fs.NArg() < 1 {
 		return errors.New("usage: tasks milestone <task-id>... --to <milestone-id> | --clear")
 	}
 	// Every id is parsed before the first request, so a malformed one sends nothing.
@@ -117,9 +120,22 @@ func taskModelCmd(args []string, out io.Writer) error {
 	for _, id := range ids {
 		x, err := c.SetTaskMilestone(ctx, id, m)
 		if err != nil {
-			return fmt.Errorf("tasks milestone stopped at task %d after %d of %d set: %w", id, len(results), len(ids), err)
+			return &milestoneStopError{task: id, done: len(results), total: len(ids), cause: err}
 		}
 		results = append(results, x)
 	}
 	return printJSON(out, results)
+}
+
+// milestoneStopError is a bulk set that stopped at a refusal. It wraps nothing:
+// a wrapped server error would let reportError replace this whole line with
+// the cause's wording, which hides the task and the progress.
+type milestoneStopError struct {
+	task        int64
+	done, total int
+	cause       error
+}
+
+func (e *milestoneStopError) Error() string {
+	return fmt.Sprintf("tasks milestone stopped at task %d after %d of %d set: %s", e.task, e.done, e.total, errorText(e.cause))
 }
