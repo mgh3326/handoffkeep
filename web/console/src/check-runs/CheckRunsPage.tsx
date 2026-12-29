@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { usePoll } from "../shared/usePoll";
 import { formatMinuteKST, formatMinuteUTC } from "../shared/time";
 import { loadCheckRuns } from "./api";
+import { checkRunDuration } from "./duration";
 import type { CheckRun, CheckRunsResponse } from "./types";
 import "./check-runs.css";
 
@@ -12,9 +13,7 @@ function clock(iso: string): string {
 }
 
 function duration(run: CheckRun): string | null {
-  if (!run.ended_at) return null;
-  const minutes = Math.max(0, (Date.parse(run.ended_at) - Date.parse(run.started_at)) / 60_000);
-  return `${String(minutes)}분`;
+  return checkRunDuration(run.started_at, run.ended_at);
 }
 
 function RunRow({ run }: { run: CheckRun }) {
@@ -59,6 +58,7 @@ export function CheckRunsPage() {
     <main className="cr-root" aria-label="점검 실행">
       {header}
       {failed ? <p className="cr-notice" role="alert">갱신에 실패했습니다. 아래는 기준 시각 <time dateTime={data.as_of}>{clock(data.as_of)}</time>의 자료입니다.</p> : null}
+      {data.project ? <h2 className="cr-project-heading">프로젝트 {data.project}</h2> : null}
       {data.projects.length > 1 ? <nav className="cr-projects" aria-label="점검 실행 프로젝트">{data.projects.filter((name) => name !== data.project).map((name) => <a key={name} href={`/ui/check-runs?project=${encodeURIComponent(name)}`}>{name}</a>)}</nav> : null}
       {data.runs.length === 0 ? <p className="cr-empty">{data.projects.length === 0 ? "등록된 점검 실행이 없습니다." : "이 프로젝트의 점검 실행이 없습니다."}</p> : <ul className="cr-list">{data.runs.map((run) => <RunRow key={`${run.project}-${run.number}`} run={run} />)}</ul>}
     </main>

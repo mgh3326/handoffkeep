@@ -56,7 +56,7 @@ func TestCheckRunsAPIShapesDefaultAndLimit(t *testing.T) {
 	started := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
 	for i := int64(1); i <= 21; i++ {
 		in := store.CheckRunInput{StartedAt: started.Add(time.Duration(i) * time.Minute), Head: "abc123", Where: "made-up-host", Drives: []store.CheckDrive{{Name: "road", Verdict: "pass", Minutes: runMinutes(1.25)}}}
-		if _, err := f.st.AddCheckRun(ctx, "check-ui-a", &i, in, "tester"); err != nil {
+		if _, err := f.st.AddCheckRun(ctx, "check-ui-a", nil, in, "tester"); err != nil {
 			t.Fatal(err)
 		}
 	}

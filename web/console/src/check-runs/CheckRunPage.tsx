@@ -4,6 +4,7 @@ import { stateLabel } from "../shared/states";
 import { translationAction } from "../shared/translation";
 import { usePoll } from "../shared/usePoll";
 import { loadCheckRun } from "./api";
+import { checkRunDuration } from "./duration";
 import type { CheckDrive, CheckFigure, CheckRun } from "./types";
 import "./check-runs.css";
 
@@ -39,13 +40,13 @@ function FigureRow({ figure }: { figure: CheckFigure }) {
 }
 
 function RunDetail({ run }: { run: CheckRun }) {
-  const minutes = run.ended_at ? Math.max(0, (Date.parse(run.ended_at) - Date.parse(run.started_at)) / 60_000) : null;
+  const length = checkRunDuration(run.started_at, run.ended_at);
   const drives = [...run.drives].sort((a, b) => Number(b.verdict === "fail") - Number(a.verdict === "fail"));
   return <>
     <p className="cr-back"><a href={`/ui/check-runs?project=${encodeURIComponent(run.project)}`}>← {run.project} 점검 실행</a></p>
     <header className="cr-header cr-detail-header">
       <h1 className="cr-title">{run.number}차 점검</h1><p className="cr-project-name">프로젝트 {run.project}</p>
-      <p className="cr-run-meta"><time dateTime={run.started_at}>{clock(run.started_at)}</time>{run.ended_at ? <> – <time dateTime={run.ended_at}>{clock(run.ended_at)}</time></> : null}{minutes !== null ? ` · 소요 ${compact(minutes)}분` : ""}</p>
+      <p className="cr-run-meta"><time dateTime={run.started_at}>{clock(run.started_at)}</time>{run.ended_at ? <> – <time dateTime={run.ended_at}>{clock(run.ended_at)}</time></> : null}{length ? ` · 소요 ${length}` : ""}</p>
       <p className="cr-run-meta">위치 {run.where} · 커밋 {run.head}</p>
     </header>
     <section className="cr-section" aria-labelledby="cr-drives"><h2 className="cr-section-title" id="cr-drives">주행</h2>

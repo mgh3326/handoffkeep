@@ -37,6 +37,7 @@
   font-size: var(--hk-type-meta);
 }
 .cr-project-name { color: var(--hk-text-secondary); }
+.cr-project-heading { margin: 0; color: var(--hk-text-heading); font-size: var(--hk-type-section); font-weight: var(--hk-weight-strong); }
 .cr-list,
 .cr-figure-list { display: flex; flex-direction: column; gap: var(--hk-space-2); min-width: 0; margin: 0; padding: 0; list-style: none; }
 .cr-run,

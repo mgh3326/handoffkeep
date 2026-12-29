@@ -75,6 +75,23 @@ describe("shell router", () => {
     expect(currentNavLabel()).toBe("마일스톤");
   });
 
+  it.each([
+    ["/ui/check-runs?project=demo", "프로젝트 demo"],
+    ["/ui/check-runs/demo/12", "12차 점검"],
+  ])("%s renders its check run page under 점검 실행 and keeps the URL", async (path, heading) => {
+    const list = { as_of: "2026-12-30T03:00:00Z", projects: ["demo"], project: "demo", runs: [] };
+    const detail = { as_of: "2026-12-30T03:00:00Z", run: { project: "demo", number: 12, started_at: "2026-12-30T03:00:00Z", where: "made-up-host", head: "abc123", drives: [], findings: [], figures: [] } };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/ui/api/attention") return new Response(JSON.stringify(emptyAttention));
+      return new Response(JSON.stringify(url.includes("/12") ? detail : list));
+    }));
+    visit(path);
+    expect(await screen.findByRole("heading", { name: heading })).toBeTruthy();
+    expect(window.location.pathname + window.location.search).toBe(path);
+    expect(currentNavLabel()).toBe("점검 실행");
+  });
+
   it.each(["/ui/milestones/0", "/ui/milestones/x"])("%s is the moved page", (path) => {
     visit(path);
     expect(screen.getByText(/This page has moved/)).toBeTruthy();
