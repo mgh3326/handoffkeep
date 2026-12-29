@@ -422,6 +422,42 @@ func TestAttachRestoreArgumentErrorsMakeNoRequest(t *testing.T) {
 	requireUnchangedArchive(t, before, archiveSnapshot(t, root))
 }
 
+// openFIFOWriter returns a writer on fifo that is already connected. A blocking
+// open of a FIFO waits for a reader, so a test that opens the writer in a
+// goroutine can wait for ever if the restore has not opened its reader yet.
+// The helper holds a non-blocking reader (the gate) open first, so the writer's
+// open completes whatever the order of events. The caller closes the gate when
+// it is done with the writer's reader side; t.Cleanup closes it otherwise.
+func openFIFOWriter(t *testing.T, fifo string) (*os.File, func()) {
+	t.Helper()
+	gate, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	closeGate := func() { once.Do(func() { _ = gate.Close() }) }
+	t.Cleanup(closeGate)
+	type opened struct {
+		f   *os.File
+		err error
+	}
+	connected := make(chan opened, 1)
+	go func() {
+		f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
+		connected <- opened{f: f, err: err}
+	}()
+	select {
+	case got := <-connected:
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		return got.f, closeGate
+	case <-time.After(5 * time.Second):
+		t.Fatal("writer did not connect while a reader was open")
+		return nil, nil
+	}
+}
+
 func TestAttachRestoreReadTimeoutContinues(t *testing.T) {
 	blockedData := []byte("never written")
 	blockedSHA := restoreSHA(blockedData)
@@ -443,18 +479,10 @@ func TestAttachRestoreReadTimeoutContinues(t *testing.T) {
 	recorder := &restoreRecorder{replies: map[string]restoreReply{blockedSHA: {status: http.StatusGone, location: blockedPath}, nextSHA: {status: http.StatusGone, location: nextPath}}}
 	server := httptest.NewServer(http.HandlerFunc(recorder.handler))
 	defer server.Close()
-	writerReady := make(chan *os.File, 1)
-	go func() {
-		f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
-		if err == nil {
-			writerReady <- f
-		}
-	}()
+	writer, _ := openFIFOWriter(t, fifo)
+	defer writer.Close()
 	before := archiveSnapshot(t, root)
 	out, err := runRestore(t, server, root, []string{blockedSHA, nextSHA}, "--read-timeout", "30ms", "--apply")
-	if f, ok := <-writerReady; ok && f != nil {
-		_ = f.Close()
-	}
 	requireRestoreExitOne(t, err)
 	var sum attachmentarchive.RestoreSummary
 	if err := json.Unmarshal([]byte(out), &sum); err != nil {
@@ -485,19 +513,10 @@ func TestAttachRestoreBlockedManifestTimesOutAndContinues(t *testing.T) {
 	recorder := &restoreRecorder{replies: map[string]restoreReply{sha: {status: http.StatusGone, location: location}, hotSHA: {status: http.StatusOK}}}
 	server := httptest.NewServer(http.HandlerFunc(recorder.handler))
 	defer server.Close()
-	writerReady := make(chan *os.File, 1)
-	go func() {
-		f, err := os.OpenFile(manifestPath, os.O_WRONLY, 0)
-		if err == nil {
-			time.AfterFunc(100*time.Millisecond, func() { _ = f.Close() })
-			writerReady <- f
-		}
-	}()
+	writer, _ := openFIFOWriter(t, manifestPath)
+	defer writer.Close()
 	before := archiveSnapshot(t, root)
 	out, err := runRestore(t, server, root, []string{sha, hotSHA}, "--read-timeout", "30ms")
-	if f, ok := <-writerReady; ok && f != nil {
-		_ = f.Close()
-	}
 	requireRestoreExitOne(t, err)
 	var sum attachmentarchive.RestoreSummary
 	if err := json.Unmarshal([]byte(out), &sum); err != nil {
@@ -574,24 +593,27 @@ func TestAttachRestoreStopsAtManifestSizePlusOne(t *testing.T) {
 	recorder := &restoreRecorder{replies: map[string]restoreReply{sha: {status: http.StatusGone, location: location}}}
 	server := httptest.NewServer(http.HandlerFunc(recorder.handler))
 	defer server.Close()
+	writer, closeGate := openFIFOWriter(t, fifo)
 	writerDone := make(chan struct{})
 	go func() {
 		defer close(writerDone)
-		f, err := os.OpenFile(fifo, os.O_WRONLY, 0)
-		if err != nil {
-			return
-		}
-		defer f.Close()
+		defer writer.Close()
 		chunk := bytes.Repeat([]byte("x"), 1024)
 		for {
-			if _, err := f.Write(chunk); err != nil {
+			if _, err := writer.Write(chunk); err != nil {
 				return
 			}
 		}
 	}()
 	before := archiveSnapshot(t, root)
 	out, err := runRestore(t, server, root, []string{sha}, "--read-timeout", "1s")
-	<-writerDone
+	// The writer blocks on a full pipe until the gate closes; closing it ends the writer.
+	closeGate()
+	select {
+	case <-writerDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("writer stayed blocked after the restore returned and the gate closed")
+	}
 	requireRestoreExitOne(t, err)
 	var sum attachmentarchive.RestoreSummary
 	if err := json.Unmarshal([]byte(out), &sum); err != nil {

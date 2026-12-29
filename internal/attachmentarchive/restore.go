@@ -300,7 +300,7 @@ func readRootFile(ctx context.Context, root *os.Root, rel string, timeout time.D
 			_ = f.Close()
 			return
 		}
-		count, copyErr := io.Copy(dst, io.LimitReader(f, limit))
+		count, copyErr := io.Copy(dst, io.LimitReader(notReadyWaiter{ctx: readCtx, r: f}, limit))
 		closeErr := f.Close()
 		if copyErr == nil {
 			copyErr = closeErr
@@ -316,6 +316,9 @@ func readRootFile(ctx context.Context, root *os.Root, rel string, timeout time.D
 			_ = f.Close()
 			return 0, true, nil
 		case got := <-completed:
+			if errors.Is(got.err, context.DeadlineExceeded) {
+				return got.count, true, nil
+			}
 			return got.count, false, got.err
 		}
 	case got := <-completed:
@@ -323,6 +326,35 @@ func readRootFile(ctx context.Context, root *os.Root, rel string, timeout time.D
 			return got.count, true, nil
 		}
 		return got.count, false, got.err
+	}
+}
+
+// restoreNotReadyPoll is how often a read that is not ready is retried.
+const restoreNotReadyPoll = 10 * time.Millisecond
+
+// notReadyWaiter turns EAGAIN from a read into a wait. Darwin does not poll
+// FIFOs (Go issue 24164), so a non-blocking read of a FIFO with no data yet
+// fails with EAGAIN instead of waiting; the same happens for a file that is
+// not ready yet, such as one on a synced drive. The wait ends with the read's
+// context, so the caller's --read-timeout decides, not the first EAGAIN.
+type notReadyWaiter struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (w notReadyWaiter) Read(p []byte) (int, error) {
+	for {
+		n, err := w.r.Read(p)
+		if !errors.Is(err, syscall.EAGAIN) {
+			return n, err
+		}
+		timer := time.NewTimer(restoreNotReadyPoll)
+		select {
+		case <-w.ctx.Done():
+			timer.Stop()
+			return 0, w.ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
 
