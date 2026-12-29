@@ -172,16 +172,64 @@ func TestDotsNoteOnIntakeInTriage(t *testing.T) {
 	})
 }
 
-// TestDotsNoteNoneForDotsLaneTask: a dots comment on a task in lane dots
-// queues nothing, because dots_reply already queues its own notices there.
-func TestDotsNoteNoneForDotsLaneTask(t *testing.T) {
+// TestDotsNoteOnDotsLaneTask: a dots comment on a task in lane dots queues one
+// note like any other task. Only a discussion task is quiet.
+func TestDotsNoteOnDotsLaneTask(t *testing.T) {
 	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
 		dotsNoteProject(t, s, "dn-proj", "dn-design")
 		x, created, err := s.IntakeTask(t.Context(), IntakeInput{Source: "dots", SourceRef: "dn-dots-lane", Title: "dots lane request", Lane: "dots", Project: strPtr("dn-proj"), CreatedBy: "caller"})
 		if err != nil || !created {
 			t.Fatalf("dots lane task created=%v err=%v", created, err)
 		}
-		dotsNoteMCPComment(t, s, x.ID, DotsLabel, MCPServiceDots, "dn-dots-lane-1", "a comment in the dots lane")
+		c, _ := dotsNoteMCPComment(t, s, x.ID, DotsLabel, MCPServiceDots, "dn-dots-lane-1", "a comment in the dots lane")
+		rows := dotsNoteRows(t, s)
+		if len(rows) != 1 || rows[0].Lane != "dn-design" || rows[0].EventID != fmt.Sprintf("dots-comment-%d", c.ID) {
+			t.Fatalf("dots_note rows = %+v, want one to dn-design for comment %d", rows, c.ID)
+		}
+	})
+}
+
+// TestDotsNoteOnEachServiceRequest: a comment by each of the five services on
+// its own request queues exactly one note to the project's design lane, and
+// the text names that service.
+func TestDotsNoteOnEachServiceRequest(t *testing.T) {
+	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
+		dotsNoteProject(t, s, "dn-req-proj", "dn-req-design")
+		for _, service := range MCPServices() {
+			request, err := s.CreateDotsRequest(t.Context(), "caller", DotsRequestInput{
+				Title: "request for " + service, Body: "Please look at this.", RequesterLane: "caller",
+				Project: "dn-req-proj", TargetService: service, IdempotencyKey: "dn-req-" + service,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := len(dotsNoteRows(t, s))
+			c, _ := dotsNoteMCPComment(t, s, request.ID, service, service, "dn-req-comment-"+service, "a comment on my own request")
+			rows := dotsNoteRows(t, s)
+			if len(rows) != before+1 {
+				t.Fatalf("%s comment on its request: dots_note rows %d -> %d, want one more: %+v", service, before, len(rows), rows)
+			}
+			got := rows[len(rows)-1]
+			wantPrefix := fmt.Sprintf("[hk] %s note on hk %d ", service, request.ID)
+			if got.Lane != "dn-req-design" || got.EventID != fmt.Sprintf("dots-comment-%d", c.ID) || !strings.HasPrefix(got.Text, wantPrefix) {
+				t.Fatalf("%s note = %+v, want lane dn-req-design and text starting %q", service, got, wantPrefix)
+			}
+		}
+	})
+}
+
+// TestDotsNoteNoneForDiscussionTask: a comment by each of the five services on
+// a discussion task queues nothing.
+func TestDotsNoteNoneForDiscussionTask(t *testing.T) {
+	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
+		dotsNoteProject(t, s, "dn-disc-proj", "dn-disc-design")
+		x, created, err := s.IntakeTask(t.Context(), IntakeInput{Source: "chatgpt", SourceRef: "dn-discussion", Title: "discussion task", Discussion: true, Project: strPtr("dn-disc-proj"), CreatedBy: "caller"})
+		if err != nil || !created || x.Lane != LaneDiscussion {
+			t.Fatalf("discussion task lane=%q created=%v err=%v", x.Lane, created, err)
+		}
+		for _, service := range MCPServices() {
+			dotsNoteMCPComment(t, s, x.ID, service, service, "dn-disc-comment-"+service, "a comment on discussion")
+		}
 		if rows := dotsNoteRows(t, s); len(rows) != 0 {
 			t.Fatalf("dots_note rows = %+v, want none", rows)
 		}
@@ -333,4 +381,63 @@ func TestDotsNoteNoneForBearerIntake(t *testing.T) {
 			t.Fatalf("dots_note rows = %+v, want none", rows)
 		}
 	})
+}
+
+// startRequestAs starts a request run as service, the target the request names.
+func startRequestAs(t *testing.T, s *Store, taskID int64, service, key string) DotsReplyResult {
+	t.Helper()
+	current, found, err := s.GetTask(t.Context(), taskID)
+	if err != nil || !found {
+		t.Fatalf("task found=%v err=%v", found, err)
+	}
+	revision := current.UpdatedAt
+	got, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", service, DotsReplyInput{TaskID: taskID, Kind: "START", Body: "Starting", IdempotencyKey: key, ExpectedUpdatedAt: &revision})
+	if err != nil || got.RunToken == "" {
+		t.Fatalf("start as %s: result=%+v err=%v", service, got, err)
+	}
+	return got
+}
+
+// TestAgentReplyNotifiesByKindOnEachServiceRequest: an agent_reply of each kind
+// on each service's own request queues the notice of that kind to the requester,
+// as TestDotsReplyNotifiesRequesterByKind pins for dots, and no dots_note.
+func TestAgentReplyNotifiesByKindOnEachServiceRequest(t *testing.T) {
+	for _, tc := range []struct {
+		kind, outbox string
+	}{
+		{"RESULT", OutboxKindDotsReport},
+		{"QUESTION", OutboxKindDotsDecision},
+		{"BLOCKED", OutboxKindDotsBlocked},
+		{"PROGRESS", ""},
+	} {
+		for _, service := range MCPServices() {
+			t.Run(tc.kind+"/"+service, func(t *testing.T) {
+				s := schemaStore(t, "agent_reply_request")
+				task, err := s.CreateDotsRequest(t.Context(), "caller", DotsRequestInput{Title: "Research " + service, Body: "Investigate", RequesterLane: "requester", TargetService: service, IdempotencyKey: "agent-reply-" + service})
+				if err != nil {
+					t.Fatal(err)
+				}
+				started := startRequestAs(t, s, task.ID, service, "start-"+service)
+				notesBefore := notifyRows(t, s, "", OutboxKindDotsNote)
+				if _, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", service, DotsReplyInput{TaskID: task.ID, Kind: tc.kind, Body: "Need an answer", IdempotencyKey: "reply-key", RunToken: started.RunToken}); err != nil {
+					t.Fatal(err)
+				}
+				if notes := notifyRows(t, s, "", OutboxKindDotsNote); notes != notesBefore {
+					t.Fatalf("%s reply by %s queued %d dots_note rows, want none", tc.kind, service, notes-notesBefore)
+				}
+				if tc.outbox == "" {
+					if n := notifyRows(t, s, "requester", ""); n != 0 {
+						t.Fatalf("%s by %s sent %d lane events", tc.kind, service, n)
+					}
+					return
+				}
+				if n := notifyRows(t, s, "requester", tc.outbox); n != 1 {
+					t.Fatalf("%s by %s: %s rows=%d", tc.kind, service, tc.outbox, n)
+				}
+				if n := notifyRows(t, s, "requester", ""); n != 1 {
+					t.Fatalf("%s by %s: requester lane got %d events, want exactly one", tc.kind, service, n)
+				}
+			})
+		}
+	}
 }

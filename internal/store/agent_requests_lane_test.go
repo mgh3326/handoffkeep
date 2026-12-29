@@ -213,11 +213,12 @@ func agentRequestsNotesAndAttachments(t *testing.T, s *Store) {
 	oldDuet := previousReleaseInsert(t, s, "service-requests", MCPServiceDuet, "hk-notes-duet")
 	ids := []int64{filedUnnamed.ID, filedDots.ID, filedDuet.ID, oldDots, oldDuet}
 
+	// A comment on any request, whatever lane or target holds it, queues one note.
 	for i, id := range ids {
 		dotsNoteMCPComment(t, s, id, DotsLabel, MCPServiceDots, fmt.Sprintf("notes-%d", i), "a comment on a request")
 	}
-	if rows := dotsNoteRows(t, s); len(rows) != 0 {
-		t.Fatalf("dots_note rows on requests = %+v, want none", rows)
+	if rows := dotsNoteRows(t, s); len(rows) != len(ids) {
+		t.Fatalf("dots_note rows on requests = %+v, want one per request (%d)", rows, len(ids))
 	}
 	// An ordinary task in the same lane is noted as any other task.
 	plain, _, err := s.IntakeTask(ctx, IntakeInput{Source: "intake", SourceRef: "notes-plain", Title: "Ordinary work", Lane: LaneAgentRequests, CreatedBy: "caller"})
@@ -225,8 +226,8 @@ func agentRequestsNotesAndAttachments(t *testing.T, s *Store) {
 		t.Fatal(err)
 	}
 	dotsNoteMCPComment(t, s, plain.ID, DotsLabel, MCPServiceDots, "notes-plain", "a comment on ordinary work")
-	if rows := dotsNoteRows(t, s); len(rows) != 1 {
-		t.Fatalf("dots_note rows = %+v, want the ordinary task's one", rows)
+	if rows := dotsNoteRows(t, s); len(rows) != len(ids)+1 {
+		t.Fatalf("dots_note rows = %+v, want the requests' %d and the ordinary task's one", rows, len(ids))
 	}
 
 	for i, id := range ids {

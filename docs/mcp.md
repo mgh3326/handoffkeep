@@ -304,8 +304,9 @@ An Access identity becomes the principal `operator:<email>` with channel
   principal `operator:<email>` and channel `chatgpt` are recorded in the
   `mcp_write_audit` row and in the response, so the record reads as dots while
   the operator's own console writes keep `operator:<email>`. 에이전트 주체의 댓글은
-  작업 레인이 `dots` 또는 `discussion`일 때를 제외하고 소유 레인 `dots_note`를
-  큐에 넣습니다.
+  작업 레인이 `discussion`일 때를 제외하고 소유 레인 `dots_note`를
+  큐에 넣습니다. 요청(`agent-requests` 레인이나 `dots` 레인의 요청 포함)에
+  단 댓글도 같은 노트를 큐에 넣습니다.
 - `decision_answer` closes the request with actor `operator:<email>` and, on an
   ordinary request, provenance `operator_direct`. A request marked operator_only
   (`answer_policy` `operator_direct`, `human_only`, or a disposition item) closes
