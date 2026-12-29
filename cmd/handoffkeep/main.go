@@ -287,6 +287,9 @@ func tasksCmdE(args []string, out, errout io.Writer) error {
 	if args[0] == "owner" || args[0] == "owners" {
 		return taskOwnerCmd(args, out)
 	}
+	if args[0] == "check-run" || args[0] == "check-runs" {
+		return checkRunCmd(args, os.Stdin, out)
+	}
 	if args[0] == "milestone" || args[0] == "milestones" {
 		return taskModelCmd(args, out)
 	}

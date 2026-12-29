@@ -301,3 +301,21 @@ func TestCopyUpsertClause(t *testing.T) {
 		t.Errorf("mysql upsert = %q, want %q", got, want)
 	}
 }
+
+func TestCheckRunCopyDecimals(t *testing.T) {
+	check := func(value string) string {
+		body := `{"figures":[{"value":` + value + `}],"findings":[{"task":9007199254740993}]}`
+		v, err := canonicalCopyValue([]byte(body), "check_runs", "content", copyJSON, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(v)
+		if err != nil || !strings.Contains(string(data), "9007199254740993") {
+			t.Fatalf("%s %v", data, err)
+		}
+		return string(data)
+	}
+	if check("1e-30") != check("0."+strings.Repeat("0", 29)+"1") || check("1.0") != check("1") || check("9007199254740992") == check("9007199254740993") {
+		t.Fatal("decimal checksum mismatch")
+	}
+}

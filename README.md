@@ -702,6 +702,42 @@ links status [--task N]` (`GET /v1/yt/links/status`) reads the mode, the sweep,
 the links hk owns and the held ops; it changes nothing. The canary that must
 precede `on` is in `docs/youtrack-write-protocol.md` §Kind issue_links.
 
+## 프로젝트 점검 기록
+
+수치와 소요 시간은 JSON 숫자로 입력합니다. 서버가 숫자를 저장하고 다시 출력할 때 십진 값이 달라지면 해당 필드명을 표시하고 입력을 거절합니다.
+
+다음 예시를 `run.json`으로 저장합니다. `findings`에는 현재 서버에 있는 작업 번호를 씁니다.
+
+```json
+{
+  "started_at": "2026-12-30T02:47:00+09:00",
+  "ended_at": "2026-12-30T03:19:00+09:00",
+  "where": "mac-work, Unity 6000.7.1f1",
+  "head": "main 9defbfd44 + #1593 + #1590",
+  "drives": [
+    {"name": "도로 시험", "verdict": "pass", "minutes": 4.5},
+    {"name": "북쪽 대로", "verdict": "fail", "note": "한 항목 실패"}
+  ],
+  "findings": [{"task": 11649, "note": "드로 콜 700 초과"}],
+  "figures": [{"name": "북쪽 대로 최대 드로 콜", "value": 731, "unit": "draws", "limit": 700, "note": "1구간 4,212 m"}],
+  "note": "와이퍼 시험 통과"
+}
+```
+
+```sh
+handoffkeep tasks check-run add --project game --file run.json --number 4
+handoffkeep tasks check-runs --project game --limit 20
+handoffkeep tasks check-run show 4 --project game
+handoffkeep tasks check-run replace 4 --project game --file run.json
+handoffkeep tasks check-run due --project game --merges 10 --hours 6
+handoffkeep tasks check-run due --project game
+handoffkeep tasks check-run due --project game --off
+```
+
+첫 기록의 번호는 기본 1이며 직접 지정할 때는 1부터 2,147,483,647까지 허용합니다. 이후에는 `--number`를 생략합니다. `--file -`는 표준 입력을 읽습니다.
+시작 시각과 내용이 같으면 `created: false`와 기존 기록을 돌려줍니다. 수정할 때는 `replace`로 전체 파일을 보냅니다.
+목록은 번호가 큰 순으로 기본 20건, 최대 100건을 보여 줍니다. 지표별로 앞선 200건에서 같은 이름이 마지막으로 나온 실행을 찾아 단위가 같으면 `previous`, `previous_run`, `change`를 표시합니다. 주기 설정은 저장과 조회만 지원합니다.
+
 ## Documents and search
 
 `doc get <key>` fetches a document by key; `doc get --id <n>` fetches one by

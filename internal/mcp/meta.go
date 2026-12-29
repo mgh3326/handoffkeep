@@ -22,6 +22,11 @@ func registerMetaTools(s *gmcp.Server, o operatorTools) {
 		Annotations: readOnlyAnnotations(),
 	}, o.projectsList)
 	gmcp.AddTool(s, &gmcp.Tool{
+		Name:        "check_runs_list",
+		Description: "프로젝트의 점검 실행을 번호 내림차순으로 조회합니다. number를 지정하면 한 건만 반환합니다. 지표 변화와 연결된 작업의 현재 제목 및 상태를 포함합니다.",
+		Annotations: readOnlyAnnotations(),
+	}, o.checkRunsList)
+	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "milestones_list",
 		Description: "List the milestones of one project, or of every project when project is empty, each with its task counts: open (every state that is not settled, icebox included), blocked (the open tasks with an open blocker), merged and dropped. Each task is in exactly one of open, merged and dropped. Ordered by project, then unfinished before finished, then sort_order and id. Read-only.",
 		Annotations: readOnlyAnnotations(),

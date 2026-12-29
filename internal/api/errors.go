@@ -123,6 +123,10 @@ var errorRules = []errorRule{
 	{store.ErrDispositionStale, http.StatusConflict, "disposition_stale", false},
 	{store.ErrTaskNotFound, http.StatusNotFound, "not_found", false},
 	{store.ErrProjectNotFound, http.StatusNotFound, "project_not_found", false},
+	{store.ErrCheckRunInvalid, http.StatusBadRequest, "invalid_check_run", true},
+	{store.ErrCheckRunConflict, http.StatusConflict, "check_run_conflict", true},
+	{store.ErrCheckRunNotFound, http.StatusNotFound, "check_run_not_found", false},
+	{store.ErrFindingTaskNotFound, http.StatusNotFound, "finding_task_not_found", true},
 	{store.ErrMilestoneNotFound, http.StatusNotFound, "milestone_not_found", false},
 	{store.ErrMilestoneProject, http.StatusBadRequest, "milestone_project", false},
 	{store.ErrTaskTerminal, http.StatusConflict, "task_terminal", false},
@@ -264,7 +268,12 @@ func AnswerError(r *http.Request, e error) (answer ErrorAnswer, known bool) {
 		return answer, true
 	}
 	if p, ok := guard.SecretPattern(e); ok {
-		return detailed(http.StatusBadRequest, map[string]any{"error": "secret_like_content", "pattern": p})
+		body := map[string]any{"error": "secret_like_content", "pattern": p}
+		var refusal *store.CheckRunSecretError
+		if errors.As(e, &refusal) {
+			body["field"] = refusal.Field
+		}
+		return detailed(http.StatusBadRequest, body)
 	}
 	if outcome := classifyStoreFailure(e); outcome != storeNone {
 		return storeFailureAnswer(r, outcome), true

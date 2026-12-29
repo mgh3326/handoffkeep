@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/url"
 	"slices"
 	"sort"
@@ -108,6 +109,8 @@ var copyTableRegistry = []copyTableSpec{
 	// The tasks area (hk 5074). Parents before children: foreign keys stay
 	// enforced on both targets. tasks refers to itself and to project_milestones.
 	{name: "task_projects", upsert: true, columns: strings.Fields("name created_by created_at status start_at target_at design_lane"), order: []string{"name"}, bounds: map[string]int{"name": 128}},
+	{name: "check_runs", columns: strings.Fields("project run_number started_at content updated_by updated_at"), order: []string{"project", "run_number"}, bounds: map[string]int{"project": 128, "started_at": 40}},
+	{name: "check_run_due", columns: strings.Fields("project due_merges due_hours notified_run updated_by"), order: []string{"project"}, bounds: map[string]int{"project": 128}},
 	{name: "project_milestones", serial: true, columns: strings.Fields("id project name description target_at status sort_order"), order: []string{"id"}, bounds: map[string]int{"project": 128}},
 	{name: "project_owner_events", serial: true, columns: strings.Fields("id project previous_lane design_lane actor note created_at"), order: []string{"id"}, bounds: map[string]int{"project": 128}},
 	{name: "relay_events", serial: true, columns: strings.Fields("id kind job_id epoch owner_lane machine pane_id report_path report_last_line question pr head reason event_id text event_time received_at delivered_at delivered_to attempts"), order: []string{"id"}, bounds: map[string]int{"kind": 32, "job_id": 128, "owner_lane": 255, "event_id": 256}},
@@ -652,6 +655,41 @@ func checksumRowHashes(rowHashes [][sha256.Size]byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// PostgreSQL JSONB expands exponents, MySQL may print them. Use exact
+// numbers only for the check-run checksum; the copied payload stays intact.
+func checkRunChecksumJSON(value any) (any, error) {
+	switch v := value.(type) {
+	case json.Number:
+		r, ok := new(big.Rat).SetString(v.String())
+		if !ok {
+			return nil, fmt.Errorf("invalid check run number")
+		}
+		// The denominator divides 10^scale. Its bit length bounds that scale.
+		// Trim fractional zeros only, preserving every digit of integer task IDs.
+		if r.IsInt() {
+			return json.Number(r.Num().String()), nil
+		}
+		return json.Number(strings.TrimRight(r.FloatString(r.Denom().BitLen()), "0")), nil
+	case map[string]any:
+		for k, item := range v {
+			normalized, err := checkRunChecksumJSON(item)
+			if err != nil {
+				return nil, err
+			}
+			v[k] = normalized
+		}
+	case []any:
+		for i, item := range v {
+			normalized, err := checkRunChecksumJSON(item)
+			if err != nil {
+				return nil, err
+			}
+			v[i] = normalized
+		}
+	}
+	return value, nil
+}
+
 func canonicalCopyValue(v any, table, column string, kind copyValueKind, mysqlSource bool) (any, error) {
 	if isCopyArrayColumn(table, column) {
 		var refs []string
@@ -670,6 +708,15 @@ func canonicalCopyValue(v any, table, column string, kind copyValueKind, mysqlSo
 	value, err := normalizeCopyValue(v, kind)
 	if err != nil {
 		return nil, err
+	}
+	if kind == copyJSON && table == "check_runs" && column == "content" && value != nil {
+		dec := json.NewDecoder(bytes.NewReader(value.(json.RawMessage)))
+		dec.UseNumber()
+		var content any
+		if err := dec.Decode(&content); err != nil {
+			return nil, err
+		}
+		return checkRunChecksumJSON(content)
 	}
 	if kind == copyTime {
 		if t, ok := value.(time.Time); ok {
