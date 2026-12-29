@@ -63,6 +63,7 @@ describe("CheckRunsPage", () => {
     const first = await screen.findByRole("link", { name: /4차 점검/ });
     expect(first.getAttribute("href")).toBe("/ui/check-runs/demo-project/4");
     expect(within(first).getByText("통과 1 / 1")).toBeTruthy();
+    expect(within(first).getByText("소요 5분")).toBeTruthy();
     expect(within(first).getByText("발견 0건")).toBeTruthy();
     const second = screen.getByRole("link", { name: /3차 점검/ });
     expect(within(second).getByText("실패한 주행 있음 · 한도 초과 수치 1개")).toBeTruthy();

@@ -13,8 +13,8 @@ function clock(iso: string): string {
 
 function duration(run: CheckRun): string | null {
   if (!run.ended_at) return null;
-  const minutes = Math.max(0, Math.round((Date.parse(run.ended_at) - Date.parse(run.started_at)) / 60_000));
-  return `${minutes}분`;
+  const minutes = Math.max(0, (Date.parse(run.ended_at) - Date.parse(run.started_at)) / 60_000);
+  return `${String(minutes)}분`;
 }
 
 function RunRow({ run }: { run: CheckRun }) {
