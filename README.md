@@ -416,6 +416,33 @@ unless `--dry-run=false` is given.
 Schema version 34 adds the `source_event` kind for events
 recorded with `applied=false`, so they never read as transitions.
 
+### Finished research tasks
+
+A research task whose job ended with a report and no pull request has nothing
+else that closes it, so `serve` completes it. A worker runs every 5 minutes,
+closes at most 50 tasks a pass and logs `task_close.completed task_id= job_id=`
+for each. A task is completed when every row holds; otherwise it is left as it
+is, with no event and no notice.
+
+| # | Condition |
+|---|---|
+| 1 | kind `research`, state `researching` or `developing`, not archived (hk has no task archive), source is not `dots`, close rule is not `explicit` |
+| 2 | `refs.job_id` names a job of this task whose state is `completed` and whose role is not `consult`, with `ended_at`, `report_doc` and `report_sha256` all set |
+| 3 | no other job of the task is `claimed` or `spawned`, whatever its role |
+| 4 | no change is linked to the task by any relation, and `refs.pr` is empty |
+| 5 | the automatic close gate gives no reason to wait, no decision request of the task is open, and the task has no open wait (a hand wait, or a `blocks`, spawn start, failed spawn or order wait that `waits` lists) |
+| 6 | every sub-task, if there is any, is settled |
+| 7 | at least one hour has passed since the latest of the job's `ended_at`, the newest task comment and the newest applied task event, so work by hand restarts the hour |
+| 8 | this job has never completed this task before, so a reopened task stays open |
+
+The close is the normal transition to `completed`, with `hk:doc <report_doc>` as
+its evidence and one `hk.task_close` event whose `source_ref` is
+`job_ended/<job_id>`. The same transaction queues one `task_drift` notice to the
+task's lane, or to the project's owner lane when the task has none. To undo it,
+run `handoffkeep tasks reopen <id> --reason <why>`; the same job does not close
+the task again. A job claim for a task waits for the lock the close holds, so no
+job is claimed between the check and the close.
+
 ### Desk ledger and project status updates
 
 `GET /v1/ledger?consumer=<name>` (`handoffkeep ledger [--consumer desk]

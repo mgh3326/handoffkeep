@@ -41,7 +41,10 @@ package store
 //     CreateTaskChecked, EmitTicketSet) holds this lock first for that
 //     reason (TestLockOrderRelationEndpointsVersusRelationWrite). UpdateJob, AppendRelayEvent (an event that
 //     answers or ends a decision: relayTouchesDecisions) and PutDocument
-//     (deploy records) take it first for that reason. Taking it again in the
+//     (deploy records) take it first for that reason. ClaimJob takes it for a
+//     job bound to a task, though it locks no row: the close of a finished
+//     research task (task_close.go) must see that no job was claimed, and jobs
+//     has no foreign key to tasks. Taking it again in the
 //     same transaction (applyJobRoleTx, applyDeployRecordTx) is a no-op:
 //     advisory locks are re-entrant.
 //
@@ -166,7 +169,9 @@ package store
 //     lock from levels 2-5, with exceptions: ReplyDots takes level 2, then
 //     taskCommentInsertLock, then the task row; RelaneTask takes
 //     coreTaskMutationLock, then taskCommentInsertLock, then the task row so
-//     its lane change and issue step serialize with comment inserts;
+//     its lane change and issue step serialize with comment inserts, and the
+//     close of a finished research task (task_close.go) takes the same three in
+//     the same order so no comment commits under its decision;
 //     MCP task lane updates take the same lock before their task row.
 //     CreateTaskComment takes the comment lock first and reaches the task row
 //     only through the foreign key's KEY SHARE, so it cannot wait on level 2

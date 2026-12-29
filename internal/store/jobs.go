@@ -607,7 +607,10 @@ func (s *Store) ClaimJob(ctx context.Context, j Job) (Job, bool, error) {
 	}
 	j.CreatedAt, j.UpdatedAt = now, now
 	if s.dialect == mysqlDialect {
-		_, err := s.db().Exec(ctx, `INSERT INTO jobs(job_id,task_id,host,state,role,label,family,profile,model,pool,owner_lane,parent_lane,parent_job,pane_id,worktree,report_doc,result,created_by,created_at,updated_at,claimed_at) VALUES(?,?,?, 'claimed','','','','','','','','','','',NULL,'',NULL,?,?,?,?)`, j.JobID, j.TaskID, j.Host, j.CreatedBy, now, now, j.ClaimedAt)
+		err := s.claimInsert(ctx, j.TaskID, func(tx transaction) error {
+			_, err := tx.Exec(ctx, `INSERT INTO jobs(job_id,task_id,host,state,role,label,family,profile,model,pool,owner_lane,parent_lane,parent_job,pane_id,worktree,report_doc,result,created_by,created_at,updated_at,claimed_at) VALUES(?,?,?, 'claimed','','','','','','','','','','',NULL,'',NULL,?,?,?,?)`, j.JobID, j.TaskID, j.Host, j.CreatedBy, now, now, j.ClaimedAt)
+			return err
+		})
 		if err == nil {
 			stored, found, e := s.GetJob(ctx, j.JobID)
 			return stored, found, e
@@ -627,10 +630,14 @@ func (s *Store) ClaimJob(ctx context.Context, j Job) (Job, bool, error) {
 		}
 		return existing, false, nil
 	}
-	stored, err := scanJob(s.pool.QueryRow(ctx,
-		`INSERT INTO jobs(job_id,task_id,host,state,role,label,family,profile,model,pool,owner_lane,parent_lane,parent_job,pane_id,worktree,report_doc,result,created_by,created_at,updated_at,claimed_at) VALUES($1,$2,$3,'claimed','','','','','','','','','','',NULL,'',NULL,$4,$5,$5,$6)
+	var stored Job
+	err := s.claimInsert(ctx, j.TaskID, func(tx transaction) (err error) {
+		stored, err = scanJob(tx.QueryRow(ctx,
+			`INSERT INTO jobs(job_id,task_id,host,state,role,label,family,profile,model,pool,owner_lane,parent_lane,parent_job,pane_id,worktree,report_doc,result,created_by,created_at,updated_at,claimed_at) VALUES($1,$2,$3,'claimed','','','','','','','','','','',NULL,'',NULL,$4,$5,$5,$6)
 		 ON CONFLICT (job_id) DO NOTHING RETURNING `+jobColumns,
-		j.JobID, j.TaskID, j.Host, j.CreatedBy, now, j.ClaimedAt))
+			j.JobID, j.TaskID, j.Host, j.CreatedBy, now, j.ClaimedAt))
+		return err
+	})
 	if err == nil {
 		return stored, true, nil
 	}
@@ -648,6 +655,30 @@ func (s *Store) ClaimJob(ctx context.Context, j Job) (Job, bool, error) {
 		return existing, false, ErrJobIDTaken
 	}
 	return existing, false, nil
+}
+
+// claimInsert runs a claim's insert in its own transaction. A claim that binds
+// a task takes the task-mutation lock first (lockorder.go): jobs has no foreign
+// key to tasks, so this is what keeps a claim from landing between the server's
+// check for a live job and its close of the task (task_close.go).
+func (s *Store) claimInsert(ctx context.Context, taskID *int64, insert func(transaction) error) error {
+	return s.retryTx(ctx, func() error {
+		tx, release, err := s.begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+		defer tx.Rollback(ctx)
+		if taskID != nil {
+			if err := s.lockTx(ctx, tx, flowTaskMutationLockID); err != nil {
+				return err
+			}
+		}
+		if err := insert(tx); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
 }
 
 func sameTaskID(a, b *int64) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
