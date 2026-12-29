@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -79,7 +80,7 @@ type DotsRequestInput struct {
 	// task references in the same transaction as the request; the request's
 	// binding is unchanged. Each key must name a stored document.
 	DocKeys []string `json:"docs,omitempty"`
-	// TargetService is supplied only by store callers.
+	// TargetService is supplied only by store callers. Empty is dots.
 	TargetService string `json:"-"`
 }
 
@@ -130,9 +131,9 @@ func (s *Store) CreateDotsRequest(ctx context.Context, by string, in DotsRequest
 }
 
 type preparedDotsRequest struct {
-	input                                      DotsRequestInput
-	item                                       triageItem
-	taskLane, requesterLane, sourceRef, digest string
+	input                            DotsRequestInput
+	item                             triageItem
+	requesterLane, sourceRef, digest string
 	// agentSend is set only by CreateAgentRequest: the sending service is
 	// recorded in tasks.created_by as agent:<service>, the second-hop, rate
 	// and open-request limits are enforced, and the owner-lane notice and MCP
@@ -147,14 +148,9 @@ func keyedDotsRequestSourceRef(key string) string {
 }
 
 func prepareDotsRequest(by, keyScope string, in DotsRequestInput, laneInDigest bool) (preparedDotsRequest, error) {
-	taskLane := "dots"
-	if in.TargetService != "" {
-		if !ValidMCPService(in.TargetService) {
-			return preparedDotsRequest{}, dotsRequestInvalid("invalid target service")
-		}
-		if in.TargetService != "dots" {
-			taskLane = "service-requests"
-		}
+	in.TargetService = cmp.Or(in.TargetService, MCPServiceDots)
+	if !ValidMCPService(in.TargetService) {
+		return preparedDotsRequest{}, dotsRequestInvalid("invalid target service")
 	}
 	lane := in.RequesterLane
 	if lane == "" {
@@ -256,7 +252,7 @@ func prepareDotsRequest(by, keyScope string, in DotsRequestInput, laneInDigest b
 		sourceRef = "hk-" + hex.EncodeToString(key[:])
 	}
 	return preparedDotsRequest{
-		input: in, item: item, taskLane: taskLane, requesterLane: lane,
+		input: in, item: item, requesterLane: lane,
 		sourceRef: sourceRef, digest: requestDigest,
 	}, nil
 }
@@ -282,7 +278,8 @@ func (s *Store) checkDotsRequestReplayTx(ctx context.Context, tx transaction, ex
 	if err != nil {
 		return err
 	}
-	if !issued || original != request.digest || deref(existing.TargetService) != request.input.TargetService {
+	// A request with no target is dots': the previous release stored none.
+	if !issued || original != request.digest || cmp.Or(deref(existing.TargetService), MCPServiceDots) != request.input.TargetService {
 		return dotsRequestInvalid("idempotency key was already used with different input")
 	}
 	return nil
@@ -311,7 +308,7 @@ func (s *Store) createDotsRequestTx(ctx context.Context, tx transaction, by stri
 			return Task{}, false, err
 		}
 	}
-	x, err := insertTriageTaskTx(ctx, tx, request.item, "dots", sourceRef, request.taskLane, nil, by, time.Now().UTC())
+	x, err := insertTriageTaskTx(ctx, tx, request.item, "dots", sourceRef, LaneAgentRequests, nil, by, time.Now().UTC())
 	if err != nil {
 		return Task{}, false, err
 	}
@@ -329,8 +326,8 @@ func (s *Store) createDotsRequestTx(ctx context.Context, tx transaction, by stri
 	if err := s.enqueueYTIssueTx(ctx, tx, x); err != nil {
 		return Task{}, false, err
 	}
-	if err = s.updateTaskReturningCore(ctx, tx, &x, x.ID, `UPDATE tasks SET state=$2,parent_lane=$3,started_triage_at=NULL,target_service=$4 WHERE id=$1 RETURNING `, []any{x.ID, StateBacklog, request.requesterLane, nullIfEmpty(in.TargetService)},
-		`UPDATE tasks SET state=?,parent_lane=?,started_triage_at=NULL,target_service=? WHERE id=?`, []any{StateBacklog, request.requesterLane, nullIfEmpty(in.TargetService), x.ID}); err != nil {
+	if err = s.updateTaskReturningCore(ctx, tx, &x, x.ID, `UPDATE tasks SET state=$2,parent_lane=$3,started_triage_at=NULL,target_service=$4 WHERE id=$1 RETURNING `, []any{x.ID, StateBacklog, request.requesterLane, in.TargetService},
+		`UPDATE tasks SET state=?,parent_lane=?,started_triage_at=NULL,target_service=? WHERE id=?`, []any{StateBacklog, request.requesterLane, in.TargetService, x.ID}); err != nil {
 		return Task{}, false, err
 	}
 	if len(in.Options) > 0 {
@@ -383,7 +380,9 @@ func IsHKDotsRequest(task Task) bool {
 	return task.Source == "dots" && strings.HasPrefix(task.SourceRef, "hk-")
 }
 
-// serviceRequestTarget classifies targeted and legacy service requests.
+// serviceRequestTarget says whose a request is: its target. The one request
+// without a target that is somebody's is the previous release's row in lane
+// dots, which is dots'.
 func serviceRequestTarget(x Task) (string, bool) {
 	if IsHKDotsRequest(x) {
 		if x.TargetService != nil {

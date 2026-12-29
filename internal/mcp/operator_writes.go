@@ -66,7 +66,7 @@ type taskUpdateInput struct {
 	ExpectedUpdatedAt string `json:"expected_updated_at" jsonschema:"Required. RFC3339 timestamp with a timezone offset copied from updated_at read by task_show or task_get; a task changed since answers revision_conflict. Example: 2026-12-20T09:30:00Z."`
 	IdempotencyKey    string `json:"idempotency_key" jsonschema:"Required. Client-chosen idempotency key of at most 128 bytes with no NUL byte; the same key returns the first call result. Example: update-1."`
 	State             string `json:"state,omitempty" jsonschema:"Optional; at least one of state, lane, priority or close_rule is required. New task state; allowed values: triage, backlog, unstarted, researching, developing, reviewing, merged, deployed, completed, dropped, duplicate, icebox. Example: developing."`
-	Lane              string `json:"lane,omitempty" jsonschema:"Optional; at least one of state, lane, priority or close_rule is required. New lane name. Example: dots."`
+	Lane              string `json:"lane,omitempty" jsonschema:"Optional; at least one of state, lane, priority or close_rule is required. New lane name. Example: handoffkeep-design."`
 	Priority          *int   `json:"priority,omitempty" jsonschema:"Optional; at least one of state, lane, priority or close_rule is required. New priority integer from 0 to 2147483647. Example: 2."`
 	CloseRule         string `json:"close_rule,omitempty" jsonschema:"Optional; at least one of state, lane, priority or close_rule is required. How the task closes; allowed values: auto or explicit. Example: auto."`
 	Note              string `json:"note,omitempty" jsonschema:"Optional. Note recorded on each state, lane, priority or close_rule event; secret-like text is refused."`

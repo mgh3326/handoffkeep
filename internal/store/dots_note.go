@@ -113,7 +113,8 @@ func dotsNoteOwnerTx(ctx context.Context, tx transaction, project *string) (stri
 }
 
 // queueDotsCommentNoteTx queues an MCP service comment note inside the write's
-// transaction. For tasks in lane dots, dots_reply queues its own notices.
+// transaction. A request queues none: dots_reply queues its own notices. Lane
+// dots stays quiet for any task, as before requests moved to their own lane.
 //
 // Comments written through dots_reply and the decision answers never reach
 // this function: they insert their comments through their own paths and queue
@@ -129,7 +130,7 @@ func queueDotsCommentNoteTx(ctx context.Context, tx transaction, service string,
 	if err != nil {
 		return err
 	}
-	if task.Lane == "dots" || task.Lane == LaneDiscussion {
+	if _, request := serviceRequestTarget(task); request || task.Lane == "dots" || task.Lane == LaneDiscussion {
 		return nil
 	}
 	lane, err := dotsNoteOwnerTx(ctx, tx, task.Project)

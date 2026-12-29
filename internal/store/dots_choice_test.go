@@ -303,7 +303,7 @@ func TestDotsChoiceRefusedAtCreation(t *testing.T) {
 		})
 	}
 	var tasks int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE lane='dots'`).Scan(&tasks); err != nil || tasks != 0 {
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE source='dots'`).Scan(&tasks); err != nil || tasks != 0 {
 		t.Fatalf("refused declarations filed %d tasks err=%v", tasks, err)
 	}
 }

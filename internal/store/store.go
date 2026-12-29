@@ -3074,7 +3074,9 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 		return Task{}, false, err
 	}
 
-	if _, isServiceRequest := serviceRequestTarget(x); isServiceRequest {
+	// No request leaves the shared lane, one a previous release moved there
+	// without a target included.
+	if _, isServiceRequest := serviceRequestTarget(x); isServiceRequest || (x.Lane == LaneAgentRequests && IsHKDotsRequest(x)) {
 		if x.TargetService != nil {
 			return Task{}, false, ErrServiceRequestConflict
 		}
@@ -3095,6 +3097,18 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 	if to == LaneDiscussion {
 		return Task{}, false, checkDiscussionLane(LaneDiscussion)
 	}
+	target := x.TargetService
+	if to == LaneAgentRequests {
+		if !IsHKDotsRequest(x) {
+			return Task{}, false, ErrServiceRequestConflict
+		}
+		// The only request that can be outside the lane has no target: it was
+		// dots' before it was moved by hand, and is dots' again here.
+		if target == nil {
+			dots := MCPServiceDots
+			target = &dots
+		}
+	}
 	if !allowNewLane {
 		known, err := knownTaskLanesTx(ctx, tx, to)
 		if err != nil {
@@ -3107,8 +3121,8 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 	from := x.Lane
 	x.UpdatedAt = time.Now().UTC()
 	if err = s.updateTaskReturningCore(ctx, tx, &x, id,
-		`UPDATE tasks SET lane=$2,updated_at=$3 WHERE id=$1 RETURNING `, []any{id, to, x.UpdatedAt},
-		`UPDATE tasks SET lane=?,updated_at=? WHERE id=?`, []any{to, x.UpdatedAt, id}); err != nil {
+		`UPDATE tasks SET lane=$2,updated_at=$3,target_service=$4 WHERE id=$1 RETURNING `, []any{id, to, x.UpdatedAt, target},
+		`UPDATE tasks SET lane=?,updated_at=?,target_service=? WHERE id=?`, []any{to, x.UpdatedAt, target, id}); err != nil {
 		return Task{}, false, err
 	}
 	if from == LaneDiscussion {

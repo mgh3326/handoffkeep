@@ -211,6 +211,15 @@ func mysqlUnlessCheckLists(name, value, stmt string) string {
 	return strings.Join([]string{"", "check_lists", name, value, stmt}, mysqlGuardSep)
 }
 
+// mysqlSynced runs a data step on table in one transaction that carries a sync
+// token, so the rows its triggers add to sync_log get their sync_ids with the change.
+// An autocommit write to a synced table fails: sync_log.txn is NOT NULL. The
+// statement runs again after a restart, so it must match nothing the second
+// time.
+func mysqlSynced(table, stmt string) string {
+	return strings.Join([]string{"", "synced", table, table, stmt}, mysqlGuardSep)
+}
+
 // mysqlRequireEmpty is a refusal, not a conditional: the step fails with the
 // table's name and row count while the table holds any row, and passes when it
 // is empty or absent (requireMySQLEmpty). It has no statement of its own.
@@ -237,6 +246,13 @@ func execMySQLStep(ctx context.Context, conn *sql.Conn, step string) error {
 	}
 	if kind == "require_empty" {
 		return requireMySQLEmpty(ctx, conn, table)
+	}
+	if kind == "synced" {
+		defer func() { _, _ = conn.ExecContext(context.Background(), `SET @hk_txn = NULL`) }()
+		return mysqlWriteTransactionOnce(ctx, conn, func(tx transaction) error {
+			_, err := tx.Exec(ctx, stmt)
+			return err
+		})
 	}
 	var query string
 	switch kind {

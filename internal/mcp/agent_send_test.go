@@ -160,7 +160,7 @@ func TestAgentSendFilesRequestForTargetService(t *testing.T) {
 	}
 	out := callTool[agentSendOut](t, sender, "agent_send", args)
 	if out.TaskID < 1 || out.TargetService != store.MCPServiceDuet || out.RequesterService != store.MCPServiceDots ||
-		out.RequesterLane != design || out.Lane != "service-requests" || out.Replayed {
+		out.RequesterLane != design || out.Lane != store.LaneAgentRequests || out.Replayed {
 		t.Fatalf("agent_send result = %+v", out)
 	}
 

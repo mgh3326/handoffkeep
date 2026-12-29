@@ -13,7 +13,7 @@ import (
 // sets them: a migration that replaces them moves this test to its constants.
 func TestTargetServiceCheckLabels(t *testing.T) {
 	for name, check := range map[string]string{
-		"tasks":       tasksTargetServiceGeminiCheck,
+		"tasks":       tasksTargetServiceAgentRequestsCheck,
 		"task_orders": taskOrdersTargetServiceGeminiCheck,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -63,31 +63,32 @@ func targetServiceCase(t *testing.T, s *Store) {
 		t.Fatalf("invalid writes left %d tasks and %d orders", tasks, orders)
 	}
 
-	for _, tc := range []struct{ target, lane, other string }{
-		{"", "dots", "dots"},
-		{"dots", "dots", ""},
-		{"duet", "service-requests", "muse"},
-		{"gemini", "service-requests", "duet"},
+	// An order without a target stays without one; its request would be dots'.
+	for _, tc := range []struct{ target, stored, otherRequest, otherOrder string }{
+		{"", "dots", "muse", "dots"},
+		{"dots", "dots", "muse", ""},
+		{"duet", "duet", "muse", "muse"},
+		{"gemini", "gemini", "duet", "duet"},
 	} {
-		t.Run(tc.lane+"/"+tc.target, func(t *testing.T) {
+		t.Run("target "+tc.target, func(t *testing.T) {
 			request.IdempotencyKey, request.TargetService = "request-"+tc.target, tc.target
 			order.Key, order.TargetService = "order-"+tc.target, tc.target
 
 			task, err := s.CreateDotsRequest(ctx, "caller", request)
-			if err != nil || task.Lane != tc.lane {
-				t.Fatalf("create request: lane = %q, want %q, err = %v", task.Lane, tc.lane, err)
+			if err != nil || task.Lane != LaneAgentRequests {
+				t.Fatalf("create request: lane = %q, want %q, err = %v", task.Lane, LaneAgentRequests, err)
 			}
-			checkTargetServiceJSON(t, task, task.TargetService, tc.target)
+			checkTargetServiceJSON(t, task, task.TargetService, tc.stored)
 			stored, found, err := s.GetTask(ctx, task.ID)
 			if err != nil || !found {
 				t.Fatalf("read request: found = %v, err = %v", found, err)
 			}
-			checkTargetServiceJSON(t, stored, stored.TargetService, tc.target)
+			checkTargetServiceJSON(t, stored, stored.TargetService, tc.stored)
 			replayed, err := s.CreateDotsRequest(ctx, "caller", request)
 			if err != nil || replayed.ID != task.ID {
 				t.Fatalf("replay request: id = %d, want %d, err = %v", replayed.ID, task.ID, err)
 			}
-			request.TargetService = tc.other
+			request.TargetService = tc.otherRequest
 			if _, err := s.CreateDotsRequest(ctx, "caller", request); !errors.Is(err, ErrDotsRequestInvalid) || !strings.Contains(err.Error(), "idempotency key was already used") {
 				t.Fatalf("request target conflict: %v", err)
 			}
@@ -106,7 +107,7 @@ func targetServiceCase(t *testing.T, s *Store) {
 			if err != nil || !again.Duplicate || again.Order.ID != first.Order.ID {
 				t.Fatalf("replay order: duplicate = %v, id = %q, want %q, err = %v", again.Duplicate, again.Order.ID, first.Order.ID, err)
 			}
-			order.TargetService = tc.other
+			order.TargetService = tc.otherOrder
 			if _, err := s.CreateTaskOrder(ctx, order); !errors.Is(err, ErrOrderKeyConflict) {
 				t.Fatalf("order target conflict: %v", err)
 			}
@@ -114,7 +115,7 @@ func targetServiceCase(t *testing.T, s *Store) {
 	}
 
 	issued, err := s.CreateDotsRequest(ctx, "duet", DotsRequestInput{Title: "Ask gemini", Body: "Investigate", IdempotencyKey: "duet-gemini", TargetService: "gemini"})
-	if err != nil || issued.Lane != "service-requests" || issued.CreatedBy != "duet" {
+	if err != nil || issued.Lane != LaneAgentRequests || issued.CreatedBy != "duet" {
 		t.Fatalf("duet request to gemini: task = %+v, err = %v", issued, err)
 	}
 	checkTargetServiceJSON(t, issued, issued.TargetService, "gemini")
@@ -128,6 +129,7 @@ func targetServiceCase(t *testing.T, s *Store) {
 	for _, tc := range []struct{ lane, target string }{
 		{"dots", "duet"}, {"dots", "Dots"}, {"service-requests", "duet "},
 		{"dots", "gemini"}, {"service-requests", "Gemini"}, {"service-requests", "claude"},
+		{"service-requests", "dots"}, {"other", "duet"}, {LaneAgentRequests, "claude"},
 	} {
 		args := []any{tc.lane, now, tc.target}
 		if s.dialect == mysqlDialect {

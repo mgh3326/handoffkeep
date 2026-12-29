@@ -45,7 +45,7 @@ func TestTaskOrderRequestReservedAgentCreator(t *testing.T) {
 		}
 	}
 	ordinary, replayed, err := s.IssueTaskOrderRequest(ctx, created.Order.ID, "issuer", in)
-	if err != nil || replayed || ordinary.CreatedBy != "issuer" || ordinary.Lane != "service-requests" {
+	if err != nil || replayed || ordinary.CreatedBy != "issuer" || ordinary.Lane != LaneAgentRequests {
 		t.Fatalf("ordinary issuer: task=%+v replayed=%v err=%v", ordinary, replayed, err)
 	}
 }

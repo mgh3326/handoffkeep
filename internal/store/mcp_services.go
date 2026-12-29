@@ -6,6 +6,10 @@ import "slices"
 // are kept out of owner-lane dots_note notifications.
 const LaneDiscussion = "discussion"
 
+// LaneAgentRequests is the built-in lane of every request to an outside agent;
+// target_service says whose a request is (hk 11631).
+const LaneAgentRequests = "agent-requests"
+
 const (
 	// MCPServiceDots is the ChatGPT connector's service label.
 	MCPServiceDots = "dots"
