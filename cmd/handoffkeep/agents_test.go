@@ -192,3 +192,49 @@ func TestTopLevelUsageListsAgents(t *testing.T) {
 		t.Fatalf("top-level usage = %v", err)
 	}
 }
+
+// TestAgentRefusalsKeepTheirMessages pins the usage refusals that moved into
+// agentCmd: each names its own command word and sends nothing, for both words.
+func TestAgentRefusalsKeepTheirMessages(t *testing.T) {
+	t.Setenv("PANEWIRE_LANE", "")
+	h, seen := agentServer(t)
+	cases := []struct {
+		sub  string
+		args []string
+		want string
+	}{
+		{"results", []string{"results"}, "results takes exactly one of --task N or --issue ID"},
+		{"reads", []string{"reads", "extra"}, "reads takes no arguments"},
+		{"reads", []string{"reads", "--limit=-1"}, "reads --limit must be positive"},
+		{"reads", []string{"reads", "--since", "yesterday"}, "reads --since must be an RFC3339 time"},
+		{"adopt", []string{"adopt", "7"}, "adopt requires --state"},
+		{"adopt", []string{"adopt", "--state", "accepted"}, "adopt requires a result id"},
+		{"answer", []string{"answer", "5"}, "answer requires --text"},
+		{"answer", []string{"answer", "--text", "ok"}, "answer requires a task id"},
+		{"cancel", []string{"cancel", "5"}, "cancel requires --reason"},
+		{"cancel", []string{"cancel", "5", "--reason", "r"}, "cancel requires --requester-lane or PANEWIRE_LANE"},
+	}
+	// The request names its agent with a flag that differs by word: dots takes
+	// --target-service, agents takes --agent.
+	requests := map[string][]string{
+		"dots":   {"request", "--target-service", "duet", "--title", "T", "--body", "B"},
+		"agents": {"request", "--agent", "duet", "--title", "T", "--body", "B"},
+	}
+	for _, word := range []string{"dots", "agents"} {
+		for _, c := range append(cases, struct {
+			sub  string
+			args []string
+			want string
+		}{"request", requests[word], "request requires --requester-lane or PANEWIRE_LANE"}) {
+			*seen = nil
+			args := append([]string{word}, c.args...)
+			_, err := runAgainst(h, args...)
+			if err == nil || !strings.Contains(err.Error(), word+" "+c.want) {
+				t.Fatalf("%v: err=%v, want %q", args, err, word+" "+c.want)
+			}
+			if len(*seen) != 0 {
+				t.Fatalf("%v sent %+v", args, *seen)
+			}
+		}
+	}
+}
