@@ -397,12 +397,98 @@ func TestFullGoSuiteCommand(t *testing.T) {
 	}
 }
 
-// A go test -timeout must end at least minTimeoutMargin before its job's
+// A go test must end at least minTimeoutMargin before its job's
 // timeout-minutes, so a hung test prints its goroutines before the runner
 // cancels the job (hk 11707: a -timeout equal to the job limit printed nothing).
-const minTimeoutMargin = 3 * time.Minute
+// The timeout judged is the one go test really uses: the last -timeout (or
+// --timeout) flag, in either spelling, or goTestDefaultTimeout when the line has
+// none (hk 11717: a line with no flag was skipped, and the job hung unnamed).
+const (
+	minTimeoutMargin     = 3 * time.Minute
+	goTestDefaultTimeout = 10 * time.Minute
+)
 
-var goTestTimeoutFlag = regexp.MustCompile(`-timeout[= ](\S+)`)
+// goTestArgs splits a command line and reports whether it runs go test.
+func goTestArgs(line string) ([]string, bool) {
+	args := strings.Fields(line)
+	return args, len(args) >= 2 && args[0] == "go" && args[1] == "test"
+}
+
+// checkGoTestTimeout judges one command line against its job's timeout-minutes
+// (limit). It returns nil for a line that is not go test or that passes, and an
+// error naming the refusal otherwise.
+func checkGoTestTimeout(line string, limit time.Duration) error {
+	args, ok := goTestArgs(line)
+	if !ok {
+		return nil
+	}
+	timeout := goTestDefaultTimeout
+	for i := 2; i < len(args); i++ {
+		var value string
+		switch {
+		case args[i] == "-timeout" || args[i] == "--timeout":
+			if i+1 >= len(args) {
+				return fmt.Errorf("go test -timeout has no value")
+			}
+			i++
+			value = args[i]
+		case strings.HasPrefix(args[i], "-timeout="):
+			value = strings.TrimPrefix(args[i], "-timeout=")
+		case strings.HasPrefix(args[i], "--timeout="):
+			value = strings.TrimPrefix(args[i], "--timeout=")
+		default:
+			continue
+		}
+		d, err := time.ParseDuration(value)
+		if err != nil {
+			return fmt.Errorf("go test -timeout %q is not a literal duration", value)
+		}
+		timeout = d
+	}
+	if timeout <= 0 {
+		return fmt.Errorf("go test -timeout %s must be above zero", timeout)
+	}
+	if limit-timeout < minTimeoutMargin {
+		return fmt.Errorf("go test -timeout %s must end at least %s before timeout-minutes %d", timeout, minTimeoutMargin, int(limit/time.Minute))
+	}
+	return nil
+}
+
+func TestGoTestTimeoutRule(t *testing.T) {
+	const job = 30 * time.Minute
+	for _, tc := range []struct {
+		name  string
+		line  string
+		limit time.Duration
+		ok    bool
+	}{
+		{"no flag, 10m job", "go test ./internal/x", 10 * time.Minute, false},
+		{"no flag, job at default plus margin", "go test ./internal/x", 13 * time.Minute, true},
+		{"no flag, 12m job is one minute short", "go test ./internal/x", 12 * time.Minute, false},
+		{"zero timeout", "go test -timeout 0 ./...", job, false},
+		{"zero seconds timeout", "go test -timeout 0s ./...", job, false},
+		{"negative timeout", "go test -timeout=-1m ./...", job, false},
+		{"exactly at the margin", "go test -timeout 27m ./...", job, true},
+		{"one second inside the margin", "go test -timeout 27m1s ./...", job, false},
+		{"space spelling", "go test -timeout 5m ./...", job, true},
+		{"equals spelling", "go test -timeout=5m ./...", job, true},
+		{"double-dash spelling", "go test --timeout 5m ./...", job, true},
+		{"double-dash equals spelling", "go test --timeout=5m ./...", job, true},
+		{"last flag wins", "go test -timeout 27m1s -timeout 5m ./...", job, true},
+		{"flag after the packages", "go test ./... -timeout 27m1s", job, false},
+		{"non-literal value", "go test -timeout ${{ env.T }} ./...", job, false},
+		{"non-literal equals value", "go test -timeout=$T ./...", job, false},
+		{"flag with no value", "go test -timeout", job, false},
+		{"not a go test line", "go vet -timeout 0 ./...", job, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkGoTestTimeout(tc.line, tc.limit)
+			if (err == nil) != tc.ok {
+				t.Errorf("checkGoTestTimeout(%q, %s) = %v; want accepted=%v", tc.line, tc.limit, err, tc.ok)
+			}
+		})
+	}
+}
 
 func TestGoTestTimeoutsSitBelowJobLimit(t *testing.T) {
 	dir := filepath.Join("..", "..", ".github", "workflows")
@@ -428,29 +514,19 @@ func TestGoTestTimeoutsSitBelowJobLimit(t *testing.T) {
 			limit := time.Duration(spec.TimeoutMinutes) * time.Minute
 			for _, s := range spec.Steps {
 				for _, line := range strings.Split(s.Run, "\n") {
-					args := strings.Fields(line)
-					if len(args) < 2 || args[0] != "go" || args[1] != "test" {
-						continue
-					}
-					m := goTestTimeoutFlag.FindStringSubmatch(line)
-					if m == nil {
-						continue
-					}
-					timeout, err := time.ParseDuration(m[1])
-					if err != nil {
-						t.Errorf("%s job %s: go test -timeout %q is not a literal duration", fname, job, m[1])
+					if _, ok := goTestArgs(line); !ok {
 						continue
 					}
 					checked++
-					if limit-timeout < minTimeoutMargin {
-						t.Errorf("%s job %s: go test -timeout %s must end at least %s before timeout-minutes %d", fname, job, timeout, minTimeoutMargin, spec.TimeoutMinutes)
+					if err := checkGoTestTimeout(line, limit); err != nil {
+						t.Errorf("%s job %s: %q: %v", fname, job, strings.TrimSpace(line), err)
 					}
 				}
 			}
 		}
 	}
-	// ci.yml sets -timeout in its test and store jobs; zero means the scan broke.
+	// ci.yml runs go test in its test and store jobs; zero means the scan broke.
 	if checked < 1 {
-		t.Fatal("expected at least one go test -timeout in the workflows")
+		t.Fatal("expected at least one go test in the workflows")
 	}
 }
