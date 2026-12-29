@@ -334,6 +334,7 @@ type TransitionInput struct {
 	// the recorded event instead of applying the transition again.
 	Source    string
 	SourceRef string
+	auto      bool
 }
 
 // TransitionTask is TransitionTaskWith without a duplicate_of target.
@@ -983,7 +984,7 @@ func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, 
 		if unpark {
 			to = StateBacklog
 		}
-		if _, moved, err := insertEvent(ctx, tx, taskEventInput{TaskID: id, From: from, To: to, By: by, Note: note, Refs: x.Refs, At: now, NoJob: recordedNoJob, Source: in.Source, SourceRef: in.SourceRef}); err != nil {
+		if _, moved, err := insertEvent(ctx, tx, taskEventInput{TaskID: id, From: from, To: to, By: by, Note: note, Refs: x.Refs, At: now, NoJob: recordedNoJob, Source: in.Source, SourceRef: in.SourceRef, Auto: in.auto}); err != nil {
 			return Task{}, err
 		} else if moved {
 			x.LastActivityAt = now.Truncate(time.Microsecond)

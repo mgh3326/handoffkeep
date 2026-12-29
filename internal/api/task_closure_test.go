@@ -57,3 +57,30 @@ func TestTaskTransitionClosureAPI(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskTransitionAPICannotMarkTaskCloseAutomatic(t *testing.T) {
+	h, st := relaneAPIServer(t)
+	x, err := st.CreateTask(t.Context(), store.Task{Lane: relaneLane(t, "auto-source"), Title: "source guard", Kind: "research", CreatedBy: "tester", Project: &apiTestProject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, fmt.Sprintf("%s/v1/tasks/%d/transition", h.URL, x.ID), bytes.NewBufferString(`{"to":"completed","evidence":"hk:doc research/source-guard","source":"hk.task_close","source_ref":"job_ended/job-source-guard"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer tok")
+	req.Header.Set("Content-Type", "application/json")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status=%d, want %d for store-only source fields", res.StatusCode, http.StatusBadRequest)
+	}
+	got, found, err := st.GetTask(t.Context(), x.ID)
+	events, eventErr := st.ListTaskEvents(t.Context(), x.ID, 0, 10)
+	if err != nil || !found || got.State != store.StateUnstarted || eventErr != nil || len(events) != 0 {
+		t.Fatalf("task after rejected automatic-source request = %+v found=%t events=%+v err=%v event_err=%v, want unchanged with no event", got, found, events, err, eventErr)
+	}
+}

@@ -156,7 +156,7 @@ func (s *Store) closeFinishedTaskTx(ctx context.Context, tx transaction, id int6
 	if _, err := s.transitionTaskTx(ctx, tx, id, TransitionInput{
 		To: StateCompleted, By: SourceTaskClose, Evidence: "hk:doc " + report,
 		Note:   "잡 " + jobID + " 이(가) 보고서를 남기고 PR 없이 끝나 자동 완료",
-		Source: SourceTaskClose, SourceRef: sourceRef,
+		Source: SourceTaskClose, SourceRef: sourceRef, auto: true,
 	}, false); err != nil {
 		return "", err
 	}

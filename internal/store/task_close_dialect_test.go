@@ -135,7 +135,7 @@ func taskCloseWantClosed(t *testing.T, s *Store, x Task, job, lane string) {
 		t.Fatalf("task state=%q closure=%+v, want completed with the report", got.State, got.Refs.Closure)
 	}
 	events := flowCaseEvents(got, SourceTaskClose, "job_ended/"+job)
-	if len(events) != 1 || events[0].To != StateCompleted || !strings.Contains(events[0].Note, job) {
+	if len(events) != 1 || events[0].To != StateCompleted || !events[0].Auto || !events[0].Applied || !strings.Contains(events[0].Note, job) {
 		t.Fatalf("events=%+v, want one completion naming %s", events, job)
 	}
 	var notices []NotificationOutbox
@@ -156,6 +156,7 @@ func taskCloseWantClosed(t *testing.T, s *Store, x Task, job, lane string) {
 
 func caseTaskCloseCompletes(t *testing.T, s *Store) {
 	x, job := taskCloseFixture(t, s)
+	lastActivityAt := x.LastActivityAt
 	at := taskClosePass()
 	closed, err := s.CloseFinishedResearch(t.Context(), at)
 	flowMust(t, err)
@@ -163,6 +164,9 @@ func caseTaskCloseCompletes(t *testing.T, s *Store) {
 		t.Fatalf("closed=%+v, want task %d for %s", closed, x.ID, job)
 	}
 	taskCloseWantClosed(t, s, x, job, x.Lane)
+	if got := flowCaseGet(t, s, x.ID); !got.LastActivityAt.Equal(lastActivityAt) {
+		t.Fatalf("last_activity_at=%s, want unchanged %s", got.LastActivityAt, lastActivityAt)
+	}
 	closed, err = s.CloseFinishedResearch(t.Context(), at)
 	flowMust(t, err)
 	if len(closed) != 0 || len(taskCloseNotices(t, s, x.ID)) != 1 {
