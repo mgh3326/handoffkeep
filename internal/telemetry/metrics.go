@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -57,6 +58,12 @@ type errorMetricKey struct {
 	code   string
 }
 
+type toolCallMetricKey struct {
+	tool   string
+	agent  string
+	result string
+}
+
 type requestHistogram struct {
 	buckets [len(requestMetricBuckets)]uint64
 	count   uint64
@@ -92,6 +99,7 @@ type RequestMetrics struct {
 	errors    map[errorMetricKey]uint64
 	durations map[string]requestHistogram
 	codes     map[string]struct{}
+	toolCalls map[toolCallMetricKey]uint64
 }
 
 func newRequestMetrics() *RequestMetrics {
@@ -100,7 +108,51 @@ func newRequestMetrics() *RequestMetrics {
 		errors:    make(map[errorMetricKey]uint64),
 		durations: make(map[string]requestHistogram),
 		codes:     make(map[string]struct{}),
+		toolCalls: make(map[toolCallMetricKey]uint64),
 	}
+}
+
+type requestMetricsKey struct{}
+
+// WithRequestMetrics attaches the process registry to ctx, so code deeper in a
+// request (the MCP tool counter) writes into the same /metrics output. A nil
+// registry leaves ctx as it is.
+func WithRequestMetrics(ctx context.Context, m *RequestMetrics) context.Context {
+	if m == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, requestMetricsKey{}, m)
+}
+
+// RequestMetricsFrom returns the registry WithRequestMetrics attached, or nil.
+func RequestMetricsFrom(ctx context.Context) *RequestMetrics {
+	m, _ := ctx.Value(requestMetricsKey{}).(*RequestMetrics)
+	return m
+}
+
+// withRequestMetrics wraps the whole handler chain, outside observeMetrics, so
+// the request is copied before the route mux sees it. The copy must not happen
+// inside observeMetrics: the mux sets r.Pattern on the request it receives, and
+// the route label reads it from the original request.
+func withRequestMetrics(m *RequestMetrics, next http.Handler) http.Handler {
+	if m == nil {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(WithRequestMetrics(r.Context(), m)))
+	})
+}
+
+// RecordToolCall counts one MCP tools/call under its tool, caller service and
+// result ("ok" or "error"). The MCP layer keeps the labels bounded: an
+// unregistered tool is "other" and a caller with no service is "none".
+func (m *RequestMetrics) RecordToolCall(tool, agent, result string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.toolCalls[toolCallMetricKey{tool: tool, agent: agent, result: result}]++
 }
 
 // RequestMetrics returns the monitor's request-series registry, creating it
@@ -249,7 +301,7 @@ func (m *RequestMetrics) WriteMetrics(w io.Writer) {
 	if m == nil {
 		return
 	}
-	requests, errors, durations := m.snapshot()
+	requests, errors, durations, toolCalls := m.snapshot()
 	for _, row := range requests {
 		fmt.Fprintf(w, "handoffkeep_http_requests_total{method=%s,route=%s,status=%s} %d\n",
 			metricLabel(row.key.method), metricLabel(row.key.route), metricLabel(strconv.Itoa(row.key.status)), row.count)
@@ -257,6 +309,12 @@ func (m *RequestMetrics) WriteMetrics(w io.Writer) {
 	for _, row := range errors {
 		fmt.Fprintf(w, "handoffkeep_http_errors_total{route=%s,status=%s,code=%s} %d\n",
 			metricLabel(row.key.route), metricLabel(strconv.Itoa(row.key.status)), metricLabel(row.key.code), row.count)
+	}
+	fmt.Fprintln(w, "# HELP handoffkeep_mcp_tool_calls_total MCP tools/call requests by tool name, caller service and result.")
+	fmt.Fprintln(w, "# TYPE handoffkeep_mcp_tool_calls_total counter")
+	for _, row := range toolCalls {
+		fmt.Fprintf(w, "handoffkeep_mcp_tool_calls_total{tool=%s,agent=%s,result=%s} %d\n",
+			metricLabel(row.key.tool), metricLabel(row.key.agent), metricLabel(row.key.result), row.count)
 	}
 	for _, row := range durations {
 		route := metricLabel(row.route)
@@ -288,7 +346,12 @@ type durationMetricRow struct {
 	histogram requestHistogram
 }
 
-func (m *RequestMetrics) snapshot() ([]requestMetricRow, []errorMetricRow, []durationMetricRow) {
+type toolCallMetricRow struct {
+	key   toolCallMetricKey
+	count uint64
+}
+
+func (m *RequestMetrics) snapshot() ([]requestMetricRow, []errorMetricRow, []durationMetricRow, []toolCallMetricRow) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	requests := make([]requestMetricRow, 0, len(m.requests))
@@ -302,6 +365,10 @@ func (m *RequestMetrics) snapshot() ([]requestMetricRow, []errorMetricRow, []dur
 	durations := make([]durationMetricRow, 0, len(m.durations))
 	for route, histogram := range m.durations {
 		durations = append(durations, durationMetricRow{route: route, histogram: histogram})
+	}
+	toolCalls := make([]toolCallMetricRow, 0, len(m.toolCalls))
+	for key, count := range m.toolCalls {
+		toolCalls = append(toolCalls, toolCallMetricRow{key: key, count: count})
 	}
 	sort.Slice(requests, func(i, j int) bool {
 		a, b := requests[i].key, requests[j].key
@@ -326,7 +393,17 @@ func (m *RequestMetrics) snapshot() ([]requestMetricRow, []errorMetricRow, []dur
 	sort.Slice(durations, func(i, j int) bool {
 		return durations[i].route < durations[j].route
 	})
-	return requests, errors, durations
+	sort.Slice(toolCalls, func(i, j int) bool {
+		a, b := toolCalls[i].key, toolCalls[j].key
+		if a.tool != b.tool {
+			return a.tool < b.tool
+		}
+		if a.agent != b.agent {
+			return a.agent < b.agent
+		}
+		return a.result < b.result
+	})
+	return requests, errors, durations, toolCalls
 }
 
 // metricLabel quotes a Prometheus label value using the text-format escapes.

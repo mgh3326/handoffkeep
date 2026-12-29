@@ -20,6 +20,8 @@ import (
 	"github.com/mgh3326/handoffkeep/internal/buildinfo"
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
+	"github.com/mgh3326/handoffkeep/internal/telemetry"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -337,6 +339,43 @@ func logClientInitialize(next gmcp.MethodHandler) gmcp.MethodHandler {
 	}
 }
 
+// countToolCalls counts each tools/call into the process request registry on
+// /metrics, one series per tool, caller service and result. The tool is the
+// called name when the server registers it and "other" otherwise: the SDK
+// refuses an unregistered name with an invalid-params error, and a registered
+// tool's failure comes back as an IsError result, so a caller cannot create a
+// series. The agent is the Access service label, or "none" for a caller that is
+// not one of the five. A returned error or an IsError result counts as "error".
+// Nothing from the arguments, the body or the caller's identity is recorded.
+func countToolCalls(next gmcp.MethodHandler) gmcp.MethodHandler {
+	return func(ctx context.Context, method string, req gmcp.Request) (gmcp.Result, error) {
+		metrics := telemetry.RequestMetricsFrom(ctx)
+		if method != "tools/call" || metrics == nil {
+			return next(ctx, method, req)
+		}
+		name := ""
+		if params, ok := req.GetParams().(*gmcp.CallToolParamsRaw); ok && params != nil {
+			name = params.Name
+		}
+		res, err := next(ctx, method, req)
+		tool := name
+		var wire *jsonrpc.Error
+		if name == "" || (errors.As(err, &wire) && wire.Code == jsonrpc.CodeInvalidParams) {
+			tool = "other"
+		}
+		agent := "none"
+		if p, ok := principalFrom(ctx); ok && p.Service != "" {
+			agent = p.Service
+		}
+		outcome := "ok"
+		if callResult, ok := res.(*gmcp.CallToolResult); err != nil || (ok && callResult != nil && callResult.IsError) {
+			outcome = "error"
+		}
+		metrics.RecordToolCall(tool, agent, outcome)
+		return res, err
+	}
+}
+
 // boundClientText keeps a clientInfo value only when it fits the label
 // alphabet and the 64-byte bound; anything else is logged as empty.
 func boundClientText(s string) string {
@@ -354,7 +393,7 @@ func HTTPHandler(service api.Service, tokens api.Tokens, access *cfaccess.Verifi
 	h := gmcp.NewStreamableHTTPHandler(func(r *http.Request) *gmcp.Server {
 		p, _ := principalFrom(r.Context())
 		s := newServer(service, p.Actor, false, discord...)
-		s.AddReceivingMiddleware(logClientInitialize)
+		s.AddReceivingMiddleware(logClientInitialize, countToolCalls)
 		registerOperatorTools(s, service, p)
 		registerDotsTools(s, service, p)
 		return s
