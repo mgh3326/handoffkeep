@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -49,7 +50,7 @@ func TestCheckRunValidation(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tc.field) {
 			t.Errorf("%s: %v", tc.field, err)
 		}
-		if in.Drives != nil && in.Drives[0].Note == secret {
+		if tc.field == "drives[0].note" {
 			if _, ok := guard.SecretPattern(err); !ok {
 				t.Errorf("secret: %v", err)
 			}
@@ -83,6 +84,19 @@ func TestCheckRunFigures(t *testing.T) {
 				t.Fatalf("%+v", f)
 			}
 		})
+	}
+}
+
+func TestCheckRunWire(t *testing.T) {
+	// Input-only lists must not hide the enriched output or vice versa.
+	r := CheckRun{CheckRunInput: sampleCheckRun(), Number: 4, Findings: []RunFinding{{CheckFinding: CheckFinding{Task: 1, Note: "fix"}, Title: "live", State: "open"}}, Figures: []RunFigure{{CheckFigure: CheckFigure{Name: "fps", Value: runValue(0)}, Previous: runValue(0), PreviousRun: 3, Change: runValue(0)}}}
+	body, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got CheckRun
+	if err = json.Unmarshal(body, &got); err != nil || len(got.Findings) != 1 || got.Findings[0].Title != "live" || len(got.Figures) != 1 || got.Figures[0].Change == nil || *got.Figures[0].Change != 0 || got.StartedAt.IsZero() {
+		t.Fatalf("%s: %v", body, err)
 	}
 }
 
@@ -192,7 +206,7 @@ func exerciseCheckRuns(t *testing.T, s *Store) {
 			t.Fatalf("read %+v %v", read, err)
 		}
 	}
-	for _, rule := range []CheckRunRule{{Hours: 1}, {Merges: 1, Hours: -1}} {
+	for _, rule := range []CheckRunRule{{Hours: 1}, {Merges: -1, Hours: 1}, {Merges: 1}, {Merges: 1, Hours: -1}} {
 		if _, err = s.SetCheckRunDue(ctx, project, rule, "tester"); !errors.Is(err, ErrCheckRunInvalid) {
 			t.Fatal(err)
 		}

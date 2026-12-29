@@ -1,0 +1,74 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const checkRunJSON = `{"started_at":"2026-12-30T02:47:00+09:00","where":"test-mac","head":"main","drives":[{"name":"road","verdict":"pass","minutes":0}]}`
+
+func TestCheckRunCommands(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "run.json")
+	if err := os.WriteFile(file, []byte(checkRunJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := &milestoneServer{bodies: map[string]string{"/v1/check-runs": `{"runs":[{"number":4}],"created":true,"run":{"number":4}}`}}
+	h := srv.start(t)
+	for _, tc := range []struct {
+		args, method, path, key string
+		value                   any
+	}{
+		{"check-run add --number 4 --file " + file, "POST", "?number=4&project=game", "head", "main"},
+		{"check-run replace --file " + file + " 4", "PUT", "/4?project=game", "where", "test-mac"},
+		{"check-run show 4", "GET", "/4?project=game", "", nil},
+		{"check-runs", "GET", "?limit=20&project=game", "", nil},
+		{"check-runs --limit 3", "GET", "?limit=3&project=game", "", nil},
+		{"check-run due", "GET", "/due?project=game", "", nil},
+		{"check-run due --merges 3 --hours 6", "PUT", "/due?project=game", "due_merges", float64(3)},
+		{"check-run due --off", "PUT", "/due?project=game", "off", true},
+	} {
+		srv.calls = nil
+		args := append(strings.Fields("tasks "+tc.args), "--project", "game", "--url", h.URL, "--token", "test")
+		var out bytes.Buffer
+		if err := run(args, &out, io.Discard); err != nil {
+			t.Fatalf("%s: %v", tc.args, err)
+		}
+		if len(srv.calls) != 1 || !json.Valid(out.Bytes()) {
+			t.Fatalf("%s: %+v %s", tc.args, srv.calls, out.String())
+		}
+		call := srv.calls[0]
+		if call.method != tc.method || call.target != "/v1/check-runs"+tc.path || tc.key != "" && call.body[tc.key] != tc.value {
+			t.Fatalf("%s: %+v", tc.args, call)
+		}
+	}
+	args := []string{"check-run", "add", "--project", "game", "--file", "-", "--url", h.URL, "--token", "test"}
+	if err := checkRunCmd(args, strings.NewReader(checkRunJSON), io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{checkRunJSON + " {}", strings.Replace(checkRunJSON, "minutes", "unknown", 1)} {
+		if err := checkRunCmd(args, strings.NewReader(body), io.Discard); err == nil {
+			t.Fatal(body)
+		}
+	}
+	for _, flags := range []string{"--merges 1", "--hours 2", "--merges 0 --hours 2", "--off --hours 1"} {
+		if err := run(strings.Fields("tasks check-run due --project game --url "+h.URL+" --token test "+flags), io.Discard, io.Discard); err == nil {
+			t.Fatal(flags)
+		}
+	}
+}
+
+func TestCheckRunOldServer(t *testing.T) {
+	h := httptest.NewServer(http.NotFoundHandler())
+	defer h.Close()
+	err := run([]string{"tasks", "check-runs", "--project", "game", "--url", h.URL, "--token", "test"}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "check_runs_unsupported") {
+		t.Fatal(err)
+	}
+}

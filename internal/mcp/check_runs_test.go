@@ -1,0 +1,38 @@
+package mcp
+
+import (
+	"testing"
+	"time"
+
+	"github.com/mgh3326/handoffkeep/internal/store"
+)
+
+func TestCheckRunsList(t *testing.T) {
+	st := newOperatorStore(t)
+	ctx := t.Context()
+	for i := range 2 {
+		in := store.CheckRunInput{StartedAt: time.Now().UTC().Add(time.Duration(i) * time.Hour), Where: "test-mac", Head: "main", Drives: []store.CheckDrive{{Name: "road", Verdict: "pass"}}}
+		if _, err := st.AddCheckRun(ctx, "experiment", nil, in, "tester"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	session := newMetaSession(t, st)
+	type result struct {
+		Runs []store.CheckRun `json:"runs"`
+	}
+	for _, tc := range []struct {
+		args map[string]any
+		want int64
+	}{
+		{map[string]any{"project": "experiment", "limit": 1}, 2},
+		{map[string]any{"project": "experiment", "number": 1}, 1},
+	} {
+		got := callTool[result](t, session, "check_runs_list", tc.args)
+		if len(got.Runs) != 1 || got.Runs[0].Number != tc.want {
+			t.Fatalf("%+v", got)
+		}
+	}
+	if _, failed := toolText(t, session, "check_runs_list", map[string]any{"project": "experiment", "number": 3}); !failed {
+		t.Fatal("unknown number accepted")
+	}
+}

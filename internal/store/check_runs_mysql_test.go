@@ -3,8 +3,9 @@
 package store
 
 import (
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 	"testing"
+
+	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestMySQLCheckRuns(t *testing.T) {

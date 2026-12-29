@@ -28,10 +28,12 @@ type CheckDrive struct {
 	Minutes *float64 `json:"minutes,omitempty"`
 	Note    string   `json:"note,omitempty"`
 }
+
 type CheckFinding struct {
 	Task int64  `json:"task"`
 	Note string `json:"note"`
 }
+
 type CheckFigure struct {
 	Name  string   `json:"name"`
 	Value *float64 `json:"value"`
@@ -66,6 +68,7 @@ type RunFinding struct {
 	Title string `json:"title"`
 	State string `json:"state"`
 }
+
 type RunFigure struct {
 	CheckFigure
 	Previous    *float64 `json:"previous,omitempty"`
@@ -80,12 +83,20 @@ type CheckRunResult struct {
 
 func invalidRun(field string) error { return fmt.Errorf("%w: %s", ErrCheckRunInvalid, field) }
 
+type CheckRunSecretError struct {
+	Field string
+	Err   error
+}
+
+func (e *CheckRunSecretError) Error() string { return e.Field + ": " + e.Err.Error() }
+func (e *CheckRunSecretError) Unwrap() error { return e.Err }
+
 func checkRunText(field, value string, max int, required bool) error {
 	if !validText(value, max) || (required && strings.TrimSpace(value) == "") {
 		return invalidRun(field)
 	}
 	if err := guard.Reject(value); err != nil {
-		return fmt.Errorf("%s: %w", field, err)
+		return &CheckRunSecretError{Field: field, Err: err}
 	}
 	return nil
 }
@@ -94,10 +105,10 @@ func checkRunText(field, value string, max int, required bool) error {
 func finiteRunValue(v float64) bool { return math.Abs(v) <= math.MaxFloat64/2 }
 
 func (in CheckRunInput) validate() error {
-	if in.StartedAt.IsZero() {
+	if in.StartedAt.IsZero() || in.StartedAt.UTC().Year() < 1 || in.StartedAt.UTC().Year() > 9999 {
 		return invalidRun("started_at")
 	}
-	if in.EndedAt != nil && in.EndedAt.Before(in.StartedAt) {
+	if in.EndedAt != nil && (in.EndedAt.Before(in.StartedAt) || in.EndedAt.UTC().Year() > 9999) {
 		return invalidRun("ended_at")
 	}
 	if err := checkRunText("where", in.Where, 1024, true); err != nil {
@@ -295,6 +306,7 @@ func (s *Store) writeCheckRun(ctx context.Context, project string, number *int64
 	return out, err
 }
 
+// ListCheckRuns returns one exact number when positive, otherwise the latest page.
 func (s *Store) ListCheckRuns(ctx context.Context, project string, number int64, limit int) ([]CheckRun, error) {
 	if !validName(project) {
 		return nil, invalidRun("project")
@@ -349,6 +361,9 @@ func (s *Store) readCheckRuns(ctx context.Context, q querier, project string, nu
 			if _, err = scanJSONB(raw, &r.CheckRunInput); err != nil {
 				return nil, err
 			}
+			for _, f := range r.CheckRunInput.Findings {
+				ids = append(ids, f.Task)
+			}
 		} else {
 			var history struct {
 				Figures []CheckFigure `json:"figures"`
@@ -358,11 +373,7 @@ func (s *Store) readCheckRuns(ctx context.Context, q querier, project string, nu
 			}
 			r.CheckRunInput.Figures = history.Figures
 		}
-		if len(runs) < limit {
-			for _, f := range r.CheckRunInput.Findings {
-				ids = append(ids, f.Task)
-			}
-		}
+
 		runs = append(runs, r)
 	}
 	if err = rs.Err(); err != nil {

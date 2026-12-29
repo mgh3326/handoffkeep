@@ -416,6 +416,7 @@ attachment id) is untouched.
 | `attachment_upload_begin` | write | `name`, `mime`, `size`, `sha256`, optional `ref` | Start a direct upload and return an upload id and presigned PUT URL |
 | `attachment_upload_complete` | write | `upload_id` | Finish a direct upload and return attachment metadata |
 | `attachment_put_from_path` | stdio write only | `path`, optional `name`, `mime`, optional `ref` | Upload a local file; this tool is not exposed over HTTP |
+| `check_runs_list` | read | `project`, 선택 `number`, `limit` | `runs`에 실행 번호 내림차순으로 기본 20건, 최대 100건을 반환합니다. `number`가 있으면 해당 실행 한 건만 반환합니다. 같은 이름과 단위의 이전 수치와 변화량, 연결한 작업의 현재 제목 및 상태를 포함합니다. |
 | `milestones_list` | read | optional `project` | Milestones of one project, or of every project when `project` is empty, each with `tasks` counts: `open`, `blocked`, `merged`, `dropped`. Ordered by project, unfinished before finished, then `sort_order` and `id` |
 | `projects_list` | read | none | Every project with `design_lane`/`effective_owner`, status and dates, open task counts by state, and `health` (in_progress, waiting, blocked, done, overdue counts; assignees; top blocked and overdue tasks) with `as_of` |
 | `task_states` | read | none | The twelve states with category, terminal and claimable flags, allowed manual transitions and closure requirements |
