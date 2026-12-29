@@ -168,7 +168,7 @@ func (s *Store) ListMilestones(ctx context.Context, project string) ([]Milestone
 		where = " WHERE m.project=" + s.q("$1", "?")
 		args = append(args, project)
 	}
-	out, err := s.milestoneSummaries(ctx, where, args...)
+	out, err := s.milestoneSummaries(ctx, s.db(), where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -195,8 +195,8 @@ func (s *Store) ListMilestones(ctx context.Context, project string) ([]Milestone
 // alias m, "" for every milestone) with their task counts, in one query. Every
 // milestone answer counts through here, so they agree. The order is the
 // query's: callers sort.
-func (s *Store) milestoneSummaries(ctx context.Context, where string, args ...any) ([]MilestoneSummary, error) {
-	rows, err := s.db().Query(ctx, `SELECT m.id,m.project,m.name,m.description,m.sort_order,
+func (s *Store) milestoneSummaries(ctx context.Context, q querier, where string, args ...any) ([]MilestoneSummary, error) {
+	rows, err := q.Query(ctx, `SELECT m.id,m.project,m.name,m.description,m.sort_order,
 		COUNT(CASE WHEN t.state IN (`+milestoneOpenSQL+`) THEN 1 END),
 		COUNT(CASE WHEN t.state IN (`+milestoneOpenSQL+`) AND `+openBlockedSQL+` THEN 1 END),
 		COUNT(CASE WHEN t.state IN (`+milestoneMergedSQL+`) THEN 1 END),
