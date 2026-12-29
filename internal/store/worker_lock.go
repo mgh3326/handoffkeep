@@ -28,7 +28,10 @@ const (
 	LaneCheckWorkerLock WorkerLock = 8241873521
 	// TableStatsWorkerLock is the daily MySQL table snapshot's lock (hk 6231):
 	// it ticks every 5 minutes and takes at most one snapshot a day.
-	TableStatsWorkerLock    WorkerLock = 8241873522
+	TableStatsWorkerLock WorkerLock = 8241873522
+	// TaskCloseWorkerLock is the finished-research close's lock (hk 11687):
+	// it ticks every 5 minutes and completes the tasks that meet the table.
+	TaskCloseWorkerLock     WorkerLock = 8241873523
 	workerLockProbeInterval            = time.Second
 	workerLockProbeTimeout             = 2 * time.Second
 )
@@ -38,6 +41,7 @@ const (
 // be at least this many connections plus query headroom.
 var sessionWorkerLocks = []WorkerLock{
 	HubForwardWorkerLock, TaskThreadWorkerLock, DriftWorkerLock, LaneCheckWorkerLock, TableStatsWorkerLock,
+	TaskCloseWorkerLock,
 }
 
 // workerPoolHeadroom is what is left for store queries and API requests after

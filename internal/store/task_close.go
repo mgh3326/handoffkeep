@@ -186,7 +186,7 @@ func (s *Store) taskCloseHeldTx(ctx context.Context, tx transaction, x Task, end
 		OR EXISTS(SELECT 1 FROM decision_requests WHERE task_id=$3 AND status='open')
 		OR EXISTS(SELECT 1 FROM tasks WHERE parent_id=$4 AND state NOT IN (` + settledStatesSQL + `))
 		OR EXISTS(SELECT 1 FROM task_comments WHERE task_id=$5 AND created_at>$6)
-		OR EXISTS(SELECT 1 FROM task_events WHERE task_id=$7 AND applied AND at>$8)`
+		OR EXISTS(SELECT 1 FROM task_events e WHERE e.task_id=$7 AND e.applied AND e.at>$8)`
 	var held bool
 	if err := tx.QueryRow(ctx, s.q(query, mysqlPlaceholders(query)), x.ID, x.ID, x.ID, x.ID, x.ID, quietSince, x.ID, quietSince).Scan(&held); err != nil || held {
 		return held, err
