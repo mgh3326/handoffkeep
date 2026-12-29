@@ -761,17 +761,27 @@ func caseCoreMilestones(t *testing.T, s *Store) {
 	if ids := inAlpha(TaskQuery{Project: project}); len(ids) != len(TaskStates()) {
 		t.Fatalf("alpha filtered by its own project = %d tasks", len(ids))
 	}
-	// Stalled: age developing's creation and its events past the stall window.
-	// Created just now, the other started tasks are not stalled.
+	// Stalled: a started task whose only activity is its creation, aged past the
+	// stall window. task_events is append-only (the trigger refuses an UPDATE),
+	// so a task that has events cannot be aged. The probe has none: it is created
+	// with no relation and no transition, and sits outside alpha, so the
+	// milestone counts above do not change. Every alpha task was created just
+	// now, so none of them is stalled.
 	old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := s.db().Exec(ctx, s.q("UPDATE tasks SET created_at=$1 WHERE id=$2", "UPDATE tasks SET created_at=? WHERE id=?"), old, byState[StateDeveloping].ID); err != nil {
+	probe, err := s.CreateTask(ctx, Task{Lane: "core-lane", Title: "stale probe", Kind: "implement", CreatedBy: "tester", Project: project})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.db().Exec(ctx, s.q("UPDATE task_events SET at=$1 WHERE task_id=$2", "UPDATE task_events SET at=? WHERE task_id=?"), old, byState[StateDeveloping].ID); err != nil {
+	setCoreState(t, s, probe.ID, StateDeveloping)
+	if _, err := s.db().Exec(ctx, s.q("UPDATE tasks SET created_at=$1 WHERE id=$2", "UPDATE tasks SET created_at=? WHERE id=?"), old, probe.ID); err != nil {
 		t.Fatal(err)
 	}
-	if ids := inAlpha(TaskQuery{Stalled: true}); !reflect.DeepEqual(ids, []int64{byState[StateDeveloping].ID}) {
-		t.Fatalf("alpha stalled = %v", ids)
+	if ids := inAlpha(TaskQuery{Stalled: true}); len(ids) != 0 {
+		t.Fatalf("alpha stalled = %v, want none", ids)
+	}
+	stalled, err := s.ListTasksFiltered(ctx, TaskQuery{Project: project, Stalled: true, Limit: 100})
+	if err != nil || len(stalled) != 1 || stalled[0].ID != probe.ID {
+		t.Fatalf("project stalled = %v, %v; want only the probe %d", stalled, err, probe.ID)
 	}
 	// Paging by (updated_at, id): the first page's last row, then everything after it.
 	all12, err := s.ListTasksFiltered(ctx, TaskQuery{MilestoneID: &alpha.ID, UpdatedSince: &old, Limit: 100})
