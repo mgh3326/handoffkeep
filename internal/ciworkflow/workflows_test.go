@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -393,5 +394,63 @@ func TestFullGoSuiteCommand(t *testing.T) {
 		if got := fullGoSuite(tc.run); got != tc.want {
 			t.Errorf("%q full=%v want=%v", tc.run, got, tc.want)
 		}
+	}
+}
+
+// A go test -timeout must end at least minTimeoutMargin before its job's
+// timeout-minutes, so a hung test prints its goroutines before the runner
+// cancels the job (hk 11707: a -timeout equal to the job limit printed nothing).
+const minTimeoutMargin = 3 * time.Minute
+
+var goTestTimeoutFlag = regexp.MustCompile(`-timeout[= ](\S+)`)
+
+func TestGoTestTimeoutsSitBelowJobLimit(t *testing.T) {
+	dir := filepath.Join("..", "..", ".github", "workflows")
+	checked := 0
+	for _, fname := range workflowFiles(t, dir) {
+		body, err := os.ReadFile(filepath.Join(dir, fname))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wf struct {
+			Jobs map[string]struct {
+				TimeoutMinutes int    `yaml:"timeout-minutes"`
+				Steps          []step `yaml:"steps"`
+			} `yaml:"jobs"`
+		}
+		if err := yaml.Unmarshal(body, &wf); err != nil {
+			t.Fatal(err)
+		}
+		for job, spec := range wf.Jobs {
+			if spec.TimeoutMinutes == 0 {
+				continue
+			}
+			limit := time.Duration(spec.TimeoutMinutes) * time.Minute
+			for _, s := range spec.Steps {
+				for _, line := range strings.Split(s.Run, "\n") {
+					args := strings.Fields(line)
+					if len(args) < 2 || args[0] != "go" || args[1] != "test" {
+						continue
+					}
+					m := goTestTimeoutFlag.FindStringSubmatch(line)
+					if m == nil {
+						continue
+					}
+					timeout, err := time.ParseDuration(m[1])
+					if err != nil {
+						t.Errorf("%s job %s: go test -timeout %q is not a literal duration", fname, job, m[1])
+						continue
+					}
+					checked++
+					if limit-timeout < minTimeoutMargin {
+						t.Errorf("%s job %s: go test -timeout %s must end at least %s before timeout-minutes %d", fname, job, timeout, minTimeoutMargin, spec.TimeoutMinutes)
+					}
+				}
+			}
+		}
+	}
+	// ci.yml sets -timeout in its test and store jobs; zero means the scan broke.
+	if checked < 1 {
+		t.Fatal("expected at least one go test -timeout in the workflows")
 	}
 }

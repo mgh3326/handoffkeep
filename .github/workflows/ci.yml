@@ -468,7 +468,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' && contains(fromJSON('["all","test"]'), inputs.suite || 'all') }}
     name: 'main: store shard 1'
     runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.HANDOFFKEEP_POST_LINUX_RUNNER) || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       HANDOFFKEEP_TEST_DB_URL: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep?sslmode=disable
     services:
@@ -507,7 +507,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' && contains(fromJSON('["all","test"]'), inputs.suite || 'all') }}
     name: 'main: store shard 2'
     runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.HANDOFFKEEP_POST_LINUX_RUNNER) || 'ubuntu-latest' }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       HANDOFFKEEP_TEST_DB_URL: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep?sslmode=disable
     services:
@@ -597,7 +597,7 @@ jobs:
             done
           fi
           if [ "${#pkgs[@]}" -gt 0 ]; then
-            go test -v -timeout 20m "${pkgs[@]}"
+            go test -v -timeout 15m "${pkgs[@]}"
           fi
 
   main-migration:
