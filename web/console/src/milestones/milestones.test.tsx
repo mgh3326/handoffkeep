@@ -70,7 +70,7 @@ const detailPayload: MilestoneDetailResponse = {
       awaiting_decision: false,
       stalled: false,
       updated_at: "2026-12-28T00:00:00Z",
-      blocked_by: [],
+      blocked_by: [100],
     },
     { id: 103, title: "머지된 일", title_ko_stale: false, state: "merged", awaiting_decision: false, stalled: false, updated_at: "2026-12-28T00:00:00Z", blocked_by: [] },
     { id: 104, title: "버려진 일", title_ko_stale: false, state: "dropped", awaiting_decision: false, stalled: false, updated_at: "2026-12-28T00:00:00Z", blocked_by: [] },
@@ -267,14 +267,27 @@ describe("MilestonePage", () => {
     expect(stale.textContent).not.toContain("예전 번역");
   });
 
-  it("lists the open blockers as links to their tasks", async () => {
+  it("keeps blocker links inside their own task card after the task link", async () => {
     serve(detailPayload);
     visit("/ui/milestones/12", "detail");
     await screen.findByRole("heading", { name: "알파" });
-    const line = screen.getByText("막힘:", { exact: false }).closest(".ms-blocked-by") as HTMLElement;
-    expect(line.textContent).toBe("막힘: #100, #99");
-    expect(within(line).getByRole("link", { name: "#100" }).getAttribute("href")).toBe("/ui/tasks/100");
-    expect(within(line).getByRole("link", { name: "#99" }).getAttribute("href")).toBe("/ui/tasks/99");
+    const firstBlockedCard = screen.getByRole("link", { name: /#101 분류할 일/ }).closest(".ms-task") as HTMLElement;
+    const firstLine = within(firstBlockedCard).getByText("막힘:", { exact: false }).closest(".ms-blocked-by") as HTMLElement;
+    expect(firstLine.textContent).toBe("막힘: #100, #99");
+    expect(within(firstLine).getByRole("link", { name: "#100" }).getAttribute("href")).toBe("/ui/tasks/100");
+    expect(within(firstLine).getByRole("link", { name: "#99" }).getAttribute("href")).toBe("/ui/tasks/99");
+    expect(Array.from(firstBlockedCard.querySelectorAll(":scope > a")).map((link) => link.getAttribute("href"))).toEqual([
+      "/ui/tasks/101",
+    ]);
+    expect(firstBlockedCard.querySelector("a a")).toBeNull();
+
+    const secondBlockedCard = screen.getByRole("link", { name: /Old wording/ }).closest(".ms-task") as HTMLElement;
+    const secondLine = within(secondBlockedCard).getByText("막힘:", { exact: false }).closest(".ms-blocked-by");
+    expect(secondLine?.textContent).toBe("막힘: #100");
+    expect(secondBlockedCard.querySelector("a a")).toBeNull();
+
+    const unblockedCard = screen.getByRole("link", { name: /#100 막는 일/ }).closest(".ms-task") as HTMLElement;
+    expect(within(unblockedCard).queryByText("막힘:", { exact: false })).toBeNull();
   });
 
   it("keeps merged and dropped tasks in closed disclosures", async () => {
