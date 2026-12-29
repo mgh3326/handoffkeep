@@ -135,6 +135,10 @@
   min-width: 0;
 }
 
+.ms-progress--none {
+  margin: 0;
+}
+
 .ms-bar {
   height: var(--hk-space-2);
   border-radius: var(--hk-radius-pill);
