@@ -15,6 +15,8 @@ import { FleetStatusPage } from "../fleet-status/FleetStatusPage";
 import { WaitsPage } from "../waits/WaitsPage";
 import { MilestonesPage } from "../milestones/MilestonesPage";
 import { MilestonePage } from "../milestones/MilestonePage";
+import { CheckRunsPage } from "../check-runs/CheckRunsPage";
+import { CheckRunPage } from "../check-runs/CheckRunPage";
 
 // The document viewer pulls in the markdown renderer, so it is a lazy chunk:
 // Home and Work never load it.
@@ -31,6 +33,8 @@ export type Route =
   | { view: "waits" }
   | { view: "milestones" }
   | { view: "milestone"; id: string }
+  | { view: "check-runs" }
+  | { view: "check-run"; project: string; number: number }
   | { view: "doc"; key: string }
   | { view: "task"; id: string }
   | { view: "moved" };
@@ -61,6 +65,12 @@ export function matchRoute(pathname: string): Route {
   if (path === "/ui/milestones") return { view: "milestones" };
   const milestone = /^\/ui\/milestones\/([1-9][0-9]{0,14})$/.exec(path);
   if (milestone) return { view: "milestone", id: milestone[1] };
+  if (path === "/ui/check-runs") return { view: "check-runs" };
+  const checkRun = /^\/ui\/check-runs\/([^/]+)\/([1-9][0-9]{0,14})$/.exec(path);
+  if (checkRun) {
+    try { return { view: "check-run", project: decodeURIComponent(checkRun[1]), number: Number(checkRun[2]) }; }
+    catch { return { view: "moved" }; }
+  }
   // /ui/queue is the old bookmark for the queue; it now lands on Work.
   if (path === "/ui/queue") return { view: "work", replaceWith: "/ui/work" };
   if (pathname.startsWith("/ui/doc/")) {
@@ -80,6 +90,8 @@ export function navKey(route: Route): NavKey | null {
     ? "work"
     : route.view === "milestone"
     ? "milestones"
+    : route.view === "check-run" || route.view === "check-runs"
+    ? "check-runs"
     : route.view === "home" || route.view === "work" || route.view === "deploys" || route.view === "work-status" || route.view === "fleet-status" || route.view === "waits" || route.view === "milestones"
     ? route.view
     : null;
@@ -115,6 +127,10 @@ export function RouteView({ route }: { route: Route }) {
       return <MilestonesPage />;
     case "milestone":
       return <MilestonePage id={route.id} />;
+    case "check-runs":
+      return <CheckRunsPage />;
+    case "check-run":
+      return <CheckRunPage project={route.project} number={route.number} />;
     case "deploys":
       return <DeploysPage />;
     case "task":

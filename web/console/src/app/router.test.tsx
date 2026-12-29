@@ -123,4 +123,11 @@ describe("matchRoute", () => {
     expect(matchRoute("/ui/work-status/")).toEqual({ view: "work-status" });
     expect(matchRoute("/ui/doc/%E0%A4%A")).toEqual({ view: "moved" });
   });
+
+  it("matches check run list and detail routes, and rejects zero or non-numeric numbers", () => {
+    expect(matchRoute("/ui/check-runs")).toEqual({ view: "check-runs" });
+    expect(matchRoute("/ui/check-runs/demo%20project/12")).toEqual({ view: "check-run", project: "demo project", number: 12 });
+    expect(matchRoute("/ui/check-runs/demo/0")).toEqual({ view: "moved" });
+    expect(matchRoute("/ui/check-runs/demo/x")).toEqual({ view: "moved" });
+  });
 });

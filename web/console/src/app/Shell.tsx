@@ -17,7 +17,7 @@ import { Chip } from "../shared/ui/Chip";
 import { OriginalPreference } from "../shared/translation";
 import { GlobalSearch } from "../search/GlobalSearch";
 
-export type NavKey = "home" | "work" | "decisions" | "deploys" | "work-status" | "fleet-status" | "waits" | "milestones";
+export type NavKey = "home" | "work" | "decisions" | "deploys" | "work-status" | "fleet-status" | "waits" | "milestones" | "check-runs";
 
 /** Navigation entries are data: a new page is one row here. `tab` marks the
  * entries that stay on the phone's tab bar; the rest open from 더보기. */
@@ -27,6 +27,7 @@ export const destinations: { key: NavKey; label: string; href: string; tab: bool
   { key: "work", label: "작업", href: "/ui/work", tab: true },
   { key: "work-status", label: "작업 현황", href: "/ui/work-status", tab: true },
   { key: "milestones", label: "마일스톤", href: "/ui/milestones", tab: false },
+  { key: "check-runs", label: "점검 실행", href: "/ui/check-runs", tab: false },
   { key: "waits", label: "대기", href: "/ui/waits", tab: false },
   { key: "deploys", label: "배포", href: "/ui/deploys", tab: false },
   { key: "fleet-status", label: "플릿 현황", href: "/ui/fleet-status", tab: false },

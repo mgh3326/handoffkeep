@@ -143,8 +143,10 @@ type CheckRun struct {
 
 type RunFinding struct {
 	CheckFinding
-	Title string `json:"title"`
-	State string `json:"state"`
+	Title        string `json:"title"`
+	TitleKO      string `json:"title_ko,omitempty"`
+	TitleKOStale bool   `json:"title_ko_stale,omitempty"`
+	State        string `json:"state"`
 }
 
 type RunFigure struct {

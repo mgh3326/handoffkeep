@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -44,6 +45,14 @@ func TestCheckRunsAPIShapesDefaultAndLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	projectB := "check-ui-b"
+	findingTask, err := f.st.CreateTask(ctx, store.Task{Lane: "made-up-lane", Title: "made-up source title", Kind: "implement", CreatedBy: "tester", Project: &projectB})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.st.PutTranslation(ctx, store.Translation{Entity: "task", EntityID: strconv.FormatInt(findingTask.ID, 10), Field: "title", Lang: "ko", SourceSHA256: store.SourceSHA256(findingTask.Title), Text: "가짜 번역 제목", Translator: "tester"}); err != nil {
+		t.Fatal(err)
+	}
 	started := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
 	for i := int64(1); i <= 21; i++ {
 		in := store.CheckRunInput{StartedAt: started.Add(time.Duration(i) * time.Minute), Head: "abc123", Where: "made-up-host", Drives: []store.CheckDrive{{Name: "road", Verdict: "pass", Minutes: runMinutes(1.25)}}}
@@ -51,7 +60,7 @@ func TestCheckRunsAPIShapesDefaultAndLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	newest := store.CheckRunInput{StartedAt: started.Add(24 * time.Hour), Head: "def456", Where: "made-up-host", Drives: []store.CheckDrive{{Name: "road", Verdict: "fail", Note: "made-up failure"}}}
+	newest := store.CheckRunInput{StartedAt: started.Add(24 * time.Hour), Head: "def456", Where: "made-up-host", Drives: []store.CheckDrive{{Name: "road", Verdict: "fail", Note: "made-up failure"}}, Findings: []store.CheckFinding{{Task: findingTask.ID, Note: "made-up finding note"}}}
 	if _, err := f.st.AddCheckRun(ctx, "check-ui-b", nil, newest, "tester"); err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +89,7 @@ func TestCheckRunsAPIShapesDefaultAndLimit(t *testing.T) {
 	detailRec := httptest.NewRecorder()
 	h.checkRunDetail(detailRec, httptest.NewRequest(http.MethodGet, "/ui/api/check-runs/check-ui-b/1", nil), operator, "check-ui-b/1")
 	var detail checkRunDetailResponse
-	if err := json.Unmarshal(detailRec.Body.Bytes(), &detail); err != nil || detail.Run.Project != "check-ui-b" || detail.Run.Number != 1 || detail.AsOf.IsZero() {
+	if err := json.Unmarshal(detailRec.Body.Bytes(), &detail); err != nil || detail.Run.Project != "check-ui-b" || detail.Run.Number != 1 || detail.AsOf.IsZero() || len(detail.Run.Findings) != 1 || detail.Run.Findings[0].TitleKO != "가짜 번역 제목" {
 		t.Fatalf("detail=%+v err=%v body=%s", detail, err, detailRec.Body.String())
 	}
 	for _, tc := range []struct{ path, project, raw string }{{"/ui/api/check-runs?project=absent", "absent", ""}, {"/ui/api/check-runs/check-ui-b/2", "", "check-ui-b/2"}} {
@@ -117,5 +126,8 @@ func TestCheckRunPageRoutes(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s status=%d, want 400", path, rec.Code)
 		}
+	}
+	if got := routePattern("/ui/check-runs/demo/12"); got != "/ui/check-runs/{project}/{number}" {
+		t.Fatalf("route pattern = %q", got)
 	}
 }

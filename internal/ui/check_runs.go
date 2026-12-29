@@ -3,6 +3,7 @@ package ui
 import (
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +40,7 @@ func (h *Handler) checkRuns(w http.ResponseWriter, r *http.Request, identity cfa
 	for i, project := range projects {
 		names[i] = project.Name
 	}
+	sort.Strings(names)
 	project := r.URL.Query().Get("project")
 	if project == "" && len(projects) > 0 {
 		project = projects[0].Name
@@ -94,6 +96,24 @@ func (h *Handler) checkRunDetail(w http.ResponseWriter, r *http.Request, identit
 	if err != nil {
 		readFailed(w, r, err)
 		return
+	}
+	sources := make([]store.TranslationSource, 0, len(runs[0].Findings))
+	for _, finding := range runs[0].Findings {
+		sources = append(sources, store.TranslationSource{EntityID: strconv.FormatInt(finding.Task, 10), Field: "title", Original: finding.Title})
+	}
+	translations, err := h.store.ListTranslations(r.Context(), "task", sources)
+	if err != nil {
+		readFailed(w, r, err)
+		return
+	}
+	byID := make(map[string]store.Translation, len(translations))
+	for _, tr := range translations {
+		byID[tr.EntityID] = tr
+	}
+	for i := range runs[0].Findings {
+		if tr, ok := byID[strconv.FormatInt(runs[0].Findings[i].Task, 10)]; ok {
+			runs[0].Findings[i].TitleKO, runs[0].Findings[i].TitleKOStale = tr.Text, tr.Stale
+		}
 	}
 	writeBoardJSON(w, checkRunDetailResponse{AsOf: now, Run: runs[0]})
 }
