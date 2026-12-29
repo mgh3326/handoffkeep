@@ -133,10 +133,11 @@ func (s *Store) checkRunMerges(ctx context.Context, tx transaction, project stri
 		 FROM task_events e JOIN tasks t ON t.id=e.task_id
 		 WHERE t.project=$1 AND e.kind='transition' AND e."to"='merged'
 		 AND e.applied AND e.source=$2 AND e.at >= $3`,
-		"SELECT COUNT(DISTINCT NULLIF(JSON_UNQUOTE(JSON_EXTRACT(e.refs,'$.pr')),'')) "+
+		"SELECT COUNT(DISTINCT NULLIF(JSON_UNQUOTE(JSON_EXTRACT(e.refs,'$.pr')) COLLATE utf8mb4_0900_bin,'')) "+
 			"FROM task_events e JOIN tasks t ON t.id=e.task_id "+
 			"WHERE t.project=? AND e.kind='transition' AND e.`to`='merged' "+
-			"AND e.applied AND e.source=? AND e.at >= ? AND JSON_TYPE(JSON_EXTRACT(e.refs,'$.pr'))='STRING'"),
+			"AND e.applied AND e.source=? AND e.at >= ? "+
+			"AND JSON_TYPE(JSON_EXTRACT(e.refs,'$.pr')) COLLATE utf8mb4_0900_bin='STRING'"),
 		project, SourceMergewakeMerge, start).Scan(&merges)
 	return merges, err
 }
