@@ -773,9 +773,7 @@ func caseCoreMilestones(t *testing.T, s *Store) {
 		t.Fatal(err)
 	}
 	setCoreState(t, s, probe.ID, StateDeveloping)
-	if _, err := s.db().Exec(ctx, s.q("UPDATE tasks SET created_at=$1 WHERE id=$2", "UPDATE tasks SET created_at=? WHERE id=?"), old, probe.ID); err != nil {
-		t.Fatal(err)
-	}
+	execCoreRaw(t, s, "UPDATE tasks SET created_at=$1 WHERE id=$2", "UPDATE tasks SET created_at=? WHERE id=?", old, probe.ID)
 	if ids := inAlpha(TaskQuery{Stalled: true}); len(ids) != 0 {
 		t.Fatalf("alpha stalled = %v, want none", ids)
 	}
@@ -874,7 +872,26 @@ func caseCoreMilestones(t *testing.T, s *Store) {
 // test read tasks.state; the state machine has its own tests.
 func setCoreState(t *testing.T, s *Store, id int64, state string) {
 	t.Helper()
-	if _, err := s.db().Exec(t.Context(), s.q("UPDATE tasks SET state=$1 WHERE id=$2", "UPDATE tasks SET state=? WHERE id=?"), state, id); err != nil {
+	execCoreRaw(t, s, "UPDATE tasks SET state=$1 WHERE id=$2", "UPDATE tasks SET state=? WHERE id=?", state, id)
+}
+
+// execCoreRaw runs one raw statement inside a store transaction, as the other
+// raw task writes do. On MySQL the tasks trigger logs the row in sync_log, and
+// the sync id is assigned only when a store transaction commits; a bare
+// s.db().Exec would leave the row without one, and the MySQL cleanup refuses it.
+func execCoreRaw(t *testing.T, s *Store, pg, mysql string, args ...any) {
+	t.Helper()
+	ctx := t.Context()
+	tx, release, err := s.begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, s.q(pg, mysql), args...); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 }
