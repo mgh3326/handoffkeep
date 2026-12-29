@@ -2770,6 +2770,9 @@ func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (
 	if x.Source != "" || x.SourceRef != "" {
 		return x, invalidTask("invalid task: source and source_ref are set by intake and ticket sets")
 	}
+	if x.MilestoneID != nil && *x.MilestoneID < 1 {
+		return x, invalidTask("invalid task: milestone_id must be a positive id")
+	}
 	if err := guard.Reject(x.Title); err != nil {
 		return x, err
 	}
@@ -2811,6 +2814,11 @@ func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (
 		if err = requireTaskProject(ctx, tx, x.Project); err != nil {
 			return err
 		}
+		if x.MilestoneID != nil {
+			if err = s.checkTaskMilestoneTx(ctx, tx, x.Project, *x.MilestoneID); err != nil {
+				return err
+			}
+		}
 		// refs.pr is one full PR URL on create too (hk 4844), so it is stored
 		// normalised; the refs JSON above is re-marshalled with it.
 		if inputPR != "" {
@@ -2850,14 +2858,14 @@ func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (
 		if s.dialect == mysqlDialect {
 			// No RETURNING: the id comes from the insert and the row is read back
 			// in the same transaction, which also yields the stored timestamps.
-			id, err := tx.InsertID(ctx, `INSERT INTO tasks(lane,parent_lane,title,kind,state,priority,refs,claimed_by,created_by,created_at,updated_at,last_activity_at,body_doc,project,area,expected,parent_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, x.Lane, x.ParentLane, x.Title, x.Kind, x.State, x.Priority, string(refs), x.ClaimedBy, x.CreatedBy, x.CreatedAt, x.UpdatedAt, x.CreatedAt, x.BodyDoc, x.Project, x.Area, x.Expected, parentID)
+			id, err := tx.InsertID(ctx, `INSERT INTO tasks(lane,parent_lane,title,kind,state,priority,refs,claimed_by,created_by,created_at,updated_at,last_activity_at,body_doc,project,area,expected,parent_id,milestone_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, x.Lane, x.ParentLane, x.Title, x.Kind, x.State, x.Priority, string(refs), x.ClaimedBy, x.CreatedBy, x.CreatedAt, x.UpdatedAt, x.CreatedAt, x.BodyDoc, x.Project, x.Area, x.Expected, parentID, x.MilestoneID)
 			if err != nil {
 				return err
 			}
 			if err = scanTask(tx.QueryRow(ctx, `SELECT `+taskColumns+` FROM tasks WHERE id=?`, id), &x); err != nil {
 				return err
 			}
-		} else if err = scanTask(tx.QueryRow(ctx, `INSERT INTO tasks(lane,parent_lane,title,kind,state,priority,refs,claimed_by,created_by,created_at,updated_at,last_activity_at,body_doc,project,area,expected,parent_id) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$10,$12,$13,$14,$15,$16) RETURNING `+taskColumns, x.Lane, x.ParentLane, x.Title, x.Kind, x.State, x.Priority, string(refs), x.ClaimedBy, x.CreatedBy, x.CreatedAt, x.UpdatedAt, x.BodyDoc, x.Project, x.Area, x.Expected, parentID), &x); err != nil {
+		} else if err = scanTask(tx.QueryRow(ctx, `INSERT INTO tasks(lane,parent_lane,title,kind,state,priority,refs,claimed_by,created_by,created_at,updated_at,last_activity_at,body_doc,project,area,expected,parent_id,milestone_id) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$10,$12,$13,$14,$15,$16,$17) RETURNING `+taskColumns, x.Lane, x.ParentLane, x.Title, x.Kind, x.State, x.Priority, string(refs), x.ClaimedBy, x.CreatedBy, x.CreatedAt, x.UpdatedAt, x.BodyDoc, x.Project, x.Area, x.Expected, parentID, x.MilestoneID), &x); err != nil {
 			return err
 		}
 		if check != nil && check.Link != 0 {
@@ -3369,6 +3377,10 @@ type TaskQuery struct {
 	AfterID *int64
 	// ChangeID keeps the tasks linked to that change, ordered by id.
 	ChangeID *int64
+	// MilestoneID keeps the tasks of that milestone. It combines with every
+	// other filter except ChangeID; a value below 1 is an invalid task query,
+	// and a milestone no row has answers ErrMilestoneNotFound.
+	MilestoneID *int64
 	// UpdatedSince and AfterUpdatedAt select the (updated_at,id) keyset the
 	// MCP paging reads use. Setting either switches the order to updated_at
 	// then id, oldest first. AfterUpdatedAt pages strictly after one row.
@@ -3388,8 +3400,20 @@ func (s *Store) ListTasksFiltered(ctx context.Context, tq TaskQuery) ([]Task, er
 	if !validTaskQuery(tq.Lane, tq.State, tq.ParentLane, tq.Project) || (tq.AfterID != nil && *tq.AfterID < 0) || !validTaskSet(tq.Set) {
 		return nil, invalidTask("invalid task query")
 	}
+	if tq.MilestoneID != nil && (*tq.MilestoneID < 1 || tq.ChangeID != nil) {
+		return nil, invalidTask("invalid task query")
+	}
 	if err := checkTaskAreaFilter(tq.Area); err != nil {
 		return nil, err
+	}
+	if tq.MilestoneID != nil {
+		var known bool
+		if err := s.db().QueryRow(ctx, s.q(`SELECT EXISTS(SELECT 1 FROM project_milestones WHERE id=$1)`, `SELECT EXISTS(SELECT 1 FROM project_milestones WHERE id=?)`), *tq.MilestoneID).Scan(&known); err != nil {
+			return nil, err
+		}
+		if !known {
+			return nil, ErrMilestoneNotFound
+		}
 	}
 	limit := tq.Limit
 	if limit < 1 {
@@ -3457,6 +3481,10 @@ func (s *Store) ListTasksFiltered(ctx context.Context, tq TaskQuery) ([]Task, er
 	if tq.ChangeID != nil {
 		args = append(args, *tq.ChangeID)
 		q += " AND id IN (SELECT task_id FROM change_tasks WHERE change_id=" + ph() + ")"
+	}
+	if tq.MilestoneID != nil {
+		args = append(args, *tq.MilestoneID)
+		q += " AND milestone_id=" + ph()
 	}
 	if tq.UpdatedSince != nil {
 		args = append(args, tq.UpdatedSince.UTC())

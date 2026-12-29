@@ -58,7 +58,7 @@ func registerOperatorTools(s *gmcp.Server, service api.Service, p principal) {
 	}, o.taskGet)
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "task_list",
-		Description: "List hk tasks with optional state, lane and project filters, up to 100. Pass cursor (an empty string for the first page) for deterministic pages ordered by updated_at then id, and follow next_cursor until it is empty; updated_since (RFC3339) starts at tasks updated at or after that time. Without cursor or updated_since this is the previous unpaged list. Returns JSON task summaries with console_url and the YouTrack id when a task is mirrored.",
+		Description: "List hk tasks with optional state, lane, project and milestone_id filters, up to 100. Pass cursor (an empty string for the first page) for deterministic pages ordered by updated_at then id, and follow next_cursor until it is empty; updated_since (RFC3339) starts at tasks updated at or after that time. Without cursor or updated_since this is the previous unpaged list. Returns JSON task summaries with console_url and the YouTrack id when a task is mirrored.",
 		Annotations: readOnlyAnnotations(),
 	}, o.taskList)
 	gmcp.AddTool(s, &gmcp.Tool{
@@ -456,6 +456,7 @@ type taskListInput struct {
 	Limit        int     `json:"limit,omitempty" jsonschema:"Optional. Maximum tasks per page; values below 1 use the default of 20 and values above 100 are clamped to 100."`
 	Cursor       *string `json:"cursor,omitempty" jsonschema:"Optional. Opaque pagination cursor returned as next_cursor by the previous page; send an empty string for the first page. Never construct or parse one. Example: eyJrIjoidGFza19saXN0IiwidCI6IjIwMjYtMTItMjBUMDk6MzA6MDBaIiwiaSI6NDJ9."`
 	UpdatedSince string  `json:"updated_since,omitempty" jsonschema:"Optional. RFC3339 timestamp with a timezone offset; returns tasks updated at or after it. Example: 2026-12-20T09:30:00Z."`
+	MilestoneID  *int64  `json:"milestone_id,omitempty" jsonschema:"Optional. Restrict to tasks in this milestone id; an id no milestone has is an error, and a value below 1 is refused. Example: 4."`
 }
 
 func (o operatorTools) taskList(ctx context.Context, _ *gmcp.CallToolRequest, in taskListInput) (*gmcp.CallToolResult, any, error) {
@@ -470,7 +471,7 @@ func (o operatorTools) taskList(ctx context.Context, _ *gmcp.CallToolRequest, in
 
 func (o operatorTools) taskListUnpaged(ctx context.Context, in taskListInput) (*gmcp.CallToolResult, any, error) {
 	limit := clampLimit(in.Limit, taskListDefaultLimit, taskListMaxLimit)
-	query := store.TaskQuery{Lane: strings.TrimSpace(in.Lane), State: strings.TrimSpace(in.State), Limit: limit + 1}
+	query := store.TaskQuery{Lane: strings.TrimSpace(in.Lane), State: strings.TrimSpace(in.State), MilestoneID: in.MilestoneID, Limit: limit + 1}
 	if in.Project != "" {
 		project := in.Project
 		query.Project = &project
@@ -495,7 +496,7 @@ func (o operatorTools) taskListUnpaged(ctx context.Context, in taskListInput) (*
 // cursor; the changes_since feed is the exactly-once view for a watcher.
 func (o operatorTools) taskListPaged(ctx context.Context, in taskListInput) (*gmcp.CallToolResult, any, error) {
 	limit := clampLimit(in.Limit, taskListDefaultLimit, taskListMaxLimit)
-	query := store.TaskQuery{Lane: strings.TrimSpace(in.Lane), State: strings.TrimSpace(in.State), Limit: limit + 1}
+	query := store.TaskQuery{Lane: strings.TrimSpace(in.Lane), State: strings.TrimSpace(in.State), MilestoneID: in.MilestoneID, Limit: limit + 1}
 	if in.Project != "" {
 		project := in.Project
 		query.Project = &project

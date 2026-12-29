@@ -704,10 +704,9 @@ func (s Server) Handler() http.Handler {
 	m.HandleFunc("GET /v1/tasks/projects/{project}/metadata", s.projectMetadata)
 	m.HandleFunc("PUT /v1/tasks/projects/{project}/metadata", s.projectMetadata)
 	m.HandleFunc("PATCH /v1/tasks/projects/{project}/metadata", s.projectMetadata)
-	m.HandleFunc("POST /v1/milestones", s.milestoneSave)
-	m.HandleFunc("PUT /v1/milestones/{milestone}", s.milestoneSave)
+	m.HandleFunc("GET /v1/milestones", s.milestonesList)
+	m.HandleFunc("POST /v1/milestones", s.milestoneCreate)
 	m.HandleFunc("PATCH /v1/milestones/{milestone}", s.milestonePatch)
-	m.HandleFunc("GET /v1/milestones/{milestone}", s.milestoneGet)
 	m.HandleFunc("GET /v1/tasks/states", s.taskStates)
 	m.HandleFunc("GET /v1/tasks/states/snapshot", s.taskStatesSnapshot)
 	m.HandleFunc("PUT /v1/tasks/{id}/spawn", s.taskSpawnPut)
@@ -919,7 +918,7 @@ func (s Server) tasksList(w http.ResponseWriter, r *http.Request) {
 			writeParamError(w, http.StatusBadRequest, "invalid_context", "change", "a positive integer")
 			return
 		}
-		for _, other := range []string{"lane", "state", "parent_lane", "project", "area", "stalled", "after_id"} {
+		for _, other := range []string{"lane", "state", "parent_lane", "project", "area", "stalled", "after_id", "milestone"} {
 			if r.URL.Query().Has(other) {
 				writeParamError(w, http.StatusBadRequest, "invalid_context", "change", "change only, no other filters")
 				return
@@ -982,11 +981,20 @@ func (s Server) tasksList(w http.ResponseWriter, r *http.Request) {
 		}
 		stalled = v
 	}
+	var milestone *int64
+	if r.URL.Query().Has("milestone") {
+		id, parseErr := strconv.ParseInt(r.URL.Query().Get("milestone"), 10, 64)
+		if parseErr != nil || id < 1 {
+			writeParamError(w, http.StatusBadRequest, "invalid_context", "milestone", "a positive integer")
+			return
+		}
+		milestone = &id
+	}
 	var xs []store.Task
 	var err error
 	switch {
-	case stalled:
-		q := store.TaskQuery{Lane: lane, State: state, ParentLane: parentLane, Project: project, Area: area, Stalled: true, Limit: limit}
+	case stalled || milestone != nil:
+		q := store.TaskQuery{Lane: lane, State: state, ParentLane: parentLane, Project: project, Area: area, Stalled: stalled, MilestoneID: milestone, Limit: limit}
 		if r.URL.Query().Has("after_id") {
 			afterID, ok := taskCursor(w, r, "after_id", "invalid_context")
 			if !ok {
@@ -1023,6 +1031,10 @@ func (s Server) tasksList(w http.ResponseWriter, r *http.Request) {
 		// Same echo again: an old server ignores stalled=true and would
 		// answer with every task.
 		body["stalled"] = true
+	}
+	if milestone != nil {
+		// And again: an old server ignores ?milestone and answers with every task.
+		body["milestone"] = *milestone
 	}
 	jsonOut(w, http.StatusOK, body)
 }
