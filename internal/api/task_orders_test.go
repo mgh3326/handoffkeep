@@ -171,7 +171,7 @@ func TestDotsRequestTargetServiceAPI(t *testing.T) {
 		status             int
 	}{
 		{"omitted", "", "dots", http.StatusCreated},
-		{"targeted", "duet", "service-requests", http.StatusCreated},
+		{"targeted", "duet", store.LaneAgentRequests, http.StatusCreated},
 		{"invalid", "unknown", "", http.StatusBadRequest},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

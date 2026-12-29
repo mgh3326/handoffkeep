@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // mysqlMigration steps must be restartable: MySQL DDL commits independently,
@@ -143,8 +144,10 @@ func migrateMySQL(ctx context.Context, db *sql.DB, migrations []mysqlMigration) 
 		return fmt.Errorf("acquire mysql migration lock")
 	}
 	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
 		var released sql.NullInt64
-		err := conn.QueryRowContext(context.Background(), `SELECT RELEASE_LOCK(CONCAT('hk:migrate:', LEFT(SHA2(DATABASE(), 256), 48)))`).Scan(&released)
+		err := conn.QueryRowContext(cleanup, `SELECT RELEASE_LOCK(CONCAT('hk:migrate:', LEFT(SHA2(DATABASE(), 256), 48)))`).Scan(&released)
 		if err != nil || !released.Valid || released.Int64 != 1 {
 			// Do not return a connection that could still own the lock to the pool.
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
@@ -211,6 +214,15 @@ func mysqlUnlessCheckLists(name, value, stmt string) string {
 	return strings.Join([]string{"", "check_lists", name, value, stmt}, mysqlGuardSep)
 }
 
+// mysqlSynced runs a data step on table in one transaction that carries a sync
+// token, so the rows its triggers add to sync_log get their sync_ids with the change.
+// An autocommit write to a synced table fails: sync_log.txn is NOT NULL. The
+// statement runs again after a restart, so it must match nothing the second
+// time.
+func mysqlSynced(table, stmt string) string {
+	return strings.Join([]string{"", "synced", table, table, stmt}, mysqlGuardSep)
+}
+
 // mysqlRequireEmpty is a refusal, not a conditional: the step fails with the
 // table's name and row count while the table holds any row, and passes when it
 // is empty or absent (requireMySQLEmpty). It has no statement of its own.
@@ -237,6 +249,13 @@ func execMySQLStep(ctx context.Context, conn *sql.Conn, step string) error {
 	}
 	if kind == "require_empty" {
 		return requireMySQLEmpty(ctx, conn, table)
+	}
+	if kind == "synced" {
+		defer clearMySQLTxnToken(conn)
+		return mysqlWriteTransactionOnce(ctx, conn, func(tx transaction) error {
+			_, err := tx.Exec(ctx, stmt)
+			return err
+		})
 	}
 	var query string
 	switch kind {

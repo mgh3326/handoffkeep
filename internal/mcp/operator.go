@@ -254,7 +254,7 @@ func stateMatches(task store.Task, filter store.StateFilter) bool {
 type taskSearchInput struct {
 	Query   string `json:"query" jsonschema:"Required. Text to search in task titles, bodies and Korean translations; blank is refused. Example: inbox."`
 	State   string `json:"state,omitempty" jsonschema:"Optional. State filter; allowed values: triage, backlog, unstarted, researching, developing, reviewing, merged, deployed, completed, dropped, duplicate, icebox; legacy aliases claimed, in_progress, verifying, join, hold, needs_decision and reopened are accepted; empty means every state. Example: backlog."`
-	Lane    string `json:"lane,omitempty" jsonschema:"Optional. Restrict to tasks in this lane; empty means every lane. Example: dots."`
+	Lane    string `json:"lane,omitempty" jsonschema:"Optional. Restrict to tasks in this lane; empty means every lane. Example: agent-requests."`
 	Project string `json:"project,omitempty" jsonschema:"Optional. Restrict to tasks in this project name; empty means every project. Example: handoffkeep."`
 	Limit   int    `json:"limit,omitempty" jsonschema:"Optional. Maximum results to return; values below 1 use the default of 20 and values above 50 are clamped to 50."`
 }
@@ -451,7 +451,7 @@ func (o operatorTools) lastComments(ctx context.Context, taskID int64, limit int
 
 type taskListInput struct {
 	State        string  `json:"state,omitempty" jsonschema:"Optional. State filter; allowed values: triage, backlog, unstarted, researching, developing, reviewing, merged, deployed, completed, dropped, duplicate, icebox; legacy aliases claimed, in_progress, verifying, join, hold, needs_decision and reopened are accepted; empty means every state. Example: developing."`
-	Lane         string  `json:"lane,omitempty" jsonschema:"Optional. Restrict to tasks in this lane; empty means every lane. Example: dots."`
+	Lane         string  `json:"lane,omitempty" jsonschema:"Optional. Restrict to tasks in this lane; empty means every lane. Example: agent-requests."`
 	Project      string  `json:"project,omitempty" jsonschema:"Optional. Restrict to tasks in this project name; empty means every project. Example: handoffkeep."`
 	Limit        int     `json:"limit,omitempty" jsonschema:"Optional. Maximum tasks per page; values below 1 use the default of 20 and values above 100 are clamped to 100."`
 	Cursor       *string `json:"cursor,omitempty" jsonschema:"Optional. Opaque pagination cursor returned as next_cursor by the previous page; send an empty string for the first page. Never construct or parse one. Example: eyJrIjoidGFza19saXN0IiwidCI6IjIwMjYtMTItMjBUMDk6MzA6MDBaIiwiaSI6NDJ9."`
@@ -1040,7 +1040,7 @@ type taskIntakeInput struct {
 	Title          string `json:"title" jsonschema:"Required. New task title; nonblank valid text. Example: MCP tool surface follow-up."`
 	Body           string `json:"body" jsonschema:"Required. New task body text; valid UTF-8 without a NUL byte. Example: Describe the task body and acceptance here."`
 	Project        string `json:"project" jsonschema:"Required. Existing hk project name to file the task into. Example: handoffkeep."`
-	Lane           string `json:"lane,omitempty" jsonschema:"Optional. Lane name for the new task; empty uses the store intake lane triage. Example: dots."`
+	Lane           string `json:"lane,omitempty" jsonschema:"Optional. Lane name for the new task; empty uses the store intake lane triage. Example: handoffkeep-design."`
 	Discussion     bool   `json:"discussion,omitempty" jsonschema:"선택 항목. true이면 triage 작업을 discussion 레인에 만들고 접수 및 댓글 소유 레인 알림을 억제합니다."`
 	IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Optional. Client-chosen idempotency key of at most 128 bytes with no NUL byte; a repeat returns the task that key filed. Example: intake-1."`
 }

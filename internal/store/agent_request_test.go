@@ -35,7 +35,7 @@ func TestAgentRequestRecordsSenderNoticeAndAudit(t *testing.T) {
 	if replayed {
 		t.Fatal("first request reported as replayed")
 	}
-	if task.Lane != "service-requests" || task.ParentLane != design || task.Source != "dots" || !strings.HasPrefix(task.SourceRef, "hk-") {
+	if task.Lane != LaneAgentRequests || task.ParentLane != design || task.Source != "dots" || !strings.HasPrefix(task.SourceRef, "hk-") {
 		t.Fatalf("task = %+v", task)
 	}
 	if task.TargetService == nil || *task.TargetService != MCPServiceDuet {

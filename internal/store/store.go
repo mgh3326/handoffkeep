@@ -3082,7 +3082,9 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 		return Task{}, false, err
 	}
 
-	if _, isServiceRequest := serviceRequestTarget(x); isServiceRequest {
+	// No request leaves the shared lane, one a previous release moved there
+	// without a target included.
+	if _, isServiceRequest := serviceRequestTarget(x); isServiceRequest || (x.Lane == LaneAgentRequests && IsHKDotsRequest(x)) {
 		if x.TargetService != nil {
 			return Task{}, false, ErrServiceRequestConflict
 		}
@@ -3102,6 +3104,12 @@ func (s *Store) relaneTaskTx(ctx context.Context, tx transaction, id int64, to, 
 	}
 	if to == LaneDiscussion {
 		return Task{}, false, checkDiscussionLane(LaneDiscussion)
+	}
+	// Nothing is moved into the shared lane. A task that is not a request does
+	// not belong there, and a request without a target keeps the shape the
+	// previous release reads until hk 11632.
+	if to == LaneAgentRequests {
+		return Task{}, false, ErrServiceRequestConflict
 	}
 	if !allowNewLane {
 		known, err := knownTaskLanesTx(ctx, tx, to)

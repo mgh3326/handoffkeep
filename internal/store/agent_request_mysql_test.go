@@ -56,7 +56,7 @@ func TestAgentRequestMySQL(t *testing.T) {
 			first = task
 		}
 	}
-	if first.ParentLane != design || first.Lane != "service-requests" || first.CreatedBy != "agent:dots" || AgentSendService(first.CreatedBy) != MCPServiceDots {
+	if first.ParentLane != design || first.Lane != LaneAgentRequests || first.CreatedBy != "agent:dots" || AgentSendService(first.CreatedBy) != MCPServiceDots {
 		t.Fatalf("first task = %+v", first)
 	}
 	replayIn := DotsRequestInput{

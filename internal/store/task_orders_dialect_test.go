@@ -539,7 +539,7 @@ func ordersCaseIssueRequest(t *testing.T, s *Store) {
 
 	request, replayed, err := s.IssueTaskOrderRequest(ctx, id, "issuer", in)
 	keyHash := sha256.Sum256([]byte("\x00task-order/" + id))
-	if err != nil || replayed || request.Lane != "service-requests" || deref(request.TargetService) != "duet" ||
+	if err != nil || replayed || request.Lane != LaneAgentRequests || deref(request.TargetService) != "duet" ||
 		request.ParentLane != f.designLane || request.Source != "dots" || request.SourceRef != fmt.Sprintf("hk-%x", keyHash) {
 		t.Fatalf("request=%+v replayed=%v err=%v", request, replayed, err)
 	}
@@ -555,7 +555,7 @@ func ordersCaseIssueRequest(t *testing.T, s *Store) {
 		!strings.Contains(err.Error(), "idempotency key was already used with different input") {
 		t.Fatalf("changed request body: %v", err)
 	}
-	requests, err := s.ListTasks(ctx, "service-requests", "", f.designLane, nil, nil, 10)
+	requests, err := s.ListTasks(ctx, LaneAgentRequests, "", f.designLane, nil, nil, 10)
 	if err != nil || len(requests) != 1 || requests[0].ID != request.ID {
 		t.Fatalf("requests after replay: %+v err=%v", requests, err)
 	}
@@ -739,7 +739,7 @@ func ordersCaseIssueRequestProvenance(t *testing.T, s *Store) {
 	defer release()
 	defer tx.Rollback(ctx)
 	row, err := insertTriageTaskTx(ctx, tx, triageItem{Title: "Unrelated task", Kind: "verify"},
-		"dots", sourceRef, "service-requests", nil, "tester", time.Now().UTC())
+		"dots", sourceRef, LaneAgentRequests, nil, "tester", time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}

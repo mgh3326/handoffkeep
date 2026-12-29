@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -147,14 +148,14 @@ func keyedDotsRequestSourceRef(key string) string {
 }
 
 func prepareDotsRequest(by, keyScope string, in DotsRequestInput, laneInDigest bool) (preparedDotsRequest, error) {
+	// A request that names no agent keeps the shape the previous release
+	// writes, no target in lane dots, until hk 11632.
 	taskLane := "dots"
 	if in.TargetService != "" {
 		if !ValidMCPService(in.TargetService) {
 			return preparedDotsRequest{}, dotsRequestInvalid("invalid target service")
 		}
-		if in.TargetService != "dots" {
-			taskLane = "service-requests"
-		}
+		taskLane = LaneAgentRequests
 	}
 	lane := in.RequesterLane
 	if lane == "" {
@@ -282,7 +283,9 @@ func (s *Store) checkDotsRequestReplayTx(ctx context.Context, tx transaction, ex
 	if err != nil {
 		return err
 	}
-	if !issued || original != request.digest || deref(existing.TargetService) != request.input.TargetService {
+	// No target and 'dots' name the same agent. hk 11632 writes 'dots' on the
+	// rows that have no target, and this release is then the previous one.
+	if !issued || original != request.digest || cmp.Or(deref(existing.TargetService), MCPServiceDots) != cmp.Or(request.input.TargetService, MCPServiceDots) {
 		return dotsRequestInvalid("idempotency key was already used with different input")
 	}
 	return nil
@@ -383,7 +386,8 @@ func IsHKDotsRequest(task Task) bool {
 	return task.Source == "dots" && strings.HasPrefix(task.SourceRef, "hk-")
 }
 
-// serviceRequestTarget classifies targeted and legacy service requests.
+// serviceRequestTarget says whose a request is: its target. A request with no
+// target is dots' while it is in lane dots.
 func serviceRequestTarget(x Task) (string, bool) {
 	if IsHKDotsRequest(x) {
 		if x.TargetService != nil {

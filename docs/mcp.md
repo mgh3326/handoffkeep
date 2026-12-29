@@ -13,9 +13,11 @@ The authenticated caller is the default requester lane. The equivalent API
 is `POST /v1/dots/requests` with `title`, `body`, `requester_lane`, and
 `project`. Pass `--idempotency-key` to retry a request without creating a
 second task. The API accepts the same value as `idempotency_key`. Each request
-is a task in the `dots` lane; its body is an hk
-document and its `parent_lane` identifies the requester. A dots or service
-request cannot be moved to another lane.
+that names its agent is a task in the `agent-requests` lane, and its
+`target_service` says which agent. A request that names none is for dots and is
+a task in the `dots` lane. A request's body is an hk document and its
+`parent_lane` identifies the requester. A request cannot be moved to another
+lane, and no task can be moved into `agent-requests`.
 
 A design request is filed with `--type CREATE_MOCKUP`, `CREATE_ASSET` or
 `REVIEW_IMPLEMENTATION`. Its body must carry the policy template sections
