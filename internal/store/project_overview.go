@@ -71,10 +71,15 @@ type ProjectOverdueTask struct {
 	DueAt    time.Time `json:"due_at"`
 }
 
-// openBlockedSQL is true for a task (alias t) with at least one unarchived
-// blocks edge from a blocker that is still open.
+// openBlockerSQL is the one rule for a blocking edge that still blocks: an
+// unarchived blocks edge (alias r) whose blocker (alias b) is still open. It is
+// shared by openBlockedSQL, the milestone counts and a milestone task's
+// blocked_by, so they cannot disagree.
+const openBlockerSQL = `r.kind='blocks' AND r.archived_at IS NULL AND b.state NOT IN (` + settledStatesSQL + `)`
+
+// openBlockedSQL is true for a task (alias t) with at least one open blocker.
 const openBlockedSQL = `EXISTS (SELECT 1 FROM task_relations r JOIN tasks b ON b.id=r.src_id
-	WHERE r.kind='blocks' AND r.dst_id=t.id AND r.archived_at IS NULL AND b.state NOT IN (` + settledStatesSQL + `))`
+	WHERE r.dst_id=t.id AND ` + openBlockerSQL + `)`
 
 // ListProjectOverviews returns every configured project in name order with its
 // owner, metadata, open task counts and health. now is the as-of instant for

@@ -168,6 +168,34 @@ func (s *Store) ListMilestones(ctx context.Context, project string) ([]Milestone
 		where = " WHERE m.project=" + s.q("$1", "?")
 		args = append(args, project)
 	}
+	out, err := s.milestoneSummaries(ctx, where, args...)
+	if err != nil {
+		return nil, err
+	}
+	finished := func(m MilestoneSummary) bool { return m.Tasks.Open == 0 && m.Tasks.Merged > 0 }
+	slices.SortFunc(out, func(a, b MilestoneSummary) int {
+		if c := strings.Compare(a.Project, b.Project); c != 0 {
+			return c
+		}
+		if fa, fb := finished(a), finished(b); fa != fb {
+			if fa {
+				return 1
+			}
+			return -1
+		}
+		if c := cmp.Compare(a.SortOrder, b.SortOrder); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out, nil
+}
+
+// milestoneSummaries reads the milestones that where selects (a WHERE clause on
+// alias m, "" for every milestone) with their task counts, in one query. Every
+// milestone answer counts through here, so they agree. The order is the
+// query's: callers sort.
+func (s *Store) milestoneSummaries(ctx context.Context, where string, args ...any) ([]MilestoneSummary, error) {
 	rows, err := s.db().Query(ctx, `SELECT m.id,m.project,m.name,m.description,m.sort_order,
 		COUNT(CASE WHEN t.state IN (`+milestoneOpenSQL+`) THEN 1 END),
 		COUNT(CASE WHEN t.state IN (`+milestoneOpenSQL+`) AND `+openBlockedSQL+` THEN 1 END),
@@ -190,22 +218,6 @@ func (s *Store) ListMilestones(ctx context.Context, project string) ([]Milestone
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	finished := func(m MilestoneSummary) bool { return m.Tasks.Open == 0 && m.Tasks.Merged > 0 }
-	slices.SortFunc(out, func(a, b MilestoneSummary) int {
-		if c := strings.Compare(a.Project, b.Project); c != 0 {
-			return c
-		}
-		if fa, fb := finished(a), finished(b); fa != fb {
-			if fa {
-				return 1
-			}
-			return -1
-		}
-		if c := cmp.Compare(a.SortOrder, b.SortOrder); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.ID, b.ID)
-	})
 	return out, nil
 }
 
