@@ -184,7 +184,7 @@ func taskRefs(pr, headSHA, reportPath, jobID, grade, tier string) (*store.TaskRe
 }
 
 func normalizeTaskArgs(args []string) ([]string, error) {
-	valueFlags := map[string]bool{"--url": true, "--token": true, "--lane": true, "--parent-lane": true, "--state": true, "--title": true, "--title-ko": true, "--body-ko": true, "--kind": true, "--priority": true, "--expected": true, "--by": true, "--to": true, "--closure": true, "--evidence": true, "--note": true, "--reason": true, "--question": true, "--limit": true, "--pr": true, "--head-sha": true, "--report-path": true, "--job-id": true, "--no-job": true, "--option": true, "--recommended": true, "--tier": true, "--grade": true, "--origin-pr": true, "--origin-task": true, "--doc": true, "--project": true, "--area": true, "--parent": true, "--duplicate-of": true, "--link": true}
+	valueFlags := map[string]bool{"--url": true, "--token": true, "--lane": true, "--parent-lane": true, "--state": true, "--title": true, "--title-ko": true, "--body-ko": true, "--kind": true, "--priority": true, "--expected": true, "--by": true, "--to": true, "--closure": true, "--evidence": true, "--note": true, "--reason": true, "--question": true, "--limit": true, "--pr": true, "--head-sha": true, "--report-path": true, "--job-id": true, "--no-job": true, "--option": true, "--recommended": true, "--tier": true, "--grade": true, "--origin-pr": true, "--origin-task": true, "--doc": true, "--project": true, "--area": true, "--parent": true, "--duplicate-of": true, "--link": true, "--milestone": true}
 	flags, positional := []string{}, []string{}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -249,7 +249,7 @@ func tasksCmd(args []string, out io.Writer) error {
 
 func tasksCmdE(args []string, out, errout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: tasks add|list|search|export|claim|transition|reopen|return-closed|rebind|relane|project|projects|owner|owners|milestone|set-area|areas|set-priority|close-rule|parent|relate|unrelate|wait|unwait|backfill-hierarchy|order|order-request|order-ack|order-withdraw|doc-ref|decision-request|decision-resolve|show|comment|comments|disposition|event|sweep|drift|settle-merged|hygiene|intake|triage")
+		return errors.New("usage: tasks add|list|search|export|claim|transition|reopen|return-closed|rebind|relane|project|projects|owner|owners|milestone|milestones|set-area|areas|set-priority|close-rule|parent|relate|unrelate|wait|unwait|backfill-hierarchy|order|order-request|order-ack|order-withdraw|doc-ref|decision-request|decision-resolve|show|comment|comments|disposition|event|sweep|drift|settle-merged|hygiene|intake|triage")
 	}
 	if args[0] == "disposition" {
 		return dispositionCmd(args[1:], out)
@@ -287,7 +287,7 @@ func tasksCmdE(args []string, out, errout io.Writer) error {
 	if args[0] == "owner" || args[0] == "owners" {
 		return taskOwnerCmd(args, out)
 	}
-	if args[0] == "milestone" {
+	if args[0] == "milestone" || args[0] == "milestones" {
 		return taskModelCmd(args, out)
 	}
 	if args[0] == "set-area" || args[0] == "areas" {
@@ -343,6 +343,7 @@ func tasksCmdE(args []string, out, errout io.Writer) error {
 	c := remoteClient(fs)
 	lane := fs.String("lane", "", "task lane")
 	parentLane := fs.String("parent-lane", "", "parent lane")
+	milestone := fs.Int64("milestone", 0, "milestone id (tasks add and tasks list only)")
 	state := fs.String("state", "", "task state (triage, backlog, unstarted, researching, developing, reviewing, merged, deployed, completed, dropped, duplicate, icebox; old names such as in_progress or hold are still accepted)")
 	parentID := fs.Int64("parent", 0, "parent task id (tasks add only)")
 	duplicateOf := fs.Int64("duplicate-of", 0, "task a duplicate transition points at (tasks transition --to duplicate)")
@@ -393,6 +394,7 @@ func tasksCmdE(args []string, out, errout io.Writer) error {
 		return err
 	}
 	docFlagUsed, noJobSet, projectSet, areaSet, expectedSet := false, false, false, false, false
+	milestoneSet := false
 	parentSet, duplicateOfSet, stalledSet := false, false, false
 	linkSet, kindSet, prioritySet := false, false, false
 	closureSet := false
@@ -439,6 +441,9 @@ func tasksCmdE(args []string, out, errout io.Writer) error {
 		if item.Name == "area" {
 			areaSet = true
 		}
+		if item.Name == "milestone" {
+			milestoneSet = true
+		}
 	})
 	noJobReason := ""
 	if noJobSet {
@@ -456,6 +461,9 @@ func tasksCmdE(args []string, out, errout io.Writer) error {
 	}
 	// A task body is attached only when the task is filed; no other
 	// subcommand writes body_doc, so the flag must not be silently ignored.
+	if milestoneSet && ((args[0] != "add" && args[0] != "list") || *milestone < 1) {
+		return errors.New("--milestone requires a positive milestone id and is accepted only by tasks add and tasks list")
+	}
 	if expectedSet && (args[0] != "add" || !store.ValidExpected(*expected)) {
 		return errors.New("--expected requires a positive duration and is accepted only by tasks add")
 	}
@@ -559,7 +567,11 @@ func tasksCmdE(args []string, out, errout io.Writer) error {
 			}
 			originalBody = doc.Body
 		}
-		x, err := c.CreateTaskChecked(ctx, store.Task{ParentID: parent, Expected: expectedDuration, Lane: *lane, ParentLane: *parentLane, Title: *title, Kind: *kind, Priority: *priority, Refs: *refs, BodyDoc: *bodyDoc, Project: project, Area: areaTag}, store.DuplicateCheck{Link: *link, New: *newTask})
+		var milestoneID *int64
+		if milestoneSet {
+			milestoneID = milestone
+		}
+		x, err := c.CreateTaskChecked(ctx, store.Task{ParentID: parent, Expected: expectedDuration, Lane: *lane, ParentLane: *parentLane, Title: *title, Kind: *kind, Priority: *priority, Refs: *refs, BodyDoc: *bodyDoc, Project: project, Area: areaTag, MilestoneID: milestoneID}, store.DuplicateCheck{Link: *link, New: *newTask})
 		if err != nil {
 			// invalid_context on create is a validation failure; append the
 			// add requirements rather than leave a bare code to diagnose.
@@ -601,9 +613,13 @@ func tasksCmdE(args []string, out, errout io.Writer) error {
 		if areaSet {
 			areaFilter = area
 		}
+		var milestoneFilter *int64
+		if milestoneSet {
+			milestoneFilter = milestone
+		}
 		var xs []store.Task
-		if *stalled {
-			xs, err = c.ListTasksFiltered(ctx, store.TaskQuery{Lane: *lane, State: *state, ParentLane: *parentLane, Project: projectFilter, Area: areaFilter, Stalled: true, Limit: *limit})
+		if *stalled || milestoneFilter != nil {
+			xs, err = c.ListTasksFiltered(ctx, store.TaskQuery{Lane: *lane, State: *state, ParentLane: *parentLane, Project: projectFilter, Area: areaFilter, Stalled: *stalled, MilestoneID: milestoneFilter, Limit: *limit})
 		} else {
 			xs, err = c.ListTasks(ctx, *lane, *state, *parentLane, projectFilter, areaFilter, *limit)
 		}

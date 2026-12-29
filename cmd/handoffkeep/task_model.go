@@ -7,24 +7,27 @@ import (
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
+// taskModelCmd is the milestone surface: tasks milestone create <name>,
+// tasks milestone update <id> [--name] [--description] [--order],
+// tasks milestone <task-id>... --to <id> | --clear, and tasks milestones.
 func taskModelCmd(args []string, out io.Writer) error {
 	command := args[0]
 	fs := flag.NewFlagSet("tasks "+command, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	c := remoteClient(fs)
 	to := fs.Int64("to", 0, "milestone id")
-	clear := fs.Bool("clear", false, "clear field")
+	clear := fs.Bool("clear", false, "clear the task's milestone")
 	project := fs.String("project", "", "milestone project")
+	name := fs.String("name", "", "milestone name")
 	description := fs.String("description", "", "milestone description")
-	target := fs.String("target", "", "milestone target time")
-	status := fs.String("status", "", "milestone status")
 	order := fs.Int("order", 0, "milestone sort order")
-	ordered, err := splitArgs(args[1:], "to", "project", "description", "target", "status", "order")
+	ordered, err := splitArgs(args[1:], "to", "project", "name", "description", "order")
 	if err != nil {
 		return err
 	}
@@ -36,80 +39,87 @@ func taskModelCmd(args []string, out io.Writer) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if command == "milestone" && fs.NArg() >= 1 && (fs.Arg(0) == "create" || fs.Arg(0) == "update") {
-		update := fs.Arg(0) == "update"
-		if (!update && fs.NArg() != 2) || (update && fs.NArg() != 3) {
-			return errors.New("usage: tasks milestone create <name> --project <project> | update <id> <name> --project <project>")
+	if command == "milestones" {
+		if fs.NArg() != 0 {
+			return errors.New("usage: tasks milestones [--project <project>]")
 		}
-		if update {
-			id, e := strconv.ParseInt(fs.Arg(1), 10, 64)
-			if e != nil || id < 1 {
-				return errors.New("milestone id must be positive")
-			}
-			present := map[string]bool{}
-			fs.Visit(func(f *flag.Flag) { present[f.Name] = true })
-			name := fs.Arg(2)
-			p := store.MilestonePatch{Name: &name, SetTarget: present["target"]}
-			if present["project"] {
-				p.Project = project
-			}
-			if present["description"] {
-				p.Description = description
-			}
-			if present["status"] {
-				p.Status = status
-			}
-			if present["order"] {
-				p.SortOrder = order
-			}
-			if p.SetTarget && *target != "" {
-				t, e := time.Parse(time.RFC3339, *target)
-				if e != nil {
-					return e
-				}
-				p.TargetAt = &t
-			}
-			result, e := c.PatchMilestone(ctx, id, p)
-			if e != nil {
-				return e
-			}
-			return printJSON(out, result)
+		milestones, err := c.ListMilestones(ctx, *project)
+		if err != nil {
+			return err
 		}
-		m := store.ProjectMilestone{Project: *project, Name: fs.Arg(1), Description: *description, Status: *status, SortOrder: *order}
-		if *target != "" {
-			t, e := time.Parse(time.RFC3339, *target)
-			if e != nil {
-				return e
-			}
-			m.TargetAt = &t
+		if milestones == nil {
+			milestones = []store.MilestoneSummary{}
 		}
-		result, e := c.SaveMilestone(ctx, m)
+		return printJSON(out, map[string]any{"milestones": milestones})
+	}
+	present := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { present[f.Name] = true })
+	switch {
+	case fs.NArg() >= 1 && fs.Arg(0) == "create":
+		if fs.NArg() != 2 || strings.TrimSpace(*project) == "" {
+			return errors.New("usage: tasks milestone create <name> --project <project> [--description <d>] [--order <n>]")
+		}
+		result, err := c.CreateMilestone(ctx, store.ProjectMilestone{Project: *project, Name: fs.Arg(1), Description: *description, SortOrder: *order})
+		if err != nil {
+			return err
+		}
+		return printJSON(out, result)
+	case fs.NArg() >= 1 && fs.Arg(0) == "update":
+		if fs.NArg() != 2 {
+			return errors.New("usage: tasks milestone update <id> [--name <n>] [--description <d>] [--order <n>]")
+		}
+		if present["project"] || present["to"] || present["clear"] {
+			return errors.New("tasks milestone update takes --name, --description and --order; a milestone's project is fixed")
+		}
+		id, e := strconv.ParseInt(fs.Arg(1), 10, 64)
+		if e != nil || id < 1 {
+			return errors.New("milestone id must be positive")
+		}
+		var p store.MilestonePatch
+		if present["name"] {
+			p.Name = name
+		}
+		if present["description"] {
+			p.Description = description
+		}
+		if present["order"] {
+			p.SortOrder = order
+		}
+		if p.Name == nil && p.Description == nil && p.SortOrder == nil {
+			return errors.New("tasks milestone update needs at least one of --name, --description or --order")
+		}
+		result, e := c.PatchMilestone(ctx, id, p)
 		if e != nil {
 			return e
 		}
 		return printJSON(out, result)
 	}
-	if fs.NArg() < 1 {
-		return fmt.Errorf("tasks %s requires a task id", command)
+	if (*to > 0) == *clear || fs.NArg() < 1 {
+		return errors.New("usage: tasks milestone <task-id>... --to <milestone-id> | --clear")
 	}
-	id, err := strconv.ParseInt(fs.Arg(0), 10, 64)
-	if err != nil || id < 1 {
-		return errors.New("task id must be positive")
-	}
-	var result store.Task
-	switch command {
-	case "milestone":
-		if fs.NArg() != 1 || (*to > 0) == *clear {
-			return errors.New("usage: tasks milestone <task-id> --to <milestone-id> | --clear")
+	// Every id is parsed before the first request, so a malformed one sends nothing.
+	ids := make([]int64, 0, fs.NArg())
+	for _, arg := range fs.Args() {
+		id, e := strconv.ParseInt(arg, 10, 64)
+		if e != nil || id < 1 {
+			return fmt.Errorf("task id must be positive: %q", arg)
 		}
-		var m *int64
-		if !*clear {
-			m = to
+		ids = append(ids, id)
+	}
+	var m *int64
+	if !*clear {
+		m = to
+	}
+	// One request per task, in the order given. At the first refusal it stops:
+	// the tasks already set keep their milestone, and running the same line
+	// again is safe because a task already in place does not change.
+	results := make([]store.Task, 0, len(ids))
+	for _, id := range ids {
+		x, err := c.SetTaskMilestone(ctx, id, m)
+		if err != nil {
+			return fmt.Errorf("tasks milestone stopped at task %d after %d of %d set: %w", id, len(results), len(ids), err)
 		}
-		result, err = c.SetTaskMilestone(ctx, id, m)
+		results = append(results, x)
 	}
-	if err != nil {
-		return err
-	}
-	return printJSON(out, result)
+	return printJSON(out, results)
 }

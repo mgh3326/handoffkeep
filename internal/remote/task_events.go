@@ -26,12 +26,16 @@ func (c Client) ApplyTaskEvent(ctx context.Context, in store.TaskSourceEvent) (s
 // the server does not echo is refused rather than shown as every task.
 func (c Client) ListTasksFiltered(ctx context.Context, tq store.TaskQuery) ([]store.Task, error) {
 	var out struct {
-		Tasks   []store.Task `json:"tasks"`
-		Project *string      `json:"project"`
-		Area    *string      `json:"area"`
-		Stalled bool         `json:"stalled"`
+		Tasks     []store.Task `json:"tasks"`
+		Project   *string      `json:"project"`
+		Area      *string      `json:"area"`
+		Stalled   bool         `json:"stalled"`
+		Milestone *int64       `json:"milestone"`
 	}
 	q := url.Values{"lane": {tq.Lane}, "state": {tq.State}, "parent_lane": {tq.ParentLane}, "limit": {fmt.Sprint(tq.Limit)}}
+	if tq.MilestoneID != nil {
+		q.Set("milestone", fmt.Sprint(*tq.MilestoneID))
+	}
 	if tq.Project != nil {
 		q.Set("project", *tq.Project)
 	}
@@ -58,6 +62,18 @@ func (c Client) ListTasksFiltered(ctx context.Context, tq store.TaskQuery) ([]st
 	}
 	if err := taskAreaListOK(out.Tasks, out.Area, tq.Area); err != nil {
 		return nil, err
+	}
+	if tq.MilestoneID != nil {
+		// The milestone twin of the project echo: a server that predates the
+		// filter answers every task, so the echo and each row must match.
+		if out.Milestone == nil || *out.Milestone != *tq.MilestoneID {
+			return nil, errors.New("list_milestone_filter_ignored: the server did not echo milestone — it predates the milestone filter")
+		}
+		for _, x := range out.Tasks {
+			if x.MilestoneID == nil || *x.MilestoneID != *tq.MilestoneID {
+				return nil, fmt.Errorf("list_milestone_filter_ignored: task %d is not in milestone %d", x.ID, *tq.MilestoneID)
+			}
+		}
 	}
 	return out.Tasks, nil
 }
