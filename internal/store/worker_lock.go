@@ -31,7 +31,9 @@ const (
 	TableStatsWorkerLock WorkerLock = 8241873522
 	// TaskCloseWorkerLock is the finished-research close's lock (hk 11687):
 	// it ticks every 5 minutes and completes the tasks that meet the table.
-	TaskCloseWorkerLock     WorkerLock = 8241873523
+	TaskCloseWorkerLock WorkerLock = 8241873523
+	// CheckRunDueWorkerLock serializes the five-minute due notice pass (hk 11844).
+	CheckRunDueWorkerLock   WorkerLock = 8241873524
 	workerLockProbeInterval            = time.Second
 	workerLockProbeTimeout             = 2 * time.Second
 )
@@ -41,7 +43,7 @@ const (
 // be at least this many connections plus query headroom.
 var sessionWorkerLocks = []WorkerLock{
 	HubForwardWorkerLock, TaskThreadWorkerLock, DriftWorkerLock, LaneCheckWorkerLock, TableStatsWorkerLock,
-	TaskCloseWorkerLock,
+	TaskCloseWorkerLock, CheckRunDueWorkerLock,
 }
 
 // workerPoolHeadroom is what is left for store queries and API requests after
