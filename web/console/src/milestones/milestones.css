@@ -101,6 +101,12 @@
   min-width: 0;
 }
 
+.ms-task {
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-radius: var(--hk-radius-card);
+  background: var(--hk-surface-1);
+}
+
 /* One milestone or task is one link: its whole row is the target. */
 .ms-link,
 .ms-task-link {
@@ -115,6 +121,12 @@
   color: var(--hk-text-primary);
   text-decoration: none;
   min-width: 0;
+}
+
+.ms-task-link {
+  border: 0;
+  border-radius: var(--hk-radius-card);
+  background: transparent;
 }
 
 .ms-link:hover,
@@ -222,8 +234,9 @@
 }
 
 .ms-blocked-by {
-  margin: var(--hk-space-1) 0 0;
-  padding-inline: var(--hk-space-3);
+  margin: 0;
+  padding: var(--hk-space-2) var(--hk-space-3) var(--hk-space-3);
+  border-top: var(--hk-border-width) solid var(--hk-border-subtle);
   font-size: var(--hk-type-meta);
   color: var(--hk-text-secondary);
 }
