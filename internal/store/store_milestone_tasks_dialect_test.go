@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 func init() {
 	registerTaskAreaCase("core/milestone-tasks", caseCoreMilestoneTasks)
 	registerTaskAreaCase("core/milestone-task-cap", caseCoreMilestoneTaskCap)
+	registerTaskAreaCase("core/milestone-read-snapshot", caseCoreMilestoneReadSnapshot)
 }
 
 func caseCoreMilestoneTasks(t *testing.T, s *Store) {
@@ -153,5 +155,67 @@ func caseCoreMilestoneTaskCap(t *testing.T, s *Store) {
 	}
 	if len(whole.Tasks) != 501 || whole.Truncated {
 		t.Fatalf("501 tasks at limit 501: %d tasks, truncated=%v", len(whole.Tasks), whole.Truncated)
+	}
+}
+
+// caseCoreMilestoneReadSnapshot: a blocker merged by another write between the
+// counts read and the task reads does not split the detail. The read is one
+// snapshot, so the Blocked count and the blocked_by lists both still see the
+// blocker open; a read after the write sees it merged.
+func caseCoreMilestoneReadSnapshot(t *testing.T, s *Store) {
+	ctx := t.Context()
+	project := coreProject(t, s, "mt-snap")
+	m, err := s.CreateMilestone(ctx, ProjectMilestone{Project: "mt-snap", Name: "snap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inMilestone := func(title, state string) Task {
+		t.Helper()
+		x, err := s.CreateTask(ctx, Task{Lane: "mt-snap-lane", Title: title, Kind: "implement", CreatedBy: "tester", Project: project, MilestoneID: &m.ID})
+		if err != nil {
+			t.Fatalf("create %q: %v", title, err)
+		}
+		setCoreState(t, s, x.ID, state)
+		return x
+	}
+	blocker := inMilestone("blocker", StateDeveloping)
+	blocked := inMilestone("blocked", StateBacklog)
+	if _, err := s.AddTaskRelation(ctx, blocker.ID, RelationBlocks, blocked.ID, "tester"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The hook is the test's own: it merges the blocker through the store's raw
+	// write path between the counts read and the task reads.
+	merged := false
+	milestoneReadSeam = func(context.Context) {
+		if !merged {
+			merged = true
+			setCoreState(t, s, blocker.ID, StateMerged)
+		}
+	}
+	got, err := s.MilestoneWithTasks(ctx, m.ID, 500, time.Now().UTC())
+	milestoneReadSeam = nil
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !merged {
+		t.Fatal("the read hook did not run between the counts and the task reads")
+	}
+	withBlockers := 0
+	for _, x := range got.Tasks {
+		if len(x.BlockedBy) > 0 {
+			withBlockers++
+		}
+	}
+	if got.Milestone.Tasks.Blocked != 1 || withBlockers != got.Milestone.Tasks.Blocked {
+		t.Fatalf("one snapshot split: Blocked count = %d, tasks with blocked_by = %d; both want 1", got.Milestone.Tasks.Blocked, withBlockers)
+	}
+
+	after, err := s.MilestoneWithTasks(ctx, m.ID, 500, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Milestone.Tasks.Blocked != 0 {
+		t.Fatalf("read after the merge: Blocked = %d, want 0", after.Milestone.Tasks.Blocked)
 	}
 }

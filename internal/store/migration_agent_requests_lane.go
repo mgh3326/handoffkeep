@@ -33,7 +33,10 @@ const agentRequestsLaneMove = `UPDATE tasks SET lane='agent-requests'
 // whose it is (hk 11631, operator decision 657). Requests with no target stay in
 // lane dots until hk 11632. Expand-only: the CHECK only widens, so the previous
 // release keeps writing lanes 'dots' and 'service-requests', and it reads the
-// moved rows by their target.
+// moved rows by their target (DotsInbox). It also reads the lane in
+// queueDotsCommentNoteTx, which is quiet for lane 'dots': while the previous
+// release serves (overlap or rollback), a service's comment on a moved request
+// to dots sends its owner lane one dots_note that it did not send before.
 //
 // Locks: PostgreSQL takes ACCESS EXCLUSIVE on tasks, scans it (about 9k rows)
 // to validate the CHECK and moves about 270 rows before the commit, so the
