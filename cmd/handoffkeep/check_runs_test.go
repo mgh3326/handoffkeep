@@ -135,3 +135,33 @@ func TestCheckRunReportFiles(t *testing.T) {
 		t.Fatal(f)
 	}
 }
+
+func TestCheckRunFileBoundary(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		io.WriteString(w, `{"error":"secret_like_content","field":"drives[0].note","pattern":"github_token"}`)
+	}))
+	defer srv.Close()
+	args := []string{"check-run", "add", "--project", "game", "--file", "-", "--url", srv.URL, "--token", "test"}
+	for _, v := range []string{"9007199254740993", "1000000000000000.01", "1000000000000000.02"} {
+		input := strings.TrimSuffix(checkRunJSON, "}") + `,"figures":[{"name":"draws","value":` + v + `}]}`
+		if err := checkRunCmd(args, strings.NewReader(input), io.Discard); err == nil || !strings.Contains(err.Error(), "figures[0].value") {
+			t.Errorf("%s: %v", v, err)
+		}
+	}
+	padded := io.MultiReader(strings.NewReader(checkRunJSON), strings.NewReader(strings.Repeat(" ", store.DocumentWireMaxBytes)), strings.NewReader("{}"))
+	if err := checkRunCmd(args, padded, io.Discard); err == nil || !strings.Contains(err.Error(), "--file") {
+		t.Errorf("padded: %v", err)
+	}
+	if calls != 0 {
+		t.Errorf("%d invalid submissions", calls)
+	}
+	secret := "ghp_" + strings.Repeat("a", 36)
+	input := strings.Replace(checkRunJSON, `"minutes":0`, `"note":"`+secret+`"`, 1)
+	if err := checkRunCmd(args, strings.NewReader(input), io.Discard); err == nil || !strings.Contains(err.Error(), "drives[0].note") || !strings.Contains(err.Error(), "github_token") || strings.Contains(err.Error(), secret) {
+		t.Errorf("refusal %v", err)
+	}
+}

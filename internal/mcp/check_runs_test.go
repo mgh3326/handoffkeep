@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,15 @@ func TestCheckRunsListRefusesInvalidInput(t *testing.T) {
 	}
 }
 
+func TestCheckRunsListExplicitZero(t *testing.T) {
+	session := newMetaSession(t, nil)
+	// An empty project keeps this refusal test independent of a database.
+	text, failed := toolText(t, session, "check_runs_list", map[string]any{"project": "", "number": 0})
+	if !failed || !strings.Contains(text, "number") {
+		t.Fatalf("%v %s", failed, text)
+	}
+}
+
 func TestCheckRunsList(t *testing.T) {
 	st := newOperatorStore(t)
 	ctx := t.Context()
@@ -26,6 +36,9 @@ func TestCheckRunsList(t *testing.T) {
 		}
 	}
 	session := newMetaSession(t, st)
+	if _, bad := toolText(t, session, "check_runs_list", map[string]any{"project": "experiment", "number": 0}); !bad {
+		t.Fatal("zero listed history")
+	}
 	type result struct {
 		Runs []store.CheckRun `json:"runs"`
 	}

@@ -704,6 +704,8 @@ precede `on` is in `docs/youtrack-write-protocol.md` §Kind issue_links.
 
 ## 프로젝트 점검 기록
 
+수치와 소요 시간은 JSON 숫자로 입력합니다. 서버가 숫자를 저장하고 다시 출력할 때 십진 값이 달라지면 해당 필드명을 표시하고 입력을 거절합니다.
+
 다음 예시를 `run.json`으로 저장합니다. `findings`에는 현재 서버에 있는 작업 번호를 씁니다.
 
 ```json
@@ -732,7 +734,7 @@ handoffkeep tasks check-run due --project game
 handoffkeep tasks check-run due --project game --off
 ```
 
-첫 기록의 번호는 기본 1입니다. 이후에는 `--number`를 생략합니다. `--file -`는 표준 입력을 읽습니다.
+첫 기록의 번호는 기본 1이며 직접 지정할 때는 1부터 2,147,483,647까지 허용합니다. 이후에는 `--number`를 생략합니다. `--file -`는 표준 입력을 읽습니다.
 시작 시각과 내용이 같으면 `created: false`와 기존 기록을 돌려줍니다. 수정할 때는 `replace`로 전체 파일을 보냅니다.
 목록은 번호가 큰 순으로 기본 20건, 최대 100건을 보여 줍니다. 지표별로 앞선 200건에서 같은 이름이 마지막으로 나온 실행을 찾아 단위가 같으면 `previous`, `previous_run`, `change`를 표시합니다. 주기 설정은 저장과 조회만 지원합니다.
 

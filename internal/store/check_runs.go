@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,8 +80,55 @@ func (file *CheckRunFile) UnmarshalJSON(data []byte) error {
 			return invalidRun("ended_at")
 		}
 	}
+	if err := input.CheckRunInput.checkPrecision(data); err != nil {
+		return err
+	}
 	*file = CheckRunFile(input.CheckRunInput)
 	return nil
+}
+
+// The wire and JSON columns must round-trip every accepted measurement.
+// Compare the original decimal with the shortest spelling the typed client
+// will send. 0.01 and 1e-2 are equal, but adjacent integers above 2^53 can
+// collapse to the same float. Never treat a lossy add as an idempotent retry.
+func (in CheckRunInput) checkPrecision(data []byte) error {
+	var raw struct {
+		Figures []struct{ Value, Limit json.Number } `json:"figures"`
+		Drives  []struct{ Minutes json.Number }      `json:"drives"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	exact := func(token json.Number, v *float64) bool {
+		if v == nil {
+			return true
+		}
+		if *v == 0 {
+			mantissa, _, _ := strings.Cut(strings.ToLower(token.String()), "e")
+			return strings.Trim(mantissa, "-.0") == ""
+		}
+		source, ok := new(big.Rat).SetString(token.String())
+		return ok && source.Cmp(runDecimal(*v)) == 0
+	}
+	for i, f := range raw.Figures {
+		if !exact(f.Value, in.Figures[i].Value) {
+			return invalidRun(fmt.Sprintf("figures[%d].value", i))
+		}
+		if !exact(f.Limit, in.Figures[i].Limit) {
+			return invalidRun(fmt.Sprintf("figures[%d].limit", i))
+		}
+	}
+	for i, d := range raw.Drives {
+		if !exact(d.Minutes, in.Drives[i].Minutes) {
+			return invalidRun(fmt.Sprintf("drives[%d].minutes", i))
+		}
+	}
+	return nil
+}
+
+func runDecimal(v float64) *big.Rat {
+	r, _ := new(big.Rat).SetString(strconv.FormatFloat(v, 'g', -1, 64))
+	return r
 }
 
 type CheckRun struct {
@@ -228,6 +276,27 @@ func (s *Store) ReplaceCheckRun(ctx context.Context, project string, number int6
 	return s.writeCheckRun(ctx, project, &number, true, in, by)
 }
 
+// JSONB reads -0 back as 0. Normalize both sides of a retry comparison
+// without changing the caller's slices or their pointers.
+func marshalCheckReport(in CheckRunInput) ([]byte, error) {
+	positiveZero := func(v *float64) *float64 {
+		if v != nil && *v == 0 && math.Signbit(*v) {
+			return new(float64)
+		}
+		return v
+	}
+	in.Drives = slices.Clone(in.Drives)
+	for i, d := range in.Drives {
+		in.Drives[i].Minutes = positiveZero(d.Minutes)
+	}
+	in.Figures = slices.Clone(in.Figures)
+	for i, f := range in.Figures {
+		in.Figures[i].Value = positiveZero(f.Value)
+		in.Figures[i].Limit = positiveZero(f.Limit)
+	}
+	return json.Marshal(in)
+}
+
 func (s *Store) writeCheckRun(ctx context.Context, project string, number *int64, replace bool, in CheckRunInput, by string) (CheckRunResult, error) {
 	var out CheckRunResult
 	if !validName(project) {
@@ -236,7 +305,9 @@ func (s *Store) writeCheckRun(ctx context.Context, project string, number *int64
 	if err := checkRunText("updated_by", by, 256, true); err != nil {
 		return out, err
 	}
-	if number != nil && *number < 1 {
+	// Limit the user-supplied seed to a positive 32-bit integer. Automatic
+	// allocation and replacement use the full signed BIGINT sequence.
+	if number != nil && (*number < 1 || (!replace && *number > math.MaxInt32)) {
 		return out, invalidRun("number")
 	}
 	if err := in.validate(); err != nil {
@@ -247,7 +318,7 @@ func (s *Store) writeCheckRun(ctx context.Context, project string, number *int64
 		end := in.EndedAt.UTC()
 		in.EndedAt = &end
 	}
-	body, err := json.Marshal(in)
+	body, err := marshalCheckReport(in)
 	if err != nil {
 		return out, err
 	}
@@ -276,7 +347,7 @@ func (s *Store) writeCheckRun(ctx context.Context, project string, number *int64
 			if _, err = scanJSONB(raw, &old); err != nil {
 				return err
 			}
-			canonical, err := json.Marshal(old)
+			canonical, err := marshalCheckReport(old)
 			if err != nil {
 				return err
 			}
@@ -464,12 +535,8 @@ func compareCheckFigures(runs []CheckRun, count int) {
 			if ok && last.index-i <= checkLookback && last.figure.Unit == f.Unit {
 				result.Previous = last.figure.Value
 				result.PreviousRun = runs[last.index].Number
-				// Subtract the printed decimal values, rounding only the final result.
-				decimal := func(v float64) *big.Rat {
-					r, _ := new(big.Rat).SetString(strconv.FormatFloat(v, 'g', -1, 64))
-					return r
-				}
-				delta, _ := new(big.Rat).Sub(decimal(*f.Value), decimal(*result.Previous)).Float64()
+				// Use decimal arithmetic on the validated wire values.
+				delta, _ := new(big.Rat).Sub(runDecimal(*f.Value), runDecimal(*result.Previous)).Float64()
 				result.Change = &delta
 			}
 			runs[i].Figures = append(runs[i].Figures, result)

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/url"
 	"slices"
 	"sort"
@@ -654,6 +655,41 @@ func checksumRowHashes(rowHashes [][sha256.Size]byte) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// PostgreSQL JSONB expands exponents, MySQL may print them. Use exact
+// numbers only for the check-run checksum; the copied payload stays intact.
+func checkRunChecksumJSON(value any) (any, error) {
+	switch v := value.(type) {
+	case json.Number:
+		r, ok := new(big.Rat).SetString(v.String())
+		if !ok {
+			return nil, fmt.Errorf("invalid check run number")
+		}
+		// The denominator divides 10^scale. Its bit length bounds that scale.
+		// Trim fractional zeros only, preserving every digit of integer task IDs.
+		if r.IsInt() {
+			return json.Number(r.Num().String()), nil
+		}
+		return json.Number(strings.TrimRight(r.FloatString(r.Denom().BitLen()), "0")), nil
+	case map[string]any:
+		for k, item := range v {
+			normalized, err := checkRunChecksumJSON(item)
+			if err != nil {
+				return nil, err
+			}
+			v[k] = normalized
+		}
+	case []any:
+		for i, item := range v {
+			normalized, err := checkRunChecksumJSON(item)
+			if err != nil {
+				return nil, err
+			}
+			v[i] = normalized
+		}
+	}
+	return value, nil
+}
+
 func canonicalCopyValue(v any, table, column string, kind copyValueKind, mysqlSource bool) (any, error) {
 	if isCopyArrayColumn(table, column) {
 		var refs []string
@@ -672,6 +708,15 @@ func canonicalCopyValue(v any, table, column string, kind copyValueKind, mysqlSo
 	value, err := normalizeCopyValue(v, kind)
 	if err != nil {
 		return nil, err
+	}
+	if kind == copyJSON && table == "check_runs" && column == "content" && value != nil {
+		dec := json.NewDecoder(bytes.NewReader(value.(json.RawMessage)))
+		dec.UseNumber()
+		var content any
+		if err := dec.Decode(&content); err != nil {
+			return nil, err
+		}
+		return checkRunChecksumJSON(content)
 	}
 	if kind == copyTime {
 		if t, ok := value.(time.Time); ok {

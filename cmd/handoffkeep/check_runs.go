@@ -105,12 +105,13 @@ func checkRunCmd(args []string, stdin io.Reader, out io.Writer) error {
 			stdin = f
 		}
 		var input store.CheckRunFile
-		dec := json.NewDecoder(io.LimitReader(stdin, store.DocumentWireMaxBytes+1))
+		fileBytes := &io.LimitedReader{R: stdin, N: store.DocumentWireMaxBytes + 1}
+		dec := json.NewDecoder(fileBytes)
 		dec.DisallowUnknownFields()
 		if err = dec.Decode(&input); err != nil {
 			return fmt.Errorf("--file: %w", err)
 		}
-		if dec.Decode(new(json.RawMessage)) != io.EOF || dec.InputOffset() > store.DocumentWireMaxBytes {
+		if dec.Decode(new(json.RawMessage)) != io.EOF || fileBytes.N == 0 {
 			return errors.New("--file: expected one JSON object")
 		}
 		in := store.CheckRunInput(input)

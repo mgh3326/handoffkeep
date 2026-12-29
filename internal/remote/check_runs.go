@@ -2,6 +2,7 @@ package remote
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strconv"
 
@@ -14,6 +15,9 @@ func (c Client) checkRuns(ctx context.Context, method, suffix, project string, p
 	}
 	params.Set("project", project)
 	err := c.call(ctx, method, "/v1/check-runs"+suffix+"?"+params.Encode(), input, output)
+	if _, ok := SecretPattern(err); ok && ErrorField(err) != "" {
+		return fmt.Errorf("%w: %s", err, ErrorField(err))
+	}
 	return unsupportedRoute(err, "check_runs_unsupported", "the check runs routes")
 }
 

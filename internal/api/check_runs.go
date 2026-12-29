@@ -23,7 +23,7 @@ func (s Server) checkRuns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if r.Method == http.MethodGet {
+	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		limit, err := queryLimit(r, 20, 100)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_context")
@@ -51,7 +51,7 @@ func (s Server) checkRuns(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if r.Method == http.MethodPut {
 		result, err = s.Service.Store.ReplaceCheckRun(r.Context(), project, number, in, by)
-	} else {
+	} else if r.Method == http.MethodPost {
 		var first *int64
 		if q.Has("number") {
 			n, e := strconv.ParseInt(q.Get("number"), 10, 64)
@@ -78,13 +78,13 @@ func (s Server) checkRunDue(w http.ResponseWriter, r *http.Request) {
 	project := r.URL.Query().Get("project")
 	var out store.CheckRunDue
 	var err error
-	if r.Method == http.MethodGet {
-		out, err = s.Service.Store.GetCheckRunDue(r.Context(), project)
-	} else {
+	if r.Method == http.MethodPut {
 		var rule store.CheckRunRule
 		if err = decode(r, &rule, bodySmall); err == nil {
 			out, err = s.Service.Store.SetCheckRunDue(r.Context(), project, rule, by)
 		}
+	} else {
+		out, err = s.Service.Store.GetCheckRunDue(r.Context(), project)
 	}
 	if err != nil {
 		appErr(w, r, err)

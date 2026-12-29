@@ -1,10 +1,13 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
 func TestCheckRunRefusals(t *testing.T) {
@@ -19,6 +22,8 @@ func TestCheckRunRefusals(t *testing.T) {
 		{"random", true, "invalid_context", "random"},
 		{"drives", []any{map[string]string{"unknown": "x"}}, "invalid_context", "unknown"},
 		{"note", "ghp_" + strings.Repeat("a", 36), "secret_like_content", "note"},
+		{"figures", []any{map[string]any{"name": "draw", "value": json.Number("9007199254740993")}}, "invalid_check_run", "figures[0].value"},
+		{"figures", []any{map[string]any{"name": "draw", "value": json.Number("1000000000000000.01")}}, "invalid_check_run", "figures[0].value"},
 		{"started_at", "yesterday", "invalid_check_run", "started_at"},
 		{"ended_at", "tomorrow", "invalid_check_run", "ended_at"},
 		{"head", "", "invalid_check_run", "head"},
@@ -29,6 +34,54 @@ func TestCheckRunRefusals(t *testing.T) {
 		if got != http.StatusBadRequest || out["error"] != tc.code || (out["field"] != tc.field && out["reason"] != tc.field) {
 			t.Errorf("%s: %d %+v", tc.key, got, out)
 		}
+	}
+}
+
+func TestCheckRunHeadDoesNotDecode(t *testing.T) {
+	handler := Server{Tokens: Tokens{"tester": "tok"}}.Handler()
+	// A missing project lets both reads stop before their first query. A write
+	// would instead refuse the unknown body field.
+	for _, suffix := range []string{"", "/4", "/due"} {
+		url := "/v1/check-runs" + suffix
+
+		req, err := http.NewRequest("HEAD", url, strings.NewReader(`{"unknown":true}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer tok")
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, req)
+		if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), `"reason":"project"`) {
+			t.Errorf("HEAD %s: %d %s", suffix, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
+func TestCheckRunHeadWithBody(t *testing.T) {
+	h, st := relaneAPIServer(t)
+	const path = "/v1/check-runs"
+	const project = "?project=experiment"
+	ctx := t.Context()
+	if _, err := st.SetCheckRunDue(ctx, "experiment", store.CheckRunRule{Merges: 3, Hours: 6}, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		suffix string
+		body   any
+	}{
+		{"", map[string]any{"started_at": "2026-12-30T02:47:00+09:00", "where": "test-mac", "head": "main", "drives": []any{map[string]string{"name": "road", "verdict": "pass"}}}},
+		{"/due", map[string]bool{"off": true}},
+	} {
+		status, _ := projectRequest(t, h.URL, "HEAD", path+tc.suffix+project, "tok", tc.body)
+		if status != http.StatusOK {
+			t.Errorf("%s: %d", tc.suffix, status)
+		}
+	}
+	if runs, err := st.ListCheckRuns(ctx, "experiment", 0, 1); err != nil || len(runs) != 0 {
+		t.Errorf("after HEAD %+v %v", runs, err)
+	}
+	if rule, err := st.GetCheckRunDue(ctx, "experiment"); err != nil || rule.DueMerges != 3 || rule.DueHours != 6 {
+		t.Errorf("after HEAD %+v %v", rule, err)
 	}
 }
 

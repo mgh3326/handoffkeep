@@ -68,6 +68,11 @@ func TestCopyPostgresMySQLAndBackWithParity(t *testing.T) {
 			t.Fatalf("seed B7 copy row: %s: %v", stmt.query, err)
 		}
 	}
+	in := sampleCheckRun()
+	in.Figures = []CheckFigure{{Name: "small", Value: runValue(1e-30)}}
+	if _, err = pg.AddCheckRun(t.Context(), testProjectName, nil, in, "copy-test"); err != nil {
+		t.Fatal(err)
+	}
 	forward, err := CopyStore(t.Context(), pgURL, myURL, nil, false)
 	if err != nil {
 		t.Fatal(err)

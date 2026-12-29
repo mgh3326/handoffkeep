@@ -466,6 +466,8 @@ mirror, the readable YouTrack id and URL. Limits are clamped, not rejected:
 `list_documents` and `attachment_list` default to 100 and stop at 1000. A limit
 below 1 uses the default.
 
+`check_runs_list`는 예외입니다. `limit`을 생략하거나 0을 주면 20건을 조회하고, 1~100 범위를 벗어난 나머지 값은 거절합니다. `number`를 지정하면 1 이상이어야 합니다.
+
 ## Field ownership
 
 `task_get` answers with `field_sources`, the canonical system for every task

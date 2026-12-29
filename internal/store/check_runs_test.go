@@ -3,6 +3,8 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"math"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +60,49 @@ func TestCheckRunValidation(t *testing.T) {
 	}
 }
 
+func TestCheckRunSignedZero(t *testing.T) {
+	in := sampleCheckRun()
+	neg := math.Copysign(0, -1)
+	in.Drives[0].Minutes = &neg
+	in.Figures = []CheckFigure{{Name: "a", Value: &neg, Limit: &neg}}
+	// The writer's canonical JSON and the row read back from JSONB must agree.
+	got, err := marshalCheckReport(in)
+	if err != nil || strings.Contains(string(got), ":-0") {
+		t.Fatalf("%s: %v", got, err)
+	}
+	if !math.Signbit(neg) {
+		t.Fatal("changed caller's data")
+	}
+}
+
+func TestCheckRunSeedRefusal(t *testing.T) {
+	// Supply an invalid drive as well. Seed validation must stop before the
+	// report is validated or a project lock can be taken.
+	for _, n := range []int64{1<<63 - 1, 1 << 62} {
+		_, err := new(Store).AddCheckRun(t.Context(), "experiment", &n, CheckRunInput{}, "tester")
+		if err == nil || !strings.Contains(err.Error(), "number") {
+			t.Errorf("seed %d: %v", n, err)
+		}
+	}
+}
+
+func TestCheckRunDecimalInput(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{
+		{"9007199254740992", true}, {"9007199254740993", false},
+		{"1000000000000000.01", false}, {"1000000000000000.02", false},
+		{"1e-30", true}, {"0.0100", true}, {"0e-999", true}, {"1e-999", false},
+	} {
+		var in CheckRunFile
+		err := json.Unmarshal([]byte(`{"figures":[{"name":"fps","value":`+tc.value+`}]}`), &in)
+		if tc.valid && err != nil || !tc.valid && (err == nil || !strings.Contains(err.Error(), "figures[0].value")) {
+			t.Errorf("%s: %v", tc.value, err)
+		}
+	}
+}
+
 func TestCheckRunFigures(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -105,12 +150,22 @@ func TestCheckRuns(t *testing.T) { exerciseCheckRuns(t, schemaStore(t, "checkrun
 func exerciseCheckRuns(t *testing.T, s *Store) {
 	ctx := t.Context()
 	project := "experiment"
+	for _, seed := range []int64{1<<63 - 1, 1 << 62} {
+		if _, e := s.AddCheckRun(ctx, project, &seed, sampleCheckRun(), "game"); !errors.Is(e, ErrCheckRunInvalid) {
+			t.Fatalf("seed %d: %v", seed, e)
+		}
+	}
+	if rows, e := s.ListCheckRuns(ctx, project, 0, 1); e != nil || len(rows) != 0 {
+		t.Fatalf("refused seed: %+v %v", rows, e)
+	}
+
 	task, err := s.CreateTask(ctx, Task{Lane: "game", Project: projectPtr("handoffkeep"), Title: "draw calls", Kind: "implement", CreatedBy: "tester"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	// report/2026-12-29/milestone-run-1 and report/2026-12-30/milestone-run-{2,3}.
 	// Use the fixture's task id for hk 11649.
+	expected := map[int64]CheckRunInput{}
 	for i, doc := range []struct {
 		start, end, head string
 		draws, road      float64
@@ -126,6 +181,11 @@ func exerciseCheckRuns(t *testing.T, s *Store) {
 			Drives:   []CheckDrive{{Name: "road test", Verdict: "pass", Minutes: &doc.road}, {Name: "northern avenue", Verdict: "fail", Note: "draws"}},
 			Findings: []CheckFinding{{Task: task.ID, Note: "draws over 700"}},
 			Figures:  []CheckFigure{{Name: "worst", Value: &doc.draws, Unit: "draws", Limit: runValue(700), Note: "leg 1"}}}
+		// Keep the offset in the write. Compare the expected instants in UTC.
+		utcEnd := end.UTC()
+		normalized := in
+		normalized.StartedAt, normalized.EndedAt = start.UTC(), &utcEnd
+		expected[int64(4+i)] = normalized
 		var number *int64
 		first := int64(4)
 		if i == 0 {
@@ -145,12 +205,18 @@ func exerciseCheckRuns(t *testing.T, s *Store) {
 		t.Fatalf("%+v %v", runs, err)
 	}
 	for i, r := range runs {
-		if r.Number != int64(6-i) || r.Where != "test-mac" || r.Head == "" || r.EndedAt == nil || r.StartedAt.IsZero() || r.Note == "" || len(r.Drives) != 2 || r.Drives[0].Minutes == nil || r.Drives[1].Verdict != "fail" || r.Findings[0].Title != task.Title || r.Findings[0].State != task.State || r.Findings[0].Note == "" || *r.Figures[0].Limit != 700 || r.Figures[0].Note == "" {
-			t.Fatalf("%+v", r)
+		n := int64(6 - i)
+		want := expected[n]
+		figure := RunFigure{CheckFigure: want.Figures[0]}
+		if n > 4 {
+			figure.PreviousRun = n - 1
+			figure.Previous = expected[n-1].Figures[0].Value
+			figure.Change = runValue(*figure.Value - *figure.Previous)
 		}
-	}
-	if *runs[0].Figures[0].Change != -1 || runs[0].Figures[0].PreviousRun != 5 {
-		t.Fatal(runs[0])
+		findings := []RunFinding{{CheckFinding: want.Findings[0], Title: task.Title, State: task.State}}
+		if r.Number != n || r.Project != project || r.UpdatedBy != "game" || r.UpdatedAt.IsZero() || !reflect.DeepEqual(r.CheckRunInput, want) || !reflect.DeepEqual(r.Figures, []RunFigure{figure}) || !reflect.DeepEqual(r.Findings, findings) {
+			t.Fatalf("run %d: got %+v, want %+v %+v %+v", n, r, want, figure, findings)
+		}
 	}
 	in := runs[1].CheckRunInput
 	in.Figures[0].Value = runValue(730)
@@ -179,6 +245,16 @@ func exerciseCheckRuns(t *testing.T, s *Store) {
 	in.Findings = []CheckFinding{{Task: 999999999, Note: "missing"}}
 	if _, err = s.AddCheckRun(ctx, project, nil, in, "test"); !errors.Is(err, ErrFindingTaskNotFound) {
 		t.Fatal(err)
+	}
+	zero := math.Copysign(0, -1)
+	input := sampleCheckRun()
+	input.Drives[0].Minutes = &zero
+	input.Figures = []CheckFigure{{Name: "zero", Value: &zero, Limit: &zero}}
+	if _, err = s.AddCheckRun(ctx, "handoffkeep", nil, input, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if repeated, e := s.AddCheckRun(ctx, "handoffkeep", nil, input, "test"); e != nil || repeated.Created {
+		t.Fatalf("zero retry: %+v %v", repeated, e)
 	}
 	results := make(chan int64, 2)
 	for i := range 2 {
