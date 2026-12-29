@@ -242,12 +242,15 @@ func TestTaskProjectMigrationIsAdditive(t *testing.T) {
 	// rewind the project column, table, marker and event CHECK to v14. The
 	// registered project-design-lane migration also depends on task_projects
 	// (a foreign key and the design_lane column), so its table goes first and
-	// its ID is unrecorded to let it re-run with v15.
+	// its ID is unrecorded to let it re-run with v15. Both check-run
+	// tables also reference task_projects and must be recreated on replay.
 	for _, q := range []string{
 		`DROP TABLE task_subscribers, task_labels`,
 		`ALTER TABLE tasks DROP COLUMN milestone_id, DROP COLUMN due_at, DROP COLUMN sla_started_at, DROP COLUMN sla_medium_risk_at, DROP COLUMN sla_high_risk_at, DROP COLUMN sla_breaches_at`,
 		`DROP TABLE labels, project_milestones`,
 		`DROP TABLE project_owner_events`,
+		`DROP TABLE check_runs, check_run_due`,
+		`DELETE FROM schema_migrations WHERE id='` + checkRunsMigration + `'`,
 		`DELETE FROM schema_migrations WHERE id='20261107-project-design-lane'`,
 		`DELETE FROM schema_version WHERE version=33`,
 		`DELETE FROM schema_version WHERE version=15`,
@@ -266,6 +269,12 @@ func TestTaskProjectMigrationIsAdditive(t *testing.T) {
 	}
 	if err := s.migrate(ctx); err != nil {
 		t.Fatalf("v15 migrate: %v", err)
+	}
+	for _, table := range []string{"check_runs", "check_run_due"} {
+		var restored bool
+		if err := pool.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&restored); err != nil || !restored {
+			t.Fatalf("replay did not restore %s: %v", table, err)
+		}
 	}
 	var isNull bool
 	if err := pool.QueryRow(ctx, `SELECT project IS NULL FROM tasks WHERE id=$1`, legacy).Scan(&isNull); err != nil || !isNull {
