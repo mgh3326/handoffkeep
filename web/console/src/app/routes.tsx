@@ -13,6 +13,8 @@ import { TaskRecord } from "../work/TaskRecord";
 import { WorkStatusPage } from "../work-status/WorkStatusPage";
 import { FleetStatusPage } from "../fleet-status/FleetStatusPage";
 import { WaitsPage } from "../waits/WaitsPage";
+import { MilestonesPage } from "../milestones/MilestonesPage";
+import { MilestonePage } from "../milestones/MilestonePage";
 
 // The document viewer pulls in the markdown renderer, so it is a lazy chunk:
 // Home and Work never load it.
@@ -27,6 +29,8 @@ export type Route =
   | { view: "work-status" }
   | { view: "fleet-status" }
   | { view: "waits" }
+  | { view: "milestones" }
+  | { view: "milestone"; id: string }
   | { view: "doc"; key: string }
   | { view: "task"; id: string }
   | { view: "moved" };
@@ -54,6 +58,9 @@ export function matchRoute(pathname: string): Route {
   if (path === "/ui/work-status") return { view: "work-status" };
   if (path === "/ui/fleet-status") return { view: "fleet-status" };
   if (path === "/ui/waits") return { view: "waits" };
+  if (path === "/ui/milestones") return { view: "milestones" };
+  const milestone = /^\/ui\/milestones\/([1-9][0-9]{0,14})$/.exec(path);
+  if (milestone) return { view: "milestone", id: milestone[1] };
   // /ui/queue is the old bookmark for the queue; it now lands on Work.
   if (path === "/ui/queue") return { view: "work", replaceWith: "/ui/work" };
   if (pathname.startsWith("/ui/doc/")) {
@@ -71,7 +78,9 @@ export function navKey(route: Route): NavKey | null {
     ? "decisions"
     : route.view === "task"
     ? "work"
-    : route.view === "home" || route.view === "work" || route.view === "deploys" || route.view === "work-status" || route.view === "fleet-status" || route.view === "waits"
+    : route.view === "milestone"
+    ? "milestones"
+    : route.view === "home" || route.view === "work" || route.view === "deploys" || route.view === "work-status" || route.view === "fleet-status" || route.view === "waits" || route.view === "milestones"
     ? route.view
     : null;
 }
@@ -102,6 +111,10 @@ export function RouteView({ route }: { route: Route }) {
       return <FleetStatusPage />;
     case "waits":
       return <WaitsPage />;
+    case "milestones":
+      return <MilestonesPage />;
+    case "milestone":
+      return <MilestonePage id={route.id} />;
     case "deploys":
       return <DeploysPage />;
     case "task":

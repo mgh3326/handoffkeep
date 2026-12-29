@@ -12,6 +12,14 @@ function visit(path: string) {
   return render(<App />);
 }
 
+/** The navigation label the shell marks as the current page. */
+function currentNavLabel(): string | undefined {
+  const link = Array.from(document.querySelectorAll<HTMLAnchorElement>(".hk-shell-nav a")).find(
+    (a) => a.getAttribute("aria-current") === "page",
+  );
+  return link?.textContent?.trim();
+}
+
 const emptyAttention = {
   generated_at: "2026-11-05T05:00:00Z",
   decisions: { count: 0, overdue: 0, items: [] },
@@ -49,6 +57,27 @@ describe("shell router", () => {
     visit("/ui/waits");
     expect(screen.getByRole("heading", { name: "운영자와 대기 상태" })).toBeTruthy();
     expect(window.location.pathname).toBe("/ui/waits");
+  });
+
+  it("/ui/milestones renders MilestonesPage and keeps the URL", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+    visit("/ui/milestones");
+    expect(screen.getByRole("heading", { name: "마일스톤" })).toBeTruthy();
+    expect(window.location.pathname).toBe("/ui/milestones");
+    expect(currentNavLabel()).toBe("마일스톤");
+  });
+
+  it("/ui/milestones/12 renders MilestonePage under 마일스톤 and keeps the URL", () => {
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+    visit("/ui/milestones/12");
+    expect(screen.getByRole("status").textContent).toBe("마일스톤 불러오는 중…");
+    expect(window.location.pathname).toBe("/ui/milestones/12");
+    expect(currentNavLabel()).toBe("마일스톤");
+  });
+
+  it.each(["/ui/milestones/0", "/ui/milestones/x"])("%s is the moved page", (path) => {
+    visit(path);
+    expect(screen.getByText(/This page has moved/)).toBeTruthy();
   });
 
   it("/ui/queue renders Work and replaces the URL with /ui/work", () => {

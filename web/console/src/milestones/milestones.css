@@ -1,0 +1,236 @@
+/* Milestone pages (/ui/milestones, /ui/milestones/{id}). Colors, spacing, type,
+ * radii and borders come from the --hk-* tokens; the only literal is the
+ * 1040px column, which no token covers (the same width as the waits page).
+ * Nothing has a fixed width, so a 360px screen does not scroll sideways. */
+
+.ms-root {
+  box-sizing: border-box;
+  max-width: 1040px;
+  min-width: 0;
+  padding: var(--hk-space-4);
+  color: var(--hk-text-primary);
+  font-family: var(--hk-font-ui);
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-5);
+  overflow-wrap: anywhere;
+}
+
+.ms-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--hk-space-2);
+}
+
+.ms-page-title {
+  margin: 0;
+  font-size: var(--hk-type-page);
+  line-height: var(--hk-line-page);
+  color: var(--hk-text-heading);
+}
+
+.ms-time,
+.ms-description {
+  margin: 0;
+  font-size: var(--hk-type-meta);
+  color: var(--hk-text-muted);
+}
+
+.ms-back {
+  margin: 0;
+  font-size: var(--hk-type-meta);
+}
+
+.ms-back a,
+.ms-notice a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hk-touch-height);
+  color: var(--hk-text-primary);
+}
+
+.ms-notice {
+  margin: 0;
+  padding: var(--hk-space-2) var(--hk-space-3);
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-radius: var(--hk-radius-control);
+  background: var(--hk-surface-1);
+  font-size: var(--hk-type-meta);
+  color: var(--hk-text-secondary);
+}
+
+.ms-notice--warn {
+  border-color: var(--hk-warning);
+}
+
+.ms-empty {
+  margin: 0;
+  font-size: var(--hk-type-meta);
+  color: var(--hk-text-muted);
+}
+
+.ms-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-3);
+  min-width: 0;
+}
+
+.ms-section-title {
+  margin: 0;
+  font-size: var(--hk-type-section);
+  line-height: var(--hk-line-section);
+  font-weight: var(--hk-weight-strong);
+  color: var(--hk-text-heading);
+}
+
+.ms-list,
+.ms-task-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ms-item,
+.ms-task {
+  min-width: 0;
+}
+
+/* One milestone or task is one link: its whole row is the target. */
+.ms-link,
+.ms-task-link {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-2);
+  min-height: var(--hk-touch-height);
+  padding: var(--hk-space-3);
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-radius: var(--hk-radius-card);
+  background: var(--hk-surface-1);
+  color: var(--hk-text-primary);
+  text-decoration: none;
+  min-width: 0;
+}
+
+.ms-link:hover,
+.ms-task-link:hover {
+  background: var(--hk-surface-2);
+}
+
+.ms-name {
+  font-size: var(--hk-type-row);
+  font-weight: var(--hk-weight-strong);
+  color: var(--hk-text-heading);
+}
+
+.ms-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-1);
+  min-width: 0;
+}
+
+.ms-progress--none {
+  margin: 0;
+}
+
+.ms-bar {
+  height: var(--hk-space-2);
+  border-radius: var(--hk-radius-pill);
+  background: var(--hk-surface-2);
+  overflow: hidden;
+}
+
+.ms-bar-fill {
+  display: block;
+  height: 100%;
+  background: var(--hk-success);
+}
+
+.ms-progress-text {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hk-space-1) var(--hk-space-3);
+  margin: 0;
+  font-size: var(--hk-type-meta);
+  color: var(--hk-text-secondary);
+}
+
+.ms-done,
+.ms-none {
+  font-weight: var(--hk-weight-medium);
+  color: var(--hk-text-primary);
+}
+
+.ms-blocked {
+  color: var(--hk-danger);
+}
+
+.ms-disclosure > summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--hk-touch-height);
+  cursor: pointer;
+  list-style: none;
+  font-size: var(--hk-type-meta);
+  color: var(--hk-text-secondary);
+}
+
+.ms-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ms-disclosure > summary::before {
+  content: "▸";
+  margin-right: var(--hk-space-1);
+  color: var(--hk-text-muted);
+}
+
+.ms-disclosure[open] > summary::before {
+  content: "▾";
+}
+
+.ms-disclosure > .ms-list,
+.ms-disclosure > .ms-task-list {
+  margin-top: var(--hk-space-2);
+}
+
+.ms-task-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--hk-space-2);
+  min-width: 0;
+}
+
+.ms-task-title {
+  min-width: 0;
+  font-size: var(--hk-type-body);
+  color: var(--hk-text-primary);
+  overflow-wrap: anywhere;
+}
+
+.ms-task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hk-space-2);
+}
+
+.ms-blocked-by {
+  margin: var(--hk-space-1) 0 0;
+  padding-inline: var(--hk-space-3);
+  font-size: var(--hk-type-meta);
+  color: var(--hk-text-secondary);
+}
+
+.ms-blocked-by a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hk-touch-height);
+  color: var(--hk-text-primary);
+}
