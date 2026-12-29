@@ -160,9 +160,9 @@ export function MilestonePage({ id }: { id: string }) {
   }
 
   const { payload } = data;
+  // The loaded view links back to the project's list itself (in Loaded).
   return (
     <div className="ms-root" role="region" aria-label="마일스톤">
-      {header}
       {failed ? (
         <p className="ms-notice" role="alert">
           갱신에 실패했습니다. 아래는 기준 시각{" "}
