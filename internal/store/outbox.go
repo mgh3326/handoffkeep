@@ -35,7 +35,9 @@ const (
 	OutboxKindTaskOrder = "task_order"
 	// OutboxKindTaskDrift is the daily drift and hygiene delivery (hk 5112
 	// track B-3): one row per lane per day, plus one operator-desk summary.
-	// It goes out as hub type "info".
+	// The close of a finished research task (task_close.go, hk 11687) queues
+	// its one notice per close under this kind too. It goes out as hub type
+	// "info".
 	OutboxKindTaskDrift = "task_drift"
 	// OutboxKindLaneCheck is the per-lane wake check (operator decision 418,
 	// hk 5201): one row per lane whose findings need a look, deduplicated by
