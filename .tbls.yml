@@ -334,7 +334,7 @@ comments:
   - table: project_milestones
     labels: [source-of-record]
     tableComment: |
-      Milestones of a project, the dates and goals that tasks are planned against.
+      Milestones of a project: a name, a description and a sort order. Tasks group under one of their project's milestones (tasks.milestone_id), and the milestone list counts them.
       Retention: none.
   - table: project_owner_events
     labels: [history-log]
