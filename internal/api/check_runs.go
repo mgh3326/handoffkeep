@@ -41,11 +41,12 @@ func (s Server) checkRuns(w http.ResponseWriter, r *http.Request) {
 		jsonOut(w, http.StatusOK, map[string]any{"runs": runs})
 		return
 	}
-	var in store.CheckRunInput
-	if err := decode(r, &in, store.DocumentWireMaxBytes); err != nil {
+	var input store.CheckRunFile
+	if err := decode(r, &input, store.DocumentWireMaxBytes); err != nil {
 		appErr(w, r, err)
 		return
 	}
+	in := store.CheckRunInput(input)
 	var result store.CheckRunResult
 	var err error
 	if r.Method == http.MethodPut {

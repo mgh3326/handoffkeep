@@ -19,6 +19,8 @@ func TestCheckRunRefusals(t *testing.T) {
 		{"random", true, "invalid_context", "random"},
 		{"drives", []any{map[string]string{"unknown": "x"}}, "invalid_context", "unknown"},
 		{"note", "ghp_" + strings.Repeat("a", 36), "secret_like_content", "note"},
+		{"started_at", "yesterday", "invalid_check_run", "started_at"},
+		{"ended_at", "tomorrow", "invalid_check_run", "ended_at"},
 		{"head", "", "invalid_check_run", "head"},
 	} {
 		in := map[string]any{"started_at": "2026-12-30T02:47:00+09:00", "where": "test-mac", "head": "main", "drives": []any{map[string]string{"name": "road", "verdict": "pass"}}}

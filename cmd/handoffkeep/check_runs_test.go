@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mgh3326/handoffkeep/internal/api"
+	"github.com/mgh3326/handoffkeep/internal/store"
+	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 const checkRunJSON = `{"started_at":"2026-12-30T02:47:00+09:00","where":"test-mac","head":"main","drives":[{"name":"road","verdict":"pass","minutes":0}]}`
@@ -70,5 +75,63 @@ func TestCheckRunOldServer(t *testing.T) {
 	err := run([]string{"tasks", "check-runs", "--project", "game", "--url", h.URL, "--token", "test"}, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "check_runs_unsupported") {
 		t.Fatal(err)
+	}
+}
+
+// Exercise the actual --number flag and both transports on three report
+// excerpts. The full finding and figure fixtures run in both store dialects.
+func TestCheckRunReportFiles(t *testing.T) {
+	_, url := testdb.Schema(t, "cli_runs")
+	st, err := store.Open(t.Context(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	server := httptest.NewServer(api.Server{Service: api.Service{Store: st}, Tokens: api.Tokens{"game": "test"}}.Handler())
+	defer server.Close()
+	cmd := func(args []string, dst any) {
+		t.Helper()
+		var out bytes.Buffer
+		args = append(args, "--project", "experiment", "--url", server.URL, "--token", "test")
+		if err := run(args, &out, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(out.Bytes(), dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(t.TempDir(), "check.json")
+	for i, doc := range []struct {
+		at, head string
+		draws    int
+	}{
+		{"2026-12-29T12:35:13+09:00", "main 635d15426", 791},
+		{"2026-12-30T00:33:00+09:00", "main a48622ce3", 732},
+		{"2026-12-30T02:47:00+09:00", "main 9defbfd44 + #1593 + #1590", 731},
+	} {
+		input := fmt.Sprintf(`{"started_at":%q,"where":"fixture-mac","head":%q,"drives":[{"name":"northern avenue","verdict":"fail"}],"figures":[{"name":"worst","unit":"draws","value":%d}]}`, doc.at, doc.head, doc.draws)
+		if err = os.WriteFile(file, []byte(input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		args := []string{"tasks", "check-run", "add", "--file", file}
+		if i == 0 {
+			args = append(args, "--number", "4")
+		}
+		var added store.CheckRunResult
+		cmd(args, &added)
+		if !added.Created || added.Run.Number != int64(i+4) {
+			t.Fatal(added)
+		}
+	}
+	var page struct {
+		Runs []store.CheckRun `json:"runs"`
+	}
+	cmd([]string{"tasks", "check-runs"}, &page)
+	if len(page.Runs) != 3 || page.Runs[0].Number != 6 || page.Runs[1].Number != 5 || page.Runs[2].Number != 4 {
+		t.Fatal(page)
+	}
+	f := page.Runs[0].Figures[0]
+	if f.PreviousRun != 5 || f.Change == nil || *f.Change != -1 {
+		t.Fatal(f)
 	}
 }

@@ -53,6 +53,36 @@ type CheckRunInput struct {
 	Note      string         `json:"note,omitempty"`
 }
 
+// CheckRunFile is the strict write boundary shared by the CLI and API.
+// time.Time's JSON error omits the field name. Decode the two instants
+// separately so callers can correct the right one without echoing its value.
+type CheckRunFile CheckRunInput
+
+func (file *CheckRunFile) UnmarshalJSON(data []byte) error {
+	var input struct {
+		CheckRunInput
+		Start json.RawMessage `json:"started_at"`
+		End   json.RawMessage `json:"ended_at"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&input); err != nil {
+		return err
+	}
+	if len(input.Start) > 0 {
+		if err := json.Unmarshal(input.Start, &input.StartedAt); err != nil {
+			return invalidRun("started_at")
+		}
+	}
+	if len(input.End) > 0 {
+		if err := json.Unmarshal(input.End, &input.EndedAt); err != nil {
+			return invalidRun("ended_at")
+		}
+	}
+	*file = CheckRunFile(input.CheckRunInput)
+	return nil
+}
+
 type CheckRun struct {
 	Project string `json:"project"`
 	Number  int64  `json:"number"`

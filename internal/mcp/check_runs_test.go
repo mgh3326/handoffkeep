@@ -7,6 +7,15 @@ import (
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
+func TestCheckRunsListRefusesInvalidInput(t *testing.T) {
+	session := newMetaSession(t, nil)
+	for _, args := range []map[string]any{{"project": ""}, {"project": "game", "number": -1}, {"project": "game", "limit": 101}} {
+		if _, failed := toolText(t, session, "check_runs_list", args); !failed {
+			t.Fatalf("accepted %v", args)
+		}
+	}
+}
+
 func TestCheckRunsList(t *testing.T) {
 	st := newOperatorStore(t)
 	ctx := t.Context()
