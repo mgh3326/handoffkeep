@@ -47,14 +47,19 @@ func (s *Store) mysqlWriteTransactionWithLock(ctx context.Context, name string, 
 			}
 		}()
 	}
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if _, err := conn.ExecContext(cleanup, `SET @hk_txn = NULL`); err != nil {
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		}
-	}()
+	defer clearMySQLTxnToken(conn)
 	return true, s.retryPinnedTransaction(ctx, conn, work)
+}
+
+// clearMySQLTxnToken clears the trigger identity mysqlWriteTransactionOnce set
+// on a pinned connection, even when the caller's context is done. An uncertain
+// clear discards the physical connection.
+func clearMySQLTxnToken(conn *sql.Conn) {
+	cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, err := conn.ExecContext(cleanup, `SET @hk_txn = NULL`); err != nil {
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
 }
 
 // retryPinnedTransaction runs work in one transaction on the caller's pinned

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 )
 
 // mysqlMigration steps must be restartable: MySQL DDL commits independently,
@@ -143,8 +144,10 @@ func migrateMySQL(ctx context.Context, db *sql.DB, migrations []mysqlMigration) 
 		return fmt.Errorf("acquire mysql migration lock")
 	}
 	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
 		var released sql.NullInt64
-		err := conn.QueryRowContext(context.Background(), `SELECT RELEASE_LOCK(CONCAT('hk:migrate:', LEFT(SHA2(DATABASE(), 256), 48)))`).Scan(&released)
+		err := conn.QueryRowContext(cleanup, `SELECT RELEASE_LOCK(CONCAT('hk:migrate:', LEFT(SHA2(DATABASE(), 256), 48)))`).Scan(&released)
 		if err != nil || !released.Valid || released.Int64 != 1 {
 			// Do not return a connection that could still own the lock to the pool.
 			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
@@ -248,7 +251,7 @@ func execMySQLStep(ctx context.Context, conn *sql.Conn, step string) error {
 		return requireMySQLEmpty(ctx, conn, table)
 	}
 	if kind == "synced" {
-		defer func() { _, _ = conn.ExecContext(context.Background(), `SET @hk_txn = NULL`) }()
+		defer clearMySQLTxnToken(conn)
 		return mysqlWriteTransactionOnce(ctx, conn, func(tx transaction) error {
 			_, err := tx.Exec(ctx, stmt)
 			return err
