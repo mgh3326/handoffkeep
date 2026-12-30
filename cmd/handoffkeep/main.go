@@ -816,7 +816,7 @@ func parseTaskDecisionOptions(values []string, recommended string, noFreeAnswer 
 		}
 	}
 	// The detailed validator names the failing rule, e.g. a label over the
-	// 120-byte limit (bytes, not characters).
+	// byte limit (bytes, not characters).
 	if err := store.CheckDecisionOptionsDetailed(options); err != nil {
 		return store.DecisionOptions{}, err
 	}

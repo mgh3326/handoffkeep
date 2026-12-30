@@ -161,3 +161,30 @@ func TestDecisionAnswerNoticeCarriesText(t *testing.T) {
 		}
 	}
 }
+
+func TestDecisionAnswerNoticeCarriesLongOptionLabel(t *testing.T) {
+	s, _ := searchTestStore(t)
+	s.SetConsoleURL("https://console.example.test")
+	ctx := context.Background()
+	task := assistantTask(t, s, "in_progress")
+	label := strings.Repeat("가", 100)
+	in := decisionInput()
+	in.Options = DecisionOptions{Options: []DecisionOption{{Key: "A", Label: label}}}
+	created, err := s.RecordDecisionRequest(ctx, task.ID, "director-1", in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, _, err := s.GetTask(ctx, task.ID)
+	if err != nil || read.Refs.DecisionOptions.Options[0].Label != label {
+		t.Fatalf("read label length=%d err=%v", len(read.Refs.DecisionOptions.Options[0].Label), err)
+	}
+	answer := answerA(created.Request, DecisionChannelCLI, "operator")
+	if _, err := s.ResolveDecision(ctx, answer); err != nil {
+		t.Fatal(err)
+	}
+	rows := requestNotices(t, s, created.Request.ID)
+	link := "| https://console.example.test/ui/tasks/" + strconv.FormatInt(task.ID, 10)
+	if len(rows) != 1 || !strings.Contains(rows[0].Text, label) || !strings.HasSuffix(rows[0].Text, link) {
+		t.Fatalf("notice count=%d text=%q", len(rows), rows[0].Text)
+	}
+}

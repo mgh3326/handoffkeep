@@ -169,7 +169,7 @@ type decisionAskInput struct {
 // store.DecisionOption so its properties carry schema descriptions.
 type decisionOptionArg struct {
 	Key         string                        `json:"key" jsonschema:"Required. Option key, a single letter A through F; unique among the options. Example: A."`
-	Label       string                        `json:"label" jsonschema:"Required. One trimmed line of at most 120 bytes without | or ;; the label shown for this option. Example: First option."`
+	Label       string                        `json:"label" jsonschema:"Required. One trimmed line of at most 300 bytes without | or ;; the label shown for this option. Example: First option."`
 	Recommended bool                          `json:"recommended,omitempty" jsonschema:"Optional. When true marks this option as recommended; at most one option is recommended. Example: false."`
 	Attachments []decisionOptionAttachmentArg `json:"attachments,omitempty" jsonschema:"Optional. At most eight pictures or videos that show this option."`
 }

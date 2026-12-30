@@ -552,6 +552,7 @@ html:has(.decision-toolbar) {
   font-weight: var(--hk-weight-strong);
   color: var(--hk-text-heading);
   word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 .decision-option-card--media .decision-option-label {
   font-size: var(--hk-type-row);
@@ -1135,6 +1136,7 @@ html:has(.decision-toolbar) {
   line-height: var(--hk-line-section);
   font-weight: var(--hk-weight-strong);
   word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 .decision-sheet-question,
 .decision-sheet-memo {

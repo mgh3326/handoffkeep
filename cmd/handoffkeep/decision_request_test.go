@@ -60,7 +60,7 @@ func TestTasksDecisionRequestCLIRefusals(t *testing.T) {
 		want  string
 	}{
 		"zero options":   {nil, "at least one --option"},
-		"41 hangul":      {[]string{"--option", "A|" + strings.Repeat("가", 41)}, "123 bytes; the limit is 120 bytes (not characters)"},
+		"101 hangul":     {[]string{"--option", "A|" + strings.Repeat("가", 101)}, "303 bytes; the limit is 300 bytes (not characters)"},
 		"no default":     {[]string{"--option", "A|x", "--default-action", ""}, "default action is required"},
 		"bad due":        {[]string{"--option", "A|x", "--due", "2026-09-25 18:00"}, "RFC3339"},
 		"bad recommend":  {[]string{"--option", "A|x", "--recommended", "B"}, "--recommended must name"},
@@ -75,9 +75,13 @@ func TestTasksDecisionRequestCLIRefusals(t *testing.T) {
 	if len(*seen) != 1 {
 		t.Fatalf("only the valid request may reach the server, got %d", len(*seen))
 	}
-	// Exactly 120 bytes of Hangul passes local validation.
-	if err := run(append(append([]string{}, base...), "--option", "A|"+strings.Repeat("가", 40)), io.Discard, io.Discard); err == nil || strings.Contains(err.Error(), "bytes") {
-		t.Fatalf("120-byte label: %v", err)
+	// Exactly 300 bytes of Hangul passes local validation and reaches the server.
+	before := len(*seen)
+	if err := run(append(append([]string{}, base...), "--option", "A|"+strings.Repeat("가", 100)), io.Discard, io.Discard); err == nil || strings.Contains(err.Error(), "bytes") {
+		t.Fatalf("100-syllable label: %v", err)
+	}
+	if len(*seen) != before+1 {
+		t.Fatalf("100-syllable label did not reach server: requests=%d", len(*seen))
 	}
 	// Argument errors are refusals too: every one says NOT recorded.
 	for name, args := range map[string][]string{

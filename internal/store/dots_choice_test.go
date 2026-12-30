@@ -9,6 +9,17 @@ import (
 	"time"
 )
 
+func TestCheckDotsChoiceOptionLabelByteLimit(t *testing.T) {
+	valid := []DecisionOption{{Key: "A", Label: strings.Repeat("가", 100)}}
+	if err := CheckDotsChoice(valid); err != nil {
+		t.Fatalf("300-byte label refused: %v", err)
+	}
+	tooLong := []DecisionOption{{Key: "A", Label: strings.Repeat("가", 101)}}
+	if err := CheckDotsChoice(tooLong); err == nil || !strings.Contains(err.Error(), "303 bytes") || !strings.Contains(err.Error(), "300 bytes (not characters)") {
+		t.Fatalf("303-byte label error=%v", err)
+	}
+}
+
 // dotsChoiceAttachment inserts one attachment row and returns the option
 // attachment that names it.
 func dotsChoiceAttachment(t *testing.T, s *Store, n int, caption string) DecisionOptionAttachment {

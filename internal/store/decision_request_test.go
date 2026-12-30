@@ -415,7 +415,7 @@ func TestDecisionRequestBlockListsOnce(t *testing.T) {
 }
 
 // Rejections: zero options, unknown task, missing default action, default
-// option outside the set, and the 120-BYTE label limit with multibyte text.
+// option outside the set, and the 300-BYTE label limit with multibyte text.
 func TestDecisionRequestRejections(t *testing.T) {
 	s, _ := searchTestStore(t)
 	ctx := context.Background()
@@ -427,8 +427,8 @@ func TestDecisionRequestRejections(t *testing.T) {
 		"two recommended":  func(in *DecisionRequestInput) { in.Options.Options[1].Recommended = true },
 		"duplicate key":    func(in *DecisionRequestInput) { in.Options.Options[1].Key = "A" },
 		"no question":      func(in *DecisionRequestInput) { in.Question = " " },
-		"41 hangul label":  func(in *DecisionRequestInput) { in.Options.Options[0].Label = strings.Repeat("가", 41) },
-		"121 byte mixed":   func(in *DecisionRequestInput) { in.Options.Options[0].Label = strings.Repeat("가", 39) + "abcd" },
+		"101 hangul label": func(in *DecisionRequestInput) { in.Options.Options[0].Label = strings.Repeat("가", 101) },
+		"303 byte mixed":   func(in *DecisionRequestInput) { in.Options.Options[0].Label = strings.Repeat("가", 99) + "abcdef" },
 		"multiline action": func(in *DecisionRequestInput) { in.DefaultAction = "보류\n다음" },
 	}
 	for name, mutate := range cases {
@@ -439,8 +439,8 @@ func TestDecisionRequestRejections(t *testing.T) {
 		}
 	}
 	in := decisionInput()
-	in.Options.Options[0].Label = strings.Repeat("가", 41)
-	if err := CheckDecisionRequestInput(in); err == nil || !strings.Contains(err.Error(), "123 bytes") || !strings.Contains(err.Error(), "120 bytes (not characters)") {
+	in.Options.Options[0].Label = strings.Repeat("가", 101)
+	if err := CheckDecisionRequestInput(in); err == nil || !strings.Contains(err.Error(), "303 bytes") || !strings.Contains(err.Error(), "300 bytes (not characters)") {
 		t.Fatalf("byte-limit message=%v", err)
 	}
 	if _, err := s.RecordDecisionRequest(ctx, 987654321, "director-1", decisionInput()); !errors.Is(err, ErrTaskNotFound) {
@@ -449,21 +449,26 @@ func TestDecisionRequestRejections(t *testing.T) {
 	if _, err := s.RecordDecisionRequest(ctx, 0, "director-1", decisionInput()); !errors.Is(err, ErrInvalidDecisionRequest) {
 		t.Fatalf("task id 0: %v", err)
 	}
-	// Exactly 120 bytes is accepted: 40 Hangul syllables, or 39 + 3 ASCII.
-	for _, label := range []string{strings.Repeat("가", 40), strings.Repeat("가", 39) + "abc"} {
+	// Exactly 300 bytes is accepted: 100 Hangul syllables, or 99 + 3 ASCII.
+	for _, label := range []string{strings.Repeat("가", 100), strings.Repeat("가", 99) + "abc"} {
 		in := decisionInput()
 		in.Options.Options[0].Label = label
-		if len(label) != 120 {
+		if len(label) != 300 {
 			t.Fatalf("fixture is %d bytes", len(label))
 		}
 		if err := CheckDecisionRequestInput(in); err != nil {
-			t.Fatalf("120-byte label refused: %v", err)
+			t.Fatalf("300-byte label refused: %v", err)
 		}
 	}
+	tooLong := decisionInput()
+	tooLong.Options.Options[0].Label = strings.Repeat("가", 99) + "abcdef"
+	if err := CheckDecisionRequestInput(tooLong); err == nil || !strings.Contains(err.Error(), "303 bytes") || !strings.Contains(err.Error(), "300 bytes (not characters)") {
+		t.Fatalf("303-byte label error=%v", err)
+	}
 	good := decisionInput()
-	good.Options.Options[0].Label = strings.Repeat("가", 40)
+	good.Options.Options[0].Label = strings.Repeat("가", 100)
 	if _, err := s.RecordDecisionRequest(ctx, task.ID, "director-1", good); err != nil {
-		t.Fatalf("120-byte label: %v", err)
+		t.Fatalf("300-byte label: %v", err)
 	}
 	// Resolution rules.
 	id := "dr-" + strconv.FormatInt(task.ID, 10) + "-1"

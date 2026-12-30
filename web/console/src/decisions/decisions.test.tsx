@@ -149,6 +149,27 @@ it("A2 starts unselected and separates recommendation and default", async () => 
     ),
   ).toBeTruthy();
 });
+it("shows a complete 300-byte option label in its card and the confirm sheet", async () => {
+  const longLabel = "가".repeat(100);
+  fetcher.mockResolvedValue(
+    response({
+      ...detail,
+      request: {
+        ...request,
+        options: [
+          { key: "A", label: longLabel },
+          { key: "B", label: "다음 선택" },
+          { key: "C", label: "마지막 선택" },
+        ],
+      },
+    }),
+  );
+  await start();
+  expect((document.querySelector(".decision-option-label") as HTMLElement).textContent).toBe(`1. ${longLabel}`);
+  fireEvent.click(screen.getByRole("radio", { name: /가/ }));
+  fireEvent.click(screen.getByRole("button", { name: "답변 확인" }));
+  expect(document.querySelector(".decision-sheet-answer")?.textContent).toBe(`1. ${longLabel}`);
+});
 it("A3 shows the deadline and imminent mark", async () => {
   vi.setSystemTime(new Date("2026-11-06T08:00:00Z"));
   await start();
