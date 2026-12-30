@@ -112,7 +112,7 @@ export async function fetchDocumentAttachments(key: string): Promise<BoardAttach
 }
 
 function validAttachment(a: unknown): boolean {
-  return isRecord(a) && typeof a.sha256 === "string" && typeof a.original_name === "string" && typeof a.size_bytes === "number" && typeof a.mime === "string" && typeof a.created_at === "string" && typeof a.created_by === "string" && (a.archived_at === null || typeof a.archived_at === "string") && typeof a.archive_location === "string";
+  return isRecord(a) && typeof a.sha256 === "string" && typeof a.original_name === "string" && typeof a.size_bytes === "number" && typeof a.mime === "string" && typeof a.created_at === "string" && typeof a.created_by === "string" && (a.archived_at === null || typeof a.archived_at === "string") && typeof a.archive_location === "string" && typeof a.archive_url === "string";
 }
 
 async function readAttachments(path: string): Promise<BoardAttachments> {

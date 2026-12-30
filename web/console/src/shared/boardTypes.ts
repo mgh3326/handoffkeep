@@ -300,6 +300,8 @@ export type BoardAttachment = {
   archived_at: string | null;
   /** Where the archive copy is; "" while not archived. */
   archive_location: string;
+  /** Opens the archive copy in Google Drive; "" while that is unknown. */
+  archive_url: string;
 };
 
 /** A file a service request points at; cited when the request's body names

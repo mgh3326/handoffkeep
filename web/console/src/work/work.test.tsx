@@ -493,7 +493,7 @@ describe("Work", () => {
   it("lists task attachments and shows the empty state", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
-      if (url.includes("/attachments")) return json({ attachments: [{ sha256: "a".repeat(64), original_name: "notes.txt", size_bytes: 12, mime: "text/plain", created_at: "2026-11-05T00:00:00Z", created_by: "operator", archived_at: null, archive_location: "" }], truncated: true });
+      if (url.includes("/attachments")) return json({ attachments: [{ sha256: "a".repeat(64), original_name: "notes.txt", size_bytes: 12, mime: "text/plain", created_at: "2026-11-05T00:00:00Z", created_by: "operator", archived_at: null, archive_location: "", archive_url: "" }], truncated: true });
       if (url.includes("/comments")) return json({ comments: [], truncated: false });
       return json(detail);
     }));
@@ -538,7 +538,7 @@ describe("Work", () => {
     expect(within(nav).queryByRole("link", { name: /첨부 \d+건/ })).toBeNull();
   });
   it("shows the attachment count in the section badge and nav after a successful load", async () => {
-    const attachments = [1, 2].map(n => ({ sha256: String(n).repeat(64), original_name: `notes-${n}.txt`, size_bytes: 12, mime: "text/plain", created_at: "2026-11-05T00:00:00Z", created_by: "operator", archived_at: null, archive_location: "" }));
+    const attachments = [1, 2].map(n => ({ sha256: String(n).repeat(64), original_name: `notes-${n}.txt`, size_bytes: 12, mime: "text/plain", created_at: "2026-11-05T00:00:00Z", created_by: "operator", archived_at: null, archive_location: "", archive_url: "" }));
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/referenced-attachments")) return json({ groups: [], truncated: false });
