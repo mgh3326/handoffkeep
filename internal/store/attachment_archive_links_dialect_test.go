@@ -13,6 +13,39 @@ import (
 func init() {
 	registerTaskAreaCase("attachments/archive-link-record-and-clear", attachmentArchiveLinkCase)
 	registerTaskAreaCase("attachments/archive-link-paging", attachmentArchiveLinkPagingCase)
+	registerTaskAreaCase("attachments/archive-link-previous-release", attachmentArchiveLinkPreviousReleaseCase)
+}
+
+// The previous release's own statements on attachments name their columns, so
+// they still write and read rows on the new schema (blue-green).
+func attachmentArchiveLinkPreviousReleaseCase(t *testing.T, s *Store) {
+	ctx := t.Context()
+	sha, now := strings.Repeat("7", 64), time.Now().UTC().Truncate(time.Microsecond)
+	exec := func(pg, mysql string, pgArgs, mysqlArgs []any) {
+		t.Helper()
+		if s.dialect == mysqlDialect {
+			pgArgs = mysqlArgs
+		}
+		_, err := s.db().Exec(ctx, s.q(pg, mysql), pgArgs...)
+		flowMust(t, err)
+	}
+	row := []any{sha, int64(10), "text/plain", "old.txt", "node", now, "store"}
+	exec(`INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at,object_location) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+		`INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at,object_location) VALUES(?,?,?,?,?,?,?)`, row, row)
+	exec(`UPDATE attachments SET archived_at=$2, archive_location=$3 WHERE sha256=$1`,
+		`UPDATE attachments SET archived_at=?, archive_location=? WHERE sha256=?`, []any{sha, now, "archive/old.txt"}, []any{now, "archive/old.txt", sha})
+	exec(`UPDATE attachments SET hot_deleted_at=$2 WHERE sha256=$1 AND hot_deleted_at IS NULL`,
+		`UPDATE attachments SET hot_deleted_at=? WHERE sha256=? AND hot_deleted_at IS NULL`, []any{sha, now}, []any{now, sha})
+	exec(`UPDATE attachments SET archived_at=NULL,archive_location='',hot_deleted_at=NULL,object_location=$2 WHERE sha256=$1`,
+		`UPDATE attachments SET archived_at=NULL,archive_location='',hot_deleted_at=NULL,object_location=? WHERE sha256=?`, []any{sha, "store2"}, []any{"store2", sha})
+	var x Attachment
+	flowMust(t, s.db().QueryRow(ctx, s.q(`SELECT sha256,size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,''),archived_at,archive_location,hot_deleted_at FROM attachments WHERE sha256=$1`, `SELECT sha256,size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,''),archived_at,archive_location,hot_deleted_at FROM attachments WHERE sha256=?`), sha).Scan(&x.SHA256, &x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.ObjectLocation, &x.ArchivedAt, &x.ArchiveLocation, &x.HotDeletedAt))
+	if x.SHA256 != sha || x.ObjectLocation != "store2" || x.ArchivedAt != nil || x.HotDeletedAt != nil {
+		t.Fatalf("previous-release row=%+v", x)
+	}
+	if got := storedFileID(t, s, sha); got != "" {
+		t.Fatalf("new column=%q on a previous-release row", got)
+	}
 }
 
 // linkBlobs puts one blob per letter on a completed task and answers their
