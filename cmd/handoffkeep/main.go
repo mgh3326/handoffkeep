@@ -1837,7 +1837,8 @@ func serve(args []string, errout io.Writer) error {
 	if e != nil {
 		return e
 	}
-	server := api.Server{Service: svc, Tokens: tokens, QuotaAccounts: quotaAccounts, HostGrants: hostGrants, JobOwners: jobOwners, UI: uiHandler, ClientRevisions: api.NewClientRevisions()}
+	restoreStop := make(chan struct{})
+	server := api.Server{RestoreStop: restoreStop, Service: svc, Tokens: tokens, QuotaAccounts: quotaAccounts, HostGrants: hostGrants, JobOwners: jobOwners, UI: uiHandler, ClientRevisions: api.NewClientRevisions()}
 	if monitor != nil {
 		server.RequestMetrics = monitor.RequestMetrics()
 	}
@@ -1847,6 +1848,7 @@ func serve(args []string, errout io.Writer) error {
 		addresses = append(addresses, *tail)
 	}
 	bindings := make([]serverBinding, 0, len(addresses))
+	stopRestores := sync.OnceFunc(func() { close(restoreStop) })
 	for _, address := range addresses {
 		listener, err := net.Listen("tcp", address)
 		if err != nil {
@@ -1855,8 +1857,10 @@ func serve(args []string, errout io.Writer) error {
 			}
 			return err
 		}
+		httpServer := &http.Server{Addr: address, Handler: handler}
+		httpServer.RegisterOnShutdown(stopRestores)
 		bindings = append(bindings, serverBinding{
-			server:   &http.Server{Addr: address, Handler: handler},
+			server:   httpServer,
 			listener: listener,
 		})
 	}

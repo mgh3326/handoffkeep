@@ -318,10 +318,11 @@ func ObjectLocation(cfg Config) string {
 }
 
 type Manager struct {
-	Store   AttachmentDB
-	Objects ObjectStore
-	Config  Config
-	Enabled bool
+	RestoreHold time.Duration
+	Store       AttachmentDB
+	Objects     ObjectStore
+	Config      Config
+	Enabled     bool
 	// ArchiveMode is HANDOFFKEEP_ATTACH_ARCHIVE_MODE, read at serve start.
 	// The zero value is off.
 	ArchiveMode ArchiveMode
@@ -470,7 +471,11 @@ func NewFromEnv(s *store.Store) (*Manager, error) {
 		return nil, e
 	}
 	store.SetAttachmentArchiveGrace(grace)
-	m := &Manager{Store: s, Config: cfg, Enabled: on, ArchiveMode: mode}
+	hold, e := RestoreHoldFromEnv()
+	if e != nil {
+		return nil, e
+	}
+	m := &Manager{Store: s, Config: cfg, Enabled: on, ArchiveMode: mode, RestoreHold: hold}
 	if !on {
 		return m, nil
 	}

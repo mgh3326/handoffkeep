@@ -618,8 +618,9 @@ func (t Tokens) Client(r *http.Request) (string, bool) {
 }
 
 type Server struct {
-	Service Service
-	Tokens  Tokens
+	RestoreStop <-chan struct{}
+	Service     Service
+	Tokens      Tokens
 	// QuotaAccounts scopes quota writes; a nil map refuses every account.
 	QuotaAccounts QuotaAccounts
 	// HostGrants binds a client to the host ids it may act for. A client with
@@ -664,6 +665,11 @@ func (s Server) Handler() http.Handler {
 	m.HandleFunc("GET /v1/attachments/archive-candidates", s.attachmentArchiveCandidates)
 	m.HandleFunc("GET /v1/attachments/{sha}", s.attachment)
 	m.HandleFunc("POST /v1/attachments/{sha}/archive", s.attachmentArchive)
+	m.HandleFunc("POST /v1/attachments/{sha}/restore", s.restore)
+	m.HandleFunc("GET /v1/attachments/{sha}/restore", s.restore)
+	m.HandleFunc("POST /v1/attachments/restores/claim", s.restoreClaim)
+	m.HandleFunc("PUT /v1/attachments/{sha}/restore/content", s.restore)
+	m.HandleFunc("POST /v1/attachments/{sha}/restore/fail", s.restore)
 	m.HandleFunc("POST /v1/attachments/uploads", s.attachmentUploadBegin)
 	m.HandleFunc("POST /v1/attachments/uploads/{id}/complete", s.attachmentUploadComplete)
 	m.HandleFunc("GET /v1/usage", s.usage)
@@ -2643,7 +2649,7 @@ func writeArchivedAnswer(w http.ResponseWriter, e error) bool {
 	if !errors.As(e, &archived) {
 		return false
 	}
-	jsonOut(w, http.StatusGone, map[string]string{"error": "attachment_archived", "sha256": archived.SHA256, "location": archived.Location})
+	jsonOut(w, http.StatusGone, map[string]string{"error": "attachment_archived", "sha256": archived.SHA256, "location": archived.Location, "restore": "/v1/attachments/" + archived.SHA256 + "/restore"})
 	return true
 }
 
@@ -2739,6 +2745,16 @@ func (s Server) WriteMetrics(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeYTWriteOutboxMetrics(&outbox, o)
+		stats, e := st.RestoreStats(r.Context())
+		if e != nil {
+			appErr(w, r, e)
+			return
+		}
+		fmt.Fprintf(&outbox, `handoffkeep_attachment_restores{state="waiting"} %d
+handoffkeep_attachment_restores{state="copying"} %d
+handoffkeep_attachment_restores{state="failed"} %d
+handoffkeep_attachment_restore_oldest_waiting_seconds %.3f
+`, stats.Waiting, stats.Copying, stats.Failed, stats.OldestWaitingSeconds)
 	}
 	if s.Service.Attachments == nil || !s.Service.Attachments.Enabled {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")

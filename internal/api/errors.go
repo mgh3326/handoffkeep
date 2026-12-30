@@ -91,6 +91,7 @@ var errorRules = []errorRule{
 	{store.ErrAttachmentArchived, http.StatusConflict, "attachment_archived", false},
 	{store.ErrAttachmentNotFound, http.StatusNotFound, "not_found", false},
 	{store.ErrAttachmentNotArchivable, http.StatusConflict, "attachment_not_archivable", false},
+	{store.ErrRestoreClaimLost, http.StatusConflict, "restore_claim_lost", false},
 	{store.ErrAttachmentArchiveMismatch, http.StatusConflict, "attachment_archive_mismatch", false},
 	{attachments.ErrTooLarge, http.StatusRequestEntityTooLarge, "attachment_too_large", false},
 	{store.ErrAttachmentStorageCap, http.StatusInsufficientStorage, "attachment_storage_cap", false},

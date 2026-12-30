@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"log"
+	"strings"
 	"time"
 )
 
@@ -43,6 +44,9 @@ func (s *Store) lockRestore(ctx context.Context, tx transaction, sha string) (Re
 // A claim searches without holding queue locks. Recheck its eligibility
 // under both locks, including after a competing worker has committed.
 func (s *Store) withRestore(ctx context.Context, sha string, move func(transaction, Attachment, RestoreClaim) error) error {
+	if !ValidSHA256(sha) {
+		return invalidTask("invalid restore digest")
+	}
 	return s.retryTx(ctx, func() error {
 		tx, release, err := s.begin(ctx)
 		if err != nil {
@@ -73,7 +77,7 @@ func (s *Store) RestoreStatus(ctx context.Context, sha string) (RestoreStatus, e
 	var out RestoreStatus
 	err := s.withRestore(ctx, sha, func(_ transaction, a Attachment, x RestoreClaim) error {
 		out = x.RestoreStatus
-		if a.ArchivedAt == nil && out.State != "done" {
+		if a.ArchivedAt == nil && out.State == "" {
 			out.State = "hot"
 		}
 		if out.State == "" {
@@ -85,7 +89,7 @@ func (s *Store) RestoreStatus(ctx context.Context, sha string) (RestoreStatus, e
 }
 
 func (s *Store) RequestRestore(ctx context.Context, sha, actor string) (RestoreStatus, error) {
-	if !ValidSHA256(sha) || !validText(actor, 512) || actor == "" {
+	if !ValidSHA256(sha) || !ValidActor(actor) {
 		return RestoreStatus{}, invalidTask("invalid restore request")
 	}
 	var out RestoreStatus
@@ -95,7 +99,7 @@ func (s *Store) RequestRestore(ctx context.Context, sha, actor string) (RestoreS
 		out = x.RestoreStatus
 		switch {
 		case a.ArchivedAt == nil:
-			out.State = "hot"
+			out = RestoreStatus{SHA256: sha, State: "hot"}
 			return nil
 		case a.HotDeletedAt == nil:
 			return ErrAttachmentArchived
@@ -141,7 +145,7 @@ func (s *Store) finishRestore(ctx context.Context, tx transaction, sha, state, r
 }
 
 func (s *Store) ClaimRestore(ctx context.Context, worker string) (*RestoreClaim, error) {
-	if worker == "" || !validText(worker, 128) {
+	if !validText(worker, 128) || strings.TrimSpace(worker) == "" {
 		return nil, invalidTask("invalid restore worker")
 	}
 	for {
@@ -193,13 +197,14 @@ func (s *Store) ClaimRestore(ctx context.Context, worker string) (*RestoreClaim,
 }
 
 func (s *Store) FailRestore(ctx context.Context, sha, nonce, reason string) error {
+	// Stable failure codes from internal/attachmentarchive/restore.go.
 	switch reason {
 	case "not_found", "lookup_failed", "location_refused", "manifest_failed", "file_mismatch", "read_failed", "read_timeout", "restore_refused", "file_too_large":
 	default:
 		return invalidTask("invalid restore reason")
 	}
 	err := s.withRestore(ctx, sha, func(tx transaction, a Attachment, x RestoreClaim) error {
-		if x.State != "copying" || x.Nonce != nonce {
+		if a.ArchivedAt == nil || x.State != "copying" || x.Nonce != nonce {
 			return ErrRestoreClaimLost
 		}
 		return s.finishRestore(ctx, tx, sha, "failed", reason, time.Now().UTC())
@@ -238,6 +243,7 @@ func (s *Store) WriteRestore(ctx context.Context, a Attachment, storageCap, putC
 		return invalidTask("invalid restore write")
 	}
 	a.Restore = a.RestoreGeneration()
+	a.RefKind, a.RefID = "none", ""
 	err := s.retryTx(ctx, func() error {
 		_, _, err := s.putAttachmentOnce(ctx, a, storageCap, putCap, nil, &w)
 		return err

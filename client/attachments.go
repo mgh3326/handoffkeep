@@ -73,6 +73,7 @@ type AttachmentArchive struct {
 type AttachmentArchivedError struct {
 	SHA256   string
 	Location string
+	Restore  string
 	Err      *HTTPError
 }
 
@@ -84,13 +85,14 @@ type archivedAttachmentAnswer struct {
 	Error    string `json:"error"`
 	SHA256   string `json:"sha256"`
 	Location string `json:"location"`
+	Restore  string `json:"restore"`
 }
 
 func (x archivedAttachmentAnswer) archived(status int) *AttachmentArchivedError {
 	return &AttachmentArchivedError{
 		SHA256:   x.SHA256,
-		Location: x.Location,
-		Err:      &HTTPError{Status: status, Code: x.Error},
+		Location: x.Location, Restore: x.Restore,
+		Err: &HTTPError{Status: status, Code: x.Error},
 	}
 }
 
@@ -292,4 +294,101 @@ func (c Client) GetAttachment(ctx context.Context, sha string) (Attachment, io.R
 		}
 	}
 	return Attachment{SHA256: sha, MIME: resp.Header.Get("Content-Type")}, resp.Body, nil
+}
+
+type RestoreStatus struct {
+	SHA256      string     `json:"sha256"`
+	State       string     `json:"state"`
+	RequestedBy string     `json:"requested_by,omitempty"`
+	RequestedAt time.Time  `json:"requested_at,omitzero"`
+	Attempts    int        `json:"attempts"`
+	Reason      string     `json:"reason,omitempty"`
+	UpdatedAt   time.Time  `json:"updated_at,omitzero"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+}
+
+type RestoreClaim struct {
+	RestoreStatus
+	Nonce        string     `json:"nonce"`
+	LeaseUntil   *time.Time `json:"lease_until"`
+	Location     string     `json:"location"`
+	SizeBytes    int64      `json:"size_bytes"`
+	MIME         string     `json:"mime"`
+	OriginalName string     `json:"original_name"`
+}
+
+func restorePath(sha string) string { return "/v1/attachments/" + url.PathEscape(sha) + "/restore" }
+
+func (c Client) RequestRestore(ctx context.Context, sha string) (RestoreStatus, error) {
+	var out RestoreStatus
+	err := c.transport().Call(ctx, http.MethodPost, restorePath(sha), nil, &out)
+	return out, err
+}
+
+func (c Client) RestoreStatus(ctx context.Context, sha string) (RestoreStatus, error) {
+	var out RestoreStatus
+	err := c.transport().Call(ctx, http.MethodGet, restorePath(sha), nil, &out)
+	return out, err
+}
+
+// ClaimRestore returns nil, nil when no claim is available within waitSeconds.
+func (c Client) ClaimRestore(ctx context.Context, worker string, waitSeconds int) (*RestoreClaim, error) {
+	b, err := json.Marshal(map[string]any{"worker": worker, "wait_seconds": waitSeconds})
+	if err != nil {
+		return nil, err
+	}
+	t := c.transport()
+	r, err := t.NewRequest(ctx, http.MethodPost, "/v1/attachments/restores/claim", bytes.NewReader(b))
+	if err != nil {
+		return nil, err
+	}
+	r.Header.Set("Content-Type", "application/json")
+	resp, err := t.Do(r)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if hktransport.IsRedirectStatus(resp.StatusCode) {
+		return nil, t.RedirectError(resp)
+	}
+	if resp.StatusCode == http.StatusNoContent {
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, attachmentHTTPError(resp)
+	}
+	if err = hktransport.HTMLBodyError(resp); err != nil {
+		return nil, err
+	}
+	var out RestoreClaim
+	if err = json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c Client) PutRestoreContent(ctx context.Context, sha, nonce string, body io.Reader) error {
+	t := c.transport()
+	r, err := t.NewRequest(ctx, http.MethodPut, restorePath(sha)+"/content", body)
+	if err != nil {
+		return err
+	}
+	r.Header.Set("Content-Type", "application/octet-stream")
+	r.Header.Set("X-HK-Restore-Nonce", nonce)
+	resp, err := t.Do(r)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if hktransport.IsRedirectStatus(resp.StatusCode) {
+		return t.RedirectError(resp)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return attachmentHTTPError(resp)
+	}
+	return hktransport.HTMLBodyError(resp)
+}
+
+func (c Client) FailRestore(ctx context.Context, sha, nonce, reason string) error {
+	return c.transport().Call(ctx, http.MethodPost, restorePath(sha)+"/fail", map[string]string{"nonce": nonce, "reason": reason}, nil)
 }

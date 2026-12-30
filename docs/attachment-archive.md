@@ -257,3 +257,35 @@ After `attach.archive.hot_delete_failed`, wait at least 15 minutes before you se
    and continue-on-failure per host, idempotent by marker).
 
 hk-env changes and the DAG registration are operator commands.
+
+## Fetch on demand
+
+보관 파일 GET의 `410 attachment_archived` 응답에서 `restore`가 가리키는
+`/v1/attachments/{sha}/restore`에 인증된 클라이언트가 POST하면 복원을
+요청한다. 서버는 Drive에 접근하지 않는다. 작업자가 배포되기 전에는
+요청이 대기열에 남는다.
+
+- POST는 이미 읽을 수 있으면 200 `hot`, 대기 중이거나 복사 중이면
+  202 `waiting` 또는 `copying`을 반환한다. 삭제 대기 중이면
+  409 `attachment_archived`를 반환한다. GET은 상태와 시도 횟수, 실패
+  사유를 반환한다. 요청 이력이 없는 보관 파일은 404다.
+- 작업자는 `POST /v1/attachments/restores/claim`에
+  `{"worker":"node","wait_seconds":25}`를 보낸다. 대기는 0~25초이며,
+  대상이 없으면 204다. 응답의 `location`, `size_bytes`, `mime`,
+  `original_name`과 `nonce`를 사용한다. 선점은 10분간 유효하며
+  다섯 번째 선점도 만료되면 다음 조회에서 `attempts_exhausted`로 실패한다.
+- 작업자는 위 복원 경로 뒤에 `/content`를 붙여 원본 바이트를 PUT하고
+  `X-HK-Restore-Nonce` 헤더에 nonce를 넣는다. 최대 256 MiB이며
+  크기나 SHA-256이 다르면 409 `attachment_archive_mismatch`로 거부한다.
+  실패를 보고하려면 `/fail`에 `{"nonce":"…","reason":"read_failed"}`를
+  POST한다. 사유는 `internal/attachmentarchive/restore.go`의 코드만 받는다.
+  선점을 잃으면 409 `restore_claim_lost`가 돌아온다.
+- 성공하면 `done`이 되고 기존 GET으로 내려받을 수 있다.
+  `HANDOFFKEEP_ATTACH_RESTORE_HOLD`의 기본값은 168시간이며 최소 1시간이다.
+  이 기간에는 다시 보관하지 않는다. 저장량이나 PUT 한도를 넘으면
+  `failed`에 거부 코드가 기록된다. 다시 POST하면 시도 횟수가 0부터 시작한다.
+
+공개 클라이언트의 호출은 `RequestRestore`, `RestoreStatus`, `ClaimRestore`,
+`PutRestoreContent`, `FailRestore`다. `/metrics`의
+`handoffkeep_attachment_restores{state}`로 상태별 건수를,
+`handoffkeep_attachment_restore_oldest_waiting_seconds`로 가장 오래 대기한 시간을 확인한다.

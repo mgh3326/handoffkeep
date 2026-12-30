@@ -44,3 +44,18 @@ func TestArchiveGraceFromEnv(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoreHoldFromEnv(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want time.Duration
+	}{
+		{"", 168 * time.Hour}, {"1h", time.Hour}, {"9h30m", 9*time.Hour + 30*time.Minute}, {"59m", 0}, {"bad", 0},
+	} {
+		t.Setenv("HANDOFFKEEP_ATTACH_RESTORE_HOLD", tc.raw)
+		got, err := RestoreHoldFromEnv()
+		if got != tc.want || (err != nil) != (tc.want == 0) {
+			t.Fatalf("hold %q: %s %v", tc.raw, got, err)
+		}
+	}
+}

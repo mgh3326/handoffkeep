@@ -255,7 +255,7 @@ func attachmentFetchCase(t *testing.T, s *Store) {
 	ctx := t.Context()
 	a := coldAttachment(t, s)
 	sha := a.SHA256
-	xRef := a.RefID
+	originalRef := a.RefID
 	state := func(want string, attempts int) RestoreStatus {
 		x, err := s.RestoreStatus(ctx, sha)
 		if err != nil || x.State != want || x.Attempts != attempts {
@@ -348,13 +348,22 @@ func attachmentFetchCase(t *testing.T, s *Store) {
 		t.Fatalf("stale: %v writes=%d", err, writes)
 	}
 	w.Nonce = x.Nonce
+	old := a
+	old.ArchivedAt = new(a.ArchivedAt.Add(-time.Hour))
+	if err = s.WriteRestore(ctx, old, 100, 10, w); !errors.Is(err, ErrRestoreClaimLost) || writes != 0 {
+		t.Fatalf("stale generation: %v", err)
+	}
+	state("copying", 1)
 	flowMust(t, s.WriteRestore(ctx, a, 100, 10, w))
 	if writes != 1 {
 		t.Fatalf("writes=%d", writes)
 	}
 	state("done", 1)
+	if err = s.WriteRestore(ctx, a, 100, 10, w); !errors.Is(err, ErrRestoreClaimLost) {
+		t.Fatalf("repeated content: %v", err)
+	}
 	ask("hot")
-	checkRestoreUsage(t, s, sha, xRef)
+	checkRestoreUsage(t, s, sha, originalRef)
 	now := time.Now().UTC()
 	for i, d := range []time.Duration{30 * 24 * time.Hour, 61 * 24 * time.Hour} {
 		rows, _, err := s.ListAttachmentArchiveCandidates(ctx, 10, "", now.Add(d))
@@ -365,6 +374,11 @@ func attachmentFetchCase(t *testing.T, s *Store) {
 	later := now.Add(62 * 24 * time.Hour)
 	rec, err := s.RecordAttachmentArchive(ctx, sha, "archive/again", 10, later)
 	flowMust(t, err)
+	var hotUntil *time.Time
+	flowMust(t, s.db().QueryRow(ctx, s.orderSQL(`SELECT hot_until FROM attachments WHERE sha256=$1`), sha).Scan(&hotUntil))
+	if hotUntil != nil {
+		t.Fatalf("archive kept hold: %v", hotUntil)
+	}
 	if _, err = s.RequestRestore(ctx, sha, "node"); !errors.Is(err, ErrAttachmentArchived) {
 		t.Fatal(err)
 	}
@@ -379,7 +393,7 @@ func attachmentFetchCase(t *testing.T, s *Store) {
 	a, _, err = s.GetAttachment(ctx, sha)
 	flowMust(t, err)
 	a.Restore = a.RestoreGeneration()
-	a.RefKind, a.RefID = "task", xRef
+	a.RefKind, a.RefID = "task", originalRef
 	_, _, err = s.PutAttachment(ctx, a, 100, 10)
 	flowMust(t, err)
 	w.Nonce = x.Nonce

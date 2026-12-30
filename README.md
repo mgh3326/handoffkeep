@@ -899,6 +899,8 @@ where it is. The rule, layout and slices are in
 `design/2026-11-16/hk-attachment-archive`, under
 `decision/2026-11-09/hk-file-gateway`.
 
+`HANDOFFKEEP_ATTACH_RESTORE_HOLD` keeps a fetched attachment hot for `168h` by default (Go duration of at least `1h`, checked at serve start).
+
 ```bash
 handoffkeep attach put image.png --task 42
 handoffkeep attach get SHA256 -o image.png
