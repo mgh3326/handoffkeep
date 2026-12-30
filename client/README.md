@@ -50,7 +50,7 @@ presign answer (`AttachmentURL`) is returned, never followed.
 `GetTask`, `ListTasks`, `ClaimTask`, `RebindTaskJob`, `ReopenTask`,
 `CommentTask`, `ProjectOwner`, `GetDocument`, `ListDocuments`,
 `ListDocumentsPage`, `PutDocument`, `PutAttachment`, `GetAttachment`,
-`AttachmentURL`,
+`AttachmentURL`, `ArchiveLinksMissing`, `RecordArchiveLinks`,
 `RecordDecisionRequest`, `ListQuotaObservations`,
 `PutTaskSpawn`, `TaskStates`, `TaskStatesSnapshot`, `GetJob` and `UpdateJob`.
 Each uses

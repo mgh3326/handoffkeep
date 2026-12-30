@@ -20,6 +20,8 @@ var exportedAPI = []string{
 	// The client and its fleet calls.
 	"Client",
 	"Client.ArchiveCandidates",
+	"Client.ArchiveLinksMissing",
+	"Client.RecordArchiveLinks",
 	"Client.AttachmentURL",
 	"Client.BeginAttachmentUpload",
 	"Client.CompleteAttachmentUpload",
@@ -47,6 +49,10 @@ var exportedAPI = []string{
 	"Client.UpdateJob",
 	// Wire types.
 	"ArchiveCandidate",
+	"ArchiveLink",
+	"ArchiveLinkRefusal",
+	"ArchiveLinksResult",
+	"ArchivedLocation",
 	"ArchiveCandidateTask",
 	"ArchiveCandidates",
 	"Attachment",

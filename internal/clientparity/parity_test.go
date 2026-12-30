@@ -37,6 +37,10 @@ var pairs = []struct {
 	{client.ProjectOwner{}, store.ProjectOwnerDetail{}},
 	{client.Document{}, store.Document{}},
 	{client.Attachment{}, store.Attachment{}},
+	{client.ArchivedLocation{}, store.ArchivedLocation{}},
+	{client.ArchiveLink{}, store.ArchiveLink{}},
+	{client.ArchiveLinkRefusal{}, store.ArchiveLinkRefusal{}},
+	{client.ArchiveLinksResult{}, store.ArchiveLinksResult{}},
 	// POST /v1/tasks/{id}/decision-request decodes store.DecisionRequestInput.
 	{client.DecisionAskInput{}, store.DecisionRequestInput{}},
 	{client.DecisionOptions{}, store.DecisionOptions{}},

@@ -16,12 +16,13 @@ func TestAttachmentArchivedOverStdio(t *testing.T) {
 	missing := strings.Repeat("b", 64)
 	failing := strings.Repeat("c", 64)
 	const location = "fleet-artifacts/archive/tasks/7/attachments/a.txt"
+	const driveURL = "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUv/view"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/v1/attachments/" + archived:
 			w.WriteHeader(http.StatusGone)
-			_, _ = w.Write([]byte(`{"error":"attachment_archived","sha256":"` + archived + `","location":"` + location + `"}`))
+			_, _ = w.Write([]byte(`{"error":"attachment_archived","sha256":"` + archived + `","location":"` + location + `","drive_url":"` + driveURL + `"}`))
 		case "/v1/attachments/" + missing:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"not_found"}`))
@@ -41,7 +42,7 @@ func TestAttachmentArchivedOverStdio(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s refused an archived blob: %v", tool, err)
 			}
-			if out["archived"] != true || out["sha256"] != archived || out["location"] != location {
+			if out["archived"] != true || out["sha256"] != archived || out["location"] != location || out["drive_url"] != driveURL {
 				t.Fatalf("%s archived answer %v", tool, out)
 			}
 		})
