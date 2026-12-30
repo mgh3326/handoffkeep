@@ -90,7 +90,8 @@ const (
 // Ported copy registry. Keep quota_observations before quota_latest because
 // quota_latest references it; areas add their tables here when they port.
 var copyTableRegistry = []copyTableSpec{
-	{name: "attachments", columns: strings.Fields("sha256 size_bytes mime original_name created_by created_at object_location archived_at archive_location hot_deleted_at"), order: []string{"sha256"}, bounds: map[string]int{"sha256": 64}},
+	{name: "attachments", columns: strings.Fields("sha256 size_bytes mime original_name created_by created_at object_location archived_at archive_location hot_deleted_at hot_until"), order: []string{"sha256"}, bounds: map[string]int{"sha256": 64}},
+	{name: "attachment_restores", columns: strings.Fields("sha256 state requested_by requested_at attempts lease_nonce lease_until reason updated_at finished_at"), order: []string{"sha256"}, bounds: map[string]int{"sha256": 64, "state": 16, "lease_nonce": 64, "reason": 64}},
 	{name: "attachment_refs", columns: strings.Fields("sha256 ref_kind ref_id"), order: []string{"sha256", "ref_kind", "ref_id"}, bounds: map[string]int{"sha256": 64, "ref_kind": 16, "ref_id": 512}},
 	{name: "attachment_uploads", columns: strings.Fields("id staging_key name mime size_bytes sha256 ref_kind ref_id created_by status reason created_at expires_at updated_at staging_deleted_at claim_nonce"), order: []string{"id"}, bounds: map[string]int{"id": 32, "sha256": 64, "ref_kind": 16}},
 	{name: "attachment_usage", columns: strings.Fields("month puts gets bytes_added"), order: []string{"month"}, bounds: map[string]int{"month": 7}},

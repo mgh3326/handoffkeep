@@ -17,6 +17,7 @@ import (
 // match nothing).
 func init() {
 	registerTaskAreaCase("attachments/archive-record-hot-delete", attachmentArchiveRecordCase)
+	registerTaskAreaCase("attachments/restore-fetch", attachmentFetchCase)
 	registerTaskAreaCase("attachments/restore-upload", attachmentRestoreUploadCase)
 	registerTaskAreaCase("attachments/restore-race", attachmentRestoreRaceCase)
 }
@@ -248,4 +249,143 @@ func attachmentRestoreUploadCase(t *testing.T, s *Store) {
 		t.Fatalf("upload=%+v err=%v", row, err)
 	}
 	checkRestoreUsage(t, s, x.SHA256, originalRef, x.RefID)
+}
+
+func attachmentFetchCase(t *testing.T, s *Store) {
+	ctx := t.Context()
+	a := coldAttachment(t, s)
+	sha := a.SHA256
+	xRef := a.RefID
+	state := func(want string, attempts int) RestoreStatus {
+		x, err := s.RestoreStatus(ctx, sha)
+		if err != nil || x.State != want || x.Attempts != attempts {
+			t.Fatalf("want %s/%d got %+v %v", want, attempts, x, err)
+		}
+		return x
+	}
+	ask := func(want string) {
+		x, err := s.RequestRestore(ctx, sha, "node")
+		if err != nil || x.State != want {
+			t.Fatalf("request=%+v err=%v", x, err)
+		}
+	}
+	claim := func() *RestoreClaim {
+		x, err := s.ClaimRestore(ctx, "node")
+		flowMust(t, err)
+		return x
+	}
+	if _, err := s.RequestRestore(ctx, strings.Repeat("f", 64), "node"); !errors.Is(err, ErrAttachmentNotFound) {
+		t.Fatal(err)
+	}
+	if _, err := s.RestoreStatus(ctx, sha); !errors.Is(err, ErrAttachmentNotFound) {
+		t.Fatal(err)
+	}
+	ask("waiting")
+	ask("waiting")
+	state("waiting", 0)
+	results := make(chan *RestoreClaim, 2)
+	for range 2 {
+		go func() {
+			x, err := s.ClaimRestore(ctx, "node")
+			if err != nil {
+				t.Errorf("claim: %v", err)
+			}
+			results <- x
+		}()
+	}
+	x, y := <-results, <-results
+	if x == nil {
+		x, y = y, x
+	}
+	if x == nil || y != nil || x.Location != "archive/first.txt" || x.SizeBytes != 10 || x.OriginalName != a.OriginalName || x.MIME != a.MIME {
+		t.Fatalf("claims %+v %+v", x, y)
+	}
+	ask("copying")
+	state("copying", 1)
+	if err := s.FailRestore(ctx, sha, "wrong", "read_failed"); !errors.Is(err, ErrRestoreClaimLost) {
+		t.Fatal(err)
+	}
+	flowMust(t, s.FailRestore(ctx, sha, x.Nonce, "read_failed"))
+	if state("failed", 1).Reason != "read_failed" {
+		t.Fatal("reason")
+	}
+	if err := s.FailRestore(ctx, sha, x.Nonce, "read_failed"); !errors.Is(err, ErrRestoreClaimLost) {
+		t.Fatal(err)
+	}
+	ask("waiting")
+	for i := 1; i <= 5; i++ {
+		next := claim()
+		if next == nil || next.Nonce == x.Nonce || next.Attempts != i {
+			t.Fatalf("reclaim %+v", next)
+		}
+		x = next
+		_, err := s.db().Exec(ctx, s.orderSQL(`UPDATE attachment_restores SET lease_until=$1 WHERE sha256=$2`), time.Now().UTC().Add(-time.Minute), sha)
+		flowMust(t, err)
+	}
+	if claim() != nil || state("failed", 5).Reason != "attempts_exhausted" {
+		t.Fatal("attempt limit")
+	}
+	a, _, err := s.GetAttachment(ctx, sha)
+	flowMust(t, err)
+	writes := 0
+	w := RestoreWrite{Hold: 60 * 24 * time.Hour, Write: func(context.Context) error { writes++; return nil }}
+	for _, capErr := range []error{ErrAttachmentStorageCap, ErrAttachmentPutCap} {
+		ask("waiting")
+		w.Nonce = claim().Nonce
+		storage, puts := int64(100), int64(10)
+		if capErr == ErrAttachmentStorageCap {
+			storage = 0
+		} else {
+			puts = 1
+		}
+		if err = s.WriteRestore(ctx, a, storage, puts, w); !errors.Is(err, capErr) || state("failed", 1).Reason != capErr.Error() {
+			t.Fatalf("cap: %v", err)
+		}
+	}
+	ask("waiting")
+	x = claim()
+	if err = s.WriteRestore(ctx, a, 100, 10, w); !errors.Is(err, ErrRestoreClaimLost) || writes != 0 {
+		t.Fatalf("stale: %v writes=%d", err, writes)
+	}
+	w.Nonce = x.Nonce
+	flowMust(t, s.WriteRestore(ctx, a, 100, 10, w))
+	if writes != 1 {
+		t.Fatalf("writes=%d", writes)
+	}
+	state("done", 1)
+	ask("hot")
+	checkRestoreUsage(t, s, sha, xRef)
+	now := time.Now().UTC()
+	for i, d := range []time.Duration{30 * 24 * time.Hour, 61 * 24 * time.Hour} {
+		rows, _, err := s.ListAttachmentArchiveCandidates(ctx, 10, "", now.Add(d))
+		if err != nil || len(rows) != i {
+			t.Fatalf("after %v: %+v %v", d, rows, err)
+		}
+	}
+	later := now.Add(62 * 24 * time.Hour)
+	rec, err := s.RecordAttachmentArchive(ctx, sha, "archive/again", 10, later)
+	flowMust(t, err)
+	if _, err = s.RequestRestore(ctx, sha, "node"); !errors.Is(err, ErrAttachmentArchived) {
+		t.Fatal(err)
+	}
+	_, err = s.MarkAttachmentHotDeleted(ctx, sha, rec.Location, rec.ArchivedAt, later, func(context.Context) error { return nil })
+	flowMust(t, err)
+	if err = s.WriteRestore(ctx, a, 100, 10, w); !errors.Is(err, ErrRestoreClaimLost) || writes != 1 {
+		t.Fatalf("stale cycle: %v", err)
+	}
+	ask("waiting")
+	state("waiting", 0)
+	x = claim()
+	a, _, err = s.GetAttachment(ctx, sha)
+	flowMust(t, err)
+	a.Restore = a.RestoreGeneration()
+	a.RefKind, a.RefID = "task", xRef
+	_, _, err = s.PutAttachment(ctx, a, 100, 10)
+	flowMust(t, err)
+	w.Nonce = x.Nonce
+	flowMust(t, s.WriteRestore(ctx, a, 100, 10, w))
+	if writes != 1 || claim() != nil {
+		t.Fatal("plain PUT was overwritten")
+	}
+	state("done", 1)
 }

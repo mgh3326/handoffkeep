@@ -690,8 +690,10 @@ type RelayEvent struct {
 }
 
 type Store struct {
-	pool      *pgxpool.Pool
-	mysqlPool *sql.DB
+	restoreMu   sync.Mutex
+	restoreWake chan struct{}
+	pool        *pgxpool.Pool
+	mysqlPool   *sql.DB
 	// mysqlDSN is the DSN mysqlPool dials with; ProbeNewConnection reuses it.
 	mysqlDSN string
 	dialect  storeDialect
@@ -4563,13 +4565,13 @@ func (s *Store) commitAttachment(ctx context.Context, x Attachment, storageCap, 
 	var created bool
 	err := s.retryTx(ctx, func() error {
 		var err error
-		out, created, err = s.putAttachmentOnce(ctx, x, storageCap, putCap, claim)
+		out, created, err = s.putAttachmentOnce(ctx, x, storageCap, putCap, claim, nil)
 		return err
 	})
 	return out, created, err
 }
 
-func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap, putCap int64, claim *AttachmentUpload) (Attachment, bool, error) {
+func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap, putCap int64, claim *AttachmentUpload, fetch *RestoreWrite) (Attachment, bool, error) {
 	if !ValidSHA256(x.SHA256) || x.SizeBytes < 0 || x.MIME == "" || !validText(x.OriginalName, 512) || !validAttachmentRef(x.RefKind, x.RefID) {
 		return x, false, errors.New("invalid attachment")
 	}
@@ -4638,6 +4640,24 @@ func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap,
 	if restore != nil && !present {
 		return x, false, ErrAttachmentNotFound
 	}
+	if fetch != nil {
+		job, err := s.lockRestore(ctx, tx, x.SHA256)
+		if err != nil {
+			return x, false, err
+		}
+		if job.Nonce != fetch.Nonce || fetch.Nonce == "" {
+			return x, false, ErrRestoreClaimLost
+		}
+		if archivedAt == nil && job.State == "copying" {
+			if err = s.finishRestore(ctx, tx, x.SHA256, "done", "", time.Now().UTC()); err != nil {
+				return x, false, err
+			}
+			return x, false, tx.Commit(ctx)
+		}
+		if job.State != "copying" || !restore.Matches(archivedAt, hotDeletedAt) {
+			return x, false, ErrRestoreClaimLost
+		}
+	}
 	if archivedAt != nil && !restore.Matches(archivedAt, hotDeletedAt) {
 		return x, false, ErrAttachmentArchived
 	}
@@ -4645,11 +4665,28 @@ func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap,
 		return x, false, ErrAttachmentArchiveMismatch
 	}
 	if !present || archivedAt != nil {
-		if total+x.SizeBytes > storageCap {
-			return x, false, ErrAttachmentStorageCap
+		var capErr error
+		switch {
+		case total+x.SizeBytes > storageCap:
+			capErr = ErrAttachmentStorageCap
+		case puts+1 > putCap:
+			capErr = ErrAttachmentPutCap
 		}
-		if puts+1 > putCap {
-			return x, false, ErrAttachmentPutCap
+		if capErr != nil {
+			if fetch != nil {
+				if err := s.finishRestore(ctx, tx, x.SHA256, "failed", capErr.Error(), time.Now().UTC()); err != nil {
+					return x, false, err
+				}
+				if err := tx.Commit(ctx); err != nil {
+					return x, false, err
+				}
+			}
+			return x, false, capErr
+		}
+		if fetch != nil {
+			if err := fetch.Write(ctx); err != nil {
+				return x, false, err
+			}
 		}
 		if present {
 			x.ObjectLocation = location
@@ -4670,7 +4707,15 @@ func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap,
 			return x, false, e
 		}
 	}
-	if _, e = tx.Exec(ctx, s.q(`INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, `INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES(?,?,?) ON DUPLICATE KEY UPDATE sha256=sha256`), x.SHA256, x.RefKind, x.RefID); e != nil {
+	if fetch != nil {
+		now := time.Now().UTC()
+		if _, e = tx.Exec(ctx, s.orderSQL(`UPDATE attachments SET hot_until=$1 WHERE sha256=$2`), now.Add(fetch.Hold), x.SHA256); e != nil {
+			return x, false, e
+		}
+		if e = s.finishRestore(ctx, tx, x.SHA256, "done", "", now); e != nil {
+			return x, false, e
+		}
+	} else if _, e = tx.Exec(ctx, s.q(`INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, `INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES(?,?,?) ON DUPLICATE KEY UPDATE sha256=sha256`), x.SHA256, x.RefKind, x.RefID); e != nil {
 		return x, false, e
 	}
 	if claim != nil {
@@ -4683,7 +4728,7 @@ func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap,
 	if err := tx.Commit(ctx); err != nil {
 		return x, false, err
 	}
-	if archivedAt != nil {
+	if archivedAt != nil && fetch == nil {
 		log.Printf("attachment.restored sha256=%s archive_location=%q", x.SHA256, archiveLocation)
 	}
 	return x, !present, nil

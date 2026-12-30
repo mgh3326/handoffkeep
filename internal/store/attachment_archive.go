@@ -95,7 +95,7 @@ WITH ref_rows AS (
 	FROM attachments a
 	JOIN attachment_refs r ON r.sha256=a.sha256
 	LEFT JOIN documents d ON r.ref_kind='document' AND d.key=r.ref_id
-	WHERE a.archived_at IS NULL
+	WHERE a.archived_at IS NULL AND (a.hot_until IS NULL OR a.hot_until <= $1)
 ), per_sha AS (
 	SELECT sha256, min(size_bytes) AS size_bytes, min(mime) AS mime,
 	       min(original_name) AS original_name,
@@ -154,7 +154,7 @@ WITH ref_rows AS (
 	FROM attachments a
 	JOIN attachment_refs r ON r.sha256=a.sha256
 	LEFT JOIN documents d ON r.ref_kind='document' AND d.` + "`key`" + `=r.ref_id
-	WHERE a.archived_at IS NULL
+	WHERE a.archived_at IS NULL AND (a.hot_until IS NULL OR a.hot_until <= ?)
 ), per_sha AS (
 	SELECT sha256, MIN(size_bytes) AS size_bytes, MIN(mime) AS mime,
 	       MIN(original_name) AS original_name,
@@ -219,8 +219,8 @@ func attachmentArchiveCandidates(ctx context.Context, q poolQuerier, limit int, 
 	cutoff := attachmentArchiveCutoff(now)
 	query, args := attachmentArchiveCandidatesSQL, []any{now, cutoff, after, sha, limit + 1}
 	if dialectFor(q) == mysqlDialect {
-		// The text's placeholders in order: cutoff, now, after twice, sha twice, limit.
-		query, args = attachmentArchiveCandidatesMySQL, []any{cutoff, now, after, after, sha, sha, limit + 1}
+		// The text's placeholders in order: now, cutoff, now, after twice, sha twice, limit.
+		query, args = attachmentArchiveCandidatesMySQL, []any{now, cutoff, now, after, after, sha, sha, limit + 1}
 	}
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
@@ -309,11 +309,16 @@ func (s *Store) recordAttachmentArchiveOnce(ctx context.Context, sha, location s
 	}
 	// The PostgreSQL text numbers its parameters; MySQL binds ? in the order
 	// they appear, so the SET values come before the WHERE key there.
-	query, args := `UPDATE attachments SET archived_at=$2, archive_location=$3 WHERE sha256=$1`, []any{sha, now, location}
+	query, args := `UPDATE attachments SET hot_until=NULL, archived_at=$2, archive_location=$3 WHERE sha256=$1`, []any{sha, now, location}
 	if s.dialect == mysqlDialect {
-		query, args = `UPDATE attachments SET archived_at=?, archive_location=? WHERE sha256=?`, []any{now, location, sha}
+		query, args = `UPDATE attachments SET hot_until=NULL, archived_at=?, archive_location=? WHERE sha256=?`, []any{now, location, sha}
 	}
 	if _, err = tx.Exec(ctx, query, args...); err != nil {
+		return AttachmentArchive{}, err
+	}
+	// A plain PUT may have restored this row before a worker noticed.
+	// Fence its lease before another archive generation can be claimed.
+	if _, err = tx.Exec(ctx, s.orderSQL(`UPDATE attachment_restores SET state='done',lease_until=NULL,updated_at=$1,finished_at=$2 WHERE sha256=$3 AND state IN ('waiting','copying')`), now, now, sha); err != nil {
 		return AttachmentArchive{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {

@@ -558,6 +558,11 @@ comments:
     tableComment: |
       Attachment blobs stored for documents and tasks, with their object location.
       Retention: none by age; an attachment is marked hot-deleted on request (attachment_archive.go, MarkAttachmentHotDeleted), not deleted by a timer.
+  - table: attachment_restores
+    labels: [queue-outbox]
+    tableComment: |
+      On-demand archive fetch requests and their current worker leases.
+      Retention: none. The next request for the same sha overwrites the terminal row.
   - table: attachment_refs
     labels: [link-join]
     tableComment: |
@@ -957,6 +962,7 @@ viewpoints:
       - attachments
       - attachment_refs
       - attachment_uploads
+      - attachment_restores
       - attachment_usage
       - jobs
       - tasks
@@ -974,6 +980,7 @@ viewpoints:
           - attachments
           - attachment_refs
           - attachment_uploads
+          - attachment_restores
           - attachment_usage
       - name: "Related outside this domain"
         desc: "Tables one relation away, drawn so the edges that leave this domain stay visible."

@@ -7,10 +7,12 @@ package store
 // project, inserts into notification_outbox, then marks check_run_due.
 // Findings read tasks without locking them. No task writer locks a check run.
 //
+// Restore transitions lock attachments before attachment_restores. Claim
+// selects a candidate without a lock and rechecks both rows in that order.
 // Attachment writes take the staging budget, optional upload claim, monthly
 // usage row, then attachment row before adding refs. RecordAttachmentArchive
-// and MarkAttachmentHotDeleted lock only the attachment row. The latter
-// holds it through the bounded object delete and takes no other locks.
+// then locks the restore row to fence a previous worker. MarkAttachmentHotDeleted
+// locks only the attachment row. It holds it through the bounded object delete and takes no other locks.
 //
 // Every transaction in this package takes its locks in the order below,
 // skipping the levels it does not need. Two transactions that both follow it
