@@ -53,7 +53,7 @@ func TestTasksTransitionDecisionOptionFlags(t *testing.T) {
 	invalid := [][]string{
 		{"transition", "41", "--to", "needs_decision", "--question", "q", "--option", "Z|bad"},
 		{"transition", "41", "--to", "needs_decision", "--question", "q", "--option", "A|one", "--option", "A|two"},
-		{"transition", "41", "--to", "needs_decision", "--question", "q", "--option", "A|" + strings.Repeat("x", 121)},
+		{"transition", "41", "--to", "needs_decision", "--question", "q", "--option", "A|" + strings.Repeat("x", 301)},
 		{"transition", "41", "--to", "needs_decision", "--question", "q", "--option", "A|one", "--recommended", "B"},
 		{"transition", "41", "--to", "needs_decision", "--question", "q", "--recommended", "A"},
 		{"transition", "41", "--to", "claimed", "--option", "A|one"},

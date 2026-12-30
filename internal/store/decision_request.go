@@ -45,15 +45,14 @@ const (
 	DecisionRequestWithdrawn      = "withdrawn"
 )
 
-// Byte limits. Labels keep the existing 120-byte option limit (bytes, not
-// characters: 40 Hangul syllables fill it); longer outcome text belongs in the
-// request document (Doc).
+// Byte limits. Option labels allow 300 bytes (bytes, not characters), enough
+// for a full Korean sentence on the decision page.
 const (
 	DecisionRequestActionMaxBytes  = 300
 	DecisionRequestReasonMaxBytes  = 500
 	DecisionRequestReceiptMaxBytes = 512
 	DecisionRequestTextMaxBytes    = 1000
-	DecisionOptionLabelMaxBytes    = 120
+	DecisionOptionLabelMaxBytes    = 300
 	DecisionRequestMaxRefs         = 10
 	DecisionRequestMaxGrounds      = 10
 	DecisionRequestGroundMaxBytes  = 300

@@ -568,7 +568,7 @@ re-send the identical command, which returns a recorded request as
 value (`--reason --block` is refused); pass text that starts with `-` as
 `--reason=-text`. The recommendation,
 the no-response action (required; write "자동 적용 없음" when nothing is
-applied) and the deadline are separate fields. Option labels are at most 120
+applied) and the deadline are separate fields. Option labels are at most 300
 bytes (not characters); longer outcome text goes in `--doc`. A byte-identical
 re-send returns the recorded request (`duplicate`); a different request while
 one is open is refused (`decision_request_open`) unless `--supersedes` names

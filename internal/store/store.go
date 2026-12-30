@@ -392,7 +392,7 @@ func validDecisionOptionKey(key string) bool {
 }
 
 func validDecisionOptionLabel(label string) bool {
-	if label != strings.TrimSpace(label) || len(label) == 0 || len(label) > 120 || strings.ContainsAny(label, "|;\n\r") {
+	if label != strings.TrimSpace(label) || len(label) == 0 || len(label) > DecisionOptionLabelMaxBytes || strings.ContainsAny(label, "|;\n\r") {
 		return false
 	}
 	for _, r := range label {
