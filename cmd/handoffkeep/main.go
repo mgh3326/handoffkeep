@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/api"
+	"github.com/mgh3326/handoffkeep/internal/attachmentarchive"
 	"github.com/mgh3326/handoffkeep/internal/attachments"
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/hubforward"
@@ -1166,7 +1167,7 @@ func importKind(key string) (string, string) {
 
 func attachCmd(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: attach put|get|list|usage|migrate|archive|restore")
+		return errors.New("usage: attach put|get|list|usage|migrate|archive|restore|drive-links")
 	}
 	if args[0] == "migrate" {
 		return attachMigrateCmd(args[1:], out)
@@ -1176,6 +1177,9 @@ func attachCmd(args []string, out io.Writer) error {
 	}
 	if args[0] == "restore" {
 		return attachRestoreCmd(args[1:], out)
+	}
+	if args[0] == "drive-links" {
+		return attachDriveLinksCmd(args[1:], out, attachmentarchive.SystemAttributes{})
 	}
 	fs := flag.NewFlagSet("attach "+args[0], flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -1285,7 +1289,7 @@ func attachCmd(args []string, out io.Writer) error {
 		}
 		return printJSON(out, u)
 	default:
-		return errors.New("usage: attach put|get|list|usage|migrate|archive")
+		return errors.New("usage: attach put|get|list|usage|migrate|archive|restore|drive-links")
 	}
 }
 

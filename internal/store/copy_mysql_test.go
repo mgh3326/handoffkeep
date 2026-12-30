@@ -43,7 +43,7 @@ func TestCopyPostgresMySQLAndBackWithParity(t *testing.T) {
 		{`INSERT INTO notification_outbox(id,kind,target_lane,event_id,text,created_at) VALUES(94001,'dots_report','copy-lane','copy-outbox','ready',$1)`, []any{when}},
 		{`INSERT INTO mcp_write_audit(id,tool,actor,channel,author,task_id,idempotency_key,result,at) VALUES(94001,'task_update','copy-actor','dots','dots',NULL,'copy-key','{"ok":true}'::jsonb,$1)`, []any{when}},
 		{`INSERT INTO placement_decisions(id,job_id,attempt,task_id,decided_at,decided_on,tool_version,source,ranking,state_source,chosen_host,outcome,reason,profile,pool,account_key,family,model,role,pane_id,repo,candidates) VALUES(94001,'copy-job',1,NULL,$1,'copy-host','','auto','[]','copy',NULL,'failed','','','','','','','','','','[]'::jsonb)`, []any{when}},
-		{`INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at) VALUES(repeat('b',64),3,'text/plain','copy.txt','copy-test',$1)`, []any{when}},
+		{`INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at,archived_at,archive_location,archive_file_id) VALUES(repeat('b',64),3,'text/plain','copy.txt','copy-test',$1,$1,'archive/copy.txt','copy-drive-file-id-0123456789')`, []any{when}},
 		{`INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES(repeat('b',64),'task','94001')`, nil},
 		{`INSERT INTO attachment_uploads(id,staging_key,name,mime,size_bytes,sha256,ref_kind,ref_id,created_by,status,reason,created_at,expires_at,updated_at) VALUES('94000000000000000000000000000001','stage/copy','copy.txt','text/plain',3,repeat('b',64),'task','94001','copy-test','pending','',$1,$1,$1)`, []any{when}},
 		{`INSERT INTO attachment_usage(month,puts,gets,bytes_added) VALUES('2026-11',1,2,3)`, nil},

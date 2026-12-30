@@ -105,3 +105,44 @@ func attachArchiveCmd(args []string, out io.Writer) error {
 	}
 	return printJSON(out, sum)
 }
+
+// attachDriveLinksCmd records the Google Drive file id of archived copies hk
+// has none for, read from the files' extended attributes (hk 11935). It is a
+// dry run unless --apply is set.
+func attachDriveLinksCmd(args []string, out io.Writer, attrs attachmentarchive.AttributeReader) error {
+	fs := flag.NewFlagSet("attach drive-links", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	root := fs.String("root", "", "Drive 마운트 아카이브 루트 ("+attachmentarchive.MarkerFile+" 표시 파일 필요)")
+	apply := fs.Bool("apply", false, "읽은 Drive 파일 ID를 hk에 기록 (기본값은 드라이런)")
+	limit := fs.Int("limit", 0, "확인할 최대 행 수 (0 = 전부)")
+	rc := remoteClient(fs)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return errors.New("attach drive-links는 위치 인자를 받지 않습니다")
+	}
+	if *limit < 0 {
+		return errors.New("--limit은 음수일 수 없습니다")
+	}
+	if err := mustClient(rc); err != nil {
+		return err
+	}
+	sum, runErr := attachmentarchive.DriveLinks(context.Background(), client.Client(*rc), attrs, attachmentarchive.LinksOptions{
+		Root: *root, Apply: *apply, Limit: *limit,
+	})
+	// A run that stopped part way still says what it did.
+	if runErr != nil && sum.Missing == 0 {
+		return runErr
+	}
+	if err := printJSON(out, sum); err != nil {
+		return err
+	}
+	if runErr != nil {
+		return runErr
+	}
+	if len(sum.Refused) > 0 {
+		return exitCodeError{code: 1, err: errors.New("일부 Drive 링크가 거절되었습니다")}
+	}
+	return nil
+}

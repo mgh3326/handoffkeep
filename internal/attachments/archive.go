@@ -31,14 +31,20 @@ const (
 var ErrArchiveOff = errors.New("attachment_archive_off")
 
 // ArchivedError reports an attachment whose hot copy is archived: the bytes
-// live at Location. Uploading the same bytes after hot deletion restores it.
+// live at Location, which DriveURL opens when hk knows the Drive file id.
+// Uploading the same bytes after hot deletion restores it.
 type ArchivedError struct {
 	SHA256   string
 	Location string
+	DriveURL string
 }
 
 func (e *ArchivedError) Error() string {
-	return "attachment_archived: " + e.SHA256 + " at " + e.Location
+	msg := "attachment_archived: " + e.SHA256 + " at " + e.Location
+	if e.DriveURL != "" {
+		msg += " " + e.DriveURL
+	}
+	return msg
 }
 
 // Is matches any *ArchivedError, so errors.Is and appErr's table work on a
@@ -131,5 +137,5 @@ func archived(x store.Attachment) error {
 	if x.ArchiveLocation == "" {
 		return nil
 	}
-	return &ArchivedError{SHA256: x.SHA256, Location: x.ArchiveLocation}
+	return &ArchivedError{SHA256: x.SHA256, Location: x.ArchiveLocation, DriveURL: x.ArchiveURL}
 }

@@ -33,6 +33,9 @@ type Attachment struct {
 	// was set (design/2026-11-16/hk-attachment-archive).
 	ArchivedAt      *time.Time `json:"archived_at"`
 	ArchiveLocation string     `json:"archive_location"`
+	// ArchiveURL opens the archived copy in Google Drive; empty while hk does
+	// not know the Drive file id.
+	ArchiveURL string `json:"archive_url"`
 }
 
 // ArchiveCandidateTask is one closed task that refers to a candidate.
@@ -68,15 +71,23 @@ type AttachmentArchive struct {
 }
 
 // AttachmentArchivedError is the server's 410 attachment_archived answer: the
-// blob is archived at Location and hk holds no hot copy. It unwraps to the
-// *HTTPError with status 410 and code attachment_archived.
+// blob is archived at Location and hk holds no hot copy. DriveURL opens the
+// copy in Google Drive, when hk knows it. It unwraps to the *HTTPError with
+// status 410 and code attachment_archived.
 type AttachmentArchivedError struct {
 	SHA256   string
 	Location string
+	DriveURL string
 	Err      *HTTPError
 }
 
-func (e *AttachmentArchivedError) Error() string { return e.Err.Error() }
+// Error is the code, with the Drive link when there is one.
+func (e *AttachmentArchivedError) Error() string {
+	if e.DriveURL != "" {
+		return e.Err.Error() + ": " + e.DriveURL
+	}
+	return e.Err.Error()
+}
 func (e *AttachmentArchivedError) Unwrap() error { return e.Err }
 
 // archivedAttachmentAnswer is the server's 410 attachment_archived envelope.
@@ -84,12 +95,14 @@ type archivedAttachmentAnswer struct {
 	Error    string `json:"error"`
 	SHA256   string `json:"sha256"`
 	Location string `json:"location"`
+	DriveURL string `json:"drive_url"`
 }
 
 func (x archivedAttachmentAnswer) archived(status int) *AttachmentArchivedError {
 	return &AttachmentArchivedError{
 		SHA256:   x.SHA256,
 		Location: x.Location,
+		DriveURL: x.DriveURL,
 		Err:      &HTTPError{Status: status, Code: x.Error},
 	}
 }

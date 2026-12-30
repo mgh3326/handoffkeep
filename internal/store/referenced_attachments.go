@@ -66,10 +66,15 @@ type ReferencedFiles struct {
 // referencedKindOrder sorts videos, then images, then the rest, newest first.
 const referencedKindOrder = `CASE WHEN LOWER(a.mime) LIKE 'video/%' THEN 0 WHEN LOWER(a.mime) LIKE 'image/%' THEN 1 ELSE 2 END, a.created_at DESC, a.sha256`
 
-const referencedColumns = `a.sha256,a.size_bytes,a.mime,a.original_name,a.created_by,a.created_at,a.archived_at,a.archive_location`
+const referencedColumns = `a.sha256,a.size_bytes,a.mime,a.original_name,a.created_by,a.created_at,a.archived_at,a.archive_location,COALESCE(a.archive_file_id,'') AS archive_file_id`
 
 func scanReferenced(row interface{ Scan(...any) error }, x *Attachment, extra any) error {
-	return row.Scan(&x.SHA256, &x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.ArchivedAt, &x.ArchiveLocation, extra)
+	var fileID string
+	if err := row.Scan(&x.SHA256, &x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.ArchivedAt, &x.ArchiveLocation, &fileID, extra); err != nil {
+		return err
+	}
+	x.setArchiveURL(fileID)
+	return nil
 }
 
 // sqlArgs collects the arguments of one statement and writes each one's
@@ -288,7 +293,7 @@ func (s *Store) referencedTaskFiles(ctx context.Context, ids []int64, cited, exc
 		refs[i] = strconv.FormatInt(id, 10)
 	}
 	p := &sqlArgs{dialect: s.dialect}
-	query := `SELECT sha256,size_bytes,mime,original_name,created_by,created_at,archived_at,archive_location,grp FROM (
+	query := `SELECT sha256,size_bytes,mime,original_name,created_by,created_at,archived_at,archive_location,archive_file_id,grp FROM (
 		SELECT ` + referencedColumns + `,f.grp, ROW_NUMBER() OVER (PARTITION BY f.grp ORDER BY `
 	if len(cited) > 0 {
 		query += `CASE WHEN a.sha256 IN (` + addList(p, cited) + `) THEN 0 ELSE 1 END, `

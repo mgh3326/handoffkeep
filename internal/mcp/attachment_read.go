@@ -54,29 +54,35 @@ var attachmentReadDescription = "Read one attachment's content inline, so the fi
 	"Every refusal names attachment_get_url, which mints a ten-minute private URL for the whole file."
 
 // attachmentArchivedAnswer is the tool answer for an attachment whose hot copy
-// is archived: where it is, and that there is no object to read or sign. It
-// reports false for any other error.
+// is archived: where it is, that there is no object to read or sign, and the
+// Drive link when hk knows it. It reports false for any other error.
 func attachmentArchivedAnswer(sha string, err error) (map[string]any, bool) {
 	var local *attachments.ArchivedError
 	var remoteArchived *client.AttachmentArchivedError
-	var sha256, location string
+	var sha256, location, driveURL string
 	switch {
 	case errors.As(err, &local):
-		sha256, location = local.SHA256, local.Location
+		sha256, location, driveURL = local.SHA256, local.Location, local.DriveURL
 	case errors.As(err, &remoteArchived):
-		sha256, location = remoteArchived.SHA256, remoteArchived.Location
+		sha256, location, driveURL = remoteArchived.SHA256, remoteArchived.Location, remoteArchived.DriveURL
 	default:
 		return nil, false
 	}
 	if sha256 == "" {
 		sha256 = sha
 	}
-	return map[string]any{
+	answer := map[string]any{
 		"sha256":   sha256,
 		"archived": true,
 		"location": location,
-		"note":     "attachment " + sha256 + " is archived at " + location + "; hk cannot read or sign it. Once the hot copy is deleted, uploading the same bytes restores it.",
-	}, true
+	}
+	open := ""
+	if driveURL != "" {
+		answer["drive_url"] = driveURL
+		open = " Open or download it at " + driveURL + " with the operator's Google account."
+	}
+	answer["note"] = "attachment " + sha256 + " is archived at " + location + "; hk cannot read or sign it." + open + " Once the hot copy is deleted, uploading the same bytes restores it."
+	return answer, true
 }
 
 // attachmentRead returns the tool result for one attachment body. The caller

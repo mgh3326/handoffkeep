@@ -219,7 +219,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 		}
 		return result(map[string]any{"attachments": v})
 	})
-	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_get_url", Description: "Create a private download URL for one attachment, valid for ten minutes. Use attachment_read to see an image or small text inline; use this for every other file. An archived attachment returns archived: true with its location and no url.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
+	gmcp.AddTool(s, &gmcp.Tool{Name: "attachment_get_url", Description: "Create a private download URL for one attachment, valid for ten minutes. Use attachment_read to see an image or small text inline; use this for every other file. An archived attachment returns archived: true with its location and no url, and drive_url when hk knows the Google Drive copy.", Annotations: readOnlyAnnotations()}, func(ctx context.Context, _ *gmcp.CallToolRequest, x struct {
 		SHA256 string `json:"sha256" jsonschema:"Required. Lowercase hex SHA-256 of the attachment bytes, 64 characters, as attachment_list and attachment_read report it. Example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855."`
 	}) (*gmcp.CallToolResult, any, error) {
 		v, e := service.AttachmentURL(ctx, x.SHA256)

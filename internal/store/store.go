@@ -921,7 +921,10 @@ type Attachment struct {
 	// (design/2026-11-16/hk-attachment-archive).
 	ArchivedAt      *time.Time `json:"archived_at"`
 	ArchiveLocation string     `json:"archive_location"`
-	HotDeletedAt    *time.Time `json:"-"`
+	// ArchiveURL opens the archived copy in Google Drive; "" while the Drive
+	// file id is unknown (hk 11935).
+	ArchiveURL   string     `json:"archive_url"`
+	HotDeletedAt *time.Time `json:"-"`
 }
 type AttachmentUsage struct {
 	Month      string `json:"month"`
@@ -4412,13 +4415,15 @@ func (s *Store) GetAttachment(ctx context.Context, sha string) (Attachment, bool
 		return Attachment{}, false, errors.New("invalid attachment sha")
 	}
 	var x Attachment
-	e := s.db().QueryRow(ctx, s.q(`SELECT sha256,size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,''),archived_at,archive_location,hot_deleted_at FROM attachments WHERE sha256=$1`, `SELECT sha256,size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,''),archived_at,archive_location,hot_deleted_at FROM attachments WHERE sha256=?`), sha).Scan(&x.SHA256, &x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.ObjectLocation, &x.ArchivedAt, &x.ArchiveLocation, &x.HotDeletedAt)
+	var fileID string
+	e := s.db().QueryRow(ctx, s.q(`SELECT sha256,size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,''),archived_at,archive_location,hot_deleted_at,COALESCE(archive_file_id,'') FROM attachments WHERE sha256=$1`, `SELECT sha256,size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,''),archived_at,archive_location,hot_deleted_at,COALESCE(archive_file_id,'') FROM attachments WHERE sha256=?`), sha).Scan(&x.SHA256, &x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.ObjectLocation, &x.ArchivedAt, &x.ArchiveLocation, &x.HotDeletedAt, &fileID)
 	if e != nil {
 		if errors.Is(e, ErrNoRows) {
 			return x, false, nil
 		}
 		return x, false, e
 	}
+	x.setArchiveURL(fileID)
 	return x, true, nil
 }
 
@@ -4624,7 +4629,7 @@ func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap,
 	// restore sees a hot row here and just adds its own ref.
 	location, size, restore := x.ObjectLocation, x.SizeBytes, x.Restore
 	x.Restore = nil
-	x.ArchivedAt, x.ArchiveLocation, x.HotDeletedAt = nil, "", nil
+	x.ArchivedAt, x.ArchiveLocation, x.ArchiveURL, x.HotDeletedAt = nil, "", "", nil
 	var archivedAt, hotDeletedAt *time.Time
 	var archiveLocation string
 	e = tx.QueryRow(ctx, s.q(
@@ -4654,8 +4659,8 @@ func (s *Store) putAttachmentOnce(ctx context.Context, x Attachment, storageCap,
 		if present {
 			x.ObjectLocation = location
 			_, e = tx.Exec(ctx, s.q(
-				`UPDATE attachments SET archived_at=NULL,archive_location='',hot_deleted_at=NULL,object_location=$2 WHERE sha256=$1`,
-				`UPDATE attachments SET archived_at=NULL,archive_location='',hot_deleted_at=NULL,object_location=? WHERE sha256=?`),
+				`UPDATE attachments SET archived_at=NULL,archive_location='',archive_file_id=NULL,hot_deleted_at=NULL,object_location=$2 WHERE sha256=$1`,
+				`UPDATE attachments SET archived_at=NULL,archive_location='',archive_file_id=NULL,hot_deleted_at=NULL,object_location=? WHERE sha256=?`),
 				attachmentLocationArgs(s.dialect, x.SHA256, location)...)
 			if e != nil {
 				return x, false, e
@@ -4740,9 +4745,9 @@ func (s *Store) ListAttachments(ctx context.Context, refKind, refID string, limi
 	if limit > 1000 {
 		limit = 1000
 	}
-	q := `SELECT a.sha256,a.size_bytes,a.mime,a.original_name,a.created_by,a.created_at,r.ref_kind,r.ref_id,COALESCE(a.object_location,''),a.archived_at,a.archive_location,a.hot_deleted_at FROM attachments a JOIN attachment_refs r ON r.sha256=a.sha256`
+	q := `SELECT a.sha256,a.size_bytes,a.mime,a.original_name,a.created_by,a.created_at,r.ref_kind,r.ref_id,COALESCE(a.object_location,''),a.archived_at,a.archive_location,a.hot_deleted_at,COALESCE(a.archive_file_id,'') FROM attachments a JOIN attachment_refs r ON r.sha256=a.sha256`
 	args := []any{limit}
-	mysqlQ := `SELECT a.sha256,a.size_bytes,a.mime,a.original_name,a.created_by,a.created_at,r.ref_kind,r.ref_id,COALESCE(a.object_location,''),a.archived_at,a.archive_location,a.hot_deleted_at FROM attachments a JOIN attachment_refs r ON r.sha256=a.sha256`
+	mysqlQ := `SELECT a.sha256,a.size_bytes,a.mime,a.original_name,a.created_by,a.created_at,r.ref_kind,r.ref_id,COALESCE(a.object_location,''),a.archived_at,a.archive_location,a.hot_deleted_at,COALESCE(a.archive_file_id,'') FROM attachments a JOIN attachment_refs r ON r.sha256=a.sha256`
 	if refKind != "" {
 		q += ` WHERE r.ref_kind=$1 AND r.ref_id=$2 ORDER BY a.created_at DESC,a.sha256,r.ref_kind,r.ref_id LIMIT $3`
 		mysqlQ += ` WHERE r.ref_kind=? AND r.ref_id=? ORDER BY a.created_at DESC,a.sha256,r.ref_kind,r.ref_id LIMIT ?`
@@ -4759,9 +4764,11 @@ func (s *Store) ListAttachments(ctx context.Context, refKind, refID string, limi
 	out := []Attachment{}
 	for rows.Next() {
 		var x Attachment
-		if e = rows.Scan(&x.SHA256, &x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.RefKind, &x.RefID, &x.ObjectLocation, &x.ArchivedAt, &x.ArchiveLocation, &x.HotDeletedAt); e != nil {
+		var fileID string
+		if e = rows.Scan(&x.SHA256, &x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.RefKind, &x.RefID, &x.ObjectLocation, &x.ArchivedAt, &x.ArchiveLocation, &x.HotDeletedAt, &fileID); e != nil {
 			return nil, e
 		}
+		x.setArchiveURL(fileID)
 		out = append(out, x)
 	}
 	return out, rows.Err()
@@ -4782,10 +4789,10 @@ func (s *Store) AttachmentsBySHA(ctx context.Context, shas []string) (map[string
 	if len(valid) == 0 {
 		return out, nil
 	}
-	query := `SELECT sha256,size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,''),archived_at,archive_location,hot_deleted_at FROM attachments WHERE sha256 = ANY($1)`
+	query := `SELECT sha256,size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,''),archived_at,archive_location,hot_deleted_at,COALESCE(archive_file_id,'') FROM attachments WHERE sha256 = ANY($1)`
 	args := []any{valid}
 	if s.dialect == mysqlDialect {
-		query = `SELECT sha256,size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,''),archived_at,archive_location,hot_deleted_at FROM attachments WHERE sha256 IN (` + placeholders(len(valid)) + `)`
+		query = `SELECT sha256,size_bytes,mime,original_name,created_by,created_at,COALESCE(object_location,''),archived_at,archive_location,hot_deleted_at,COALESCE(archive_file_id,'') FROM attachments WHERE sha256 IN (` + placeholders(len(valid)) + `)`
 		args = make([]any, len(valid))
 		for i := range valid {
 			args[i] = valid[i]
@@ -4798,9 +4805,11 @@ func (s *Store) AttachmentsBySHA(ctx context.Context, shas []string) (map[string
 	defer rows.Close()
 	for rows.Next() {
 		var x Attachment
-		if err = rows.Scan(&x.SHA256, &x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.ObjectLocation, &x.ArchivedAt, &x.ArchiveLocation, &x.HotDeletedAt); err != nil {
+		var fileID string
+		if err = rows.Scan(&x.SHA256, &x.SizeBytes, &x.MIME, &x.OriginalName, &x.CreatedBy, &x.CreatedAt, &x.ObjectLocation, &x.ArchivedAt, &x.ArchiveLocation, &x.HotDeletedAt, &fileID); err != nil {
 			return nil, err
 		}
+		x.setArchiveURL(fileID)
 		out[x.SHA256] = x
 	}
 	return out, rows.Err()

@@ -93,7 +93,8 @@ export function TaskAttachments({ attachments }: { attachments: TaskFile[] }) {
   const [enlarged, setEnlarged] = useState<Enlarged | null>(null);
   const opener = useRef<HTMLElement | null>(null);
   // An archived file has no hot copy, so it is never rendered in place: the
-  // line below names where the archive holds it.
+  // line below opens the copy in Google Drive, or names where the archive holds
+  // it while the Drive link is unknown.
   const archived = attachments.filter(attachment => attachment.archive_location !== "");
   const live = attachments.filter(attachment => attachment.archive_location === "");
   // Above the threshold an image or video keeps the plain link line below.
@@ -182,7 +183,9 @@ export function TaskAttachments({ attachments }: { attachments: TaskFile[] }) {
       )}
       {oversized.map(attachment => <p key={attachment.sha256}><a href={`/ui/files/${attachment.sha256}`}>{attachment.original_name}</a> · {attachment.size_bytes} bytes <CitedMark file={attachment} /></p>)}
       {links.map(attachment => <p key={attachment.sha256}><a href={`/ui/files/${attachment.sha256}`}>{attachment.original_name}</a> · {attachment.size_bytes} bytes · {attachment.mime} · {formatMinuteKST(attachment.created_at)} · {attachment.created_by} <CitedMark file={attachment} /></p>)}
-      {archived.map(attachment => <p key={attachment.sha256}><a href={`/ui/files/${attachment.sha256}`}>{attachment.original_name}</a> · {attachment.size_bytes} bytes · 보관됨 · {attachment.archive_location} <CitedMark file={attachment} /></p>)}
+      {archived.map(attachment => <p key={attachment.sha256}><a href={`/ui/files/${attachment.sha256}`}>{attachment.original_name}</a> · {attachment.size_bytes} bytes · 보관됨 · {attachment.archive_url === ""
+        ? attachment.archive_location
+        : <a href={attachment.archive_url} target="_blank" rel="noopener noreferrer">구글 드라이브에서 열기</a>} <CitedMark file={attachment} /></p>)}
       {enlarged !== null && viewer[enlarged.index] && <EnlargeView items={viewer} index={enlarged.index} onClose={close} onStep={step} />}
     </>
   );

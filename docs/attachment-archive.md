@@ -210,6 +210,53 @@ handoffkeep attach restore --root <archive-root> --task <id> --apply --read-time
 마운트가 없는 호스트의 세션은 SSH로 마운트가 있는 호스트에서 이 명령을
 실행합니다.
 
+## Drive link (드라이브 링크)
+
+보관된 사본은 다른 호스트에서도 열 수 있도록 hk가 Google Drive 파일 ID를
+함께 기록합니다(`attachments.archive_file_id`, URL이 아니라 ID). ID를 알면
+`https://drive.google.com/file/d/<id>/view`를 다음 자리에서 보여 줍니다.
+운영자의 Google 계정으로 그곳에서 열거나 내려받습니다. 파일 바이트가 hk를
+거쳐 돌아오지는 않습니다.
+
+- `410 attachment_archived` 응답의 `drive_url`, `handoffkeep attach get`의 오류
+- `attachment_read`와 `attachment_get_url`의 `drive_url`과 안내문
+- `/v1`·`attachment_list`·보드 첨부 JSON의 `archive_url`(모르면 빈 문자열)
+- `/ui/files` 보관 화면과 작업 화면의 "구글 드라이브에서 열기"
+
+ID를 모르면 모든 자리가 전처럼 보관 경로만 알려 줍니다.
+
+ID는 `handoffkeep attach archive`가 아니라 아래 명령이 채웁니다. Drive for
+desktop이 아카이브 루트를 마운트한 Mac에서 실행합니다.
+
+```bash
+handoffkeep attach drive-links --root <archive-root>                    # 드라이런
+handoffkeep attach drive-links --root <archive-root> --apply            # 기록
+handoffkeep attach drive-links --root <archive-root> --apply --limit 20
+```
+
+ID가 없는 보관 행을 sha 순서로 읽고, `<archive-root>/<location>`의 확장 속성
+`com.google.drivefs.item-id#S`만 읽습니다. 파일을 열지 않으므로 내려받지
+않습니다. `.hk-archive-root`가 없는 루트는 `attach archive`처럼 거절하고,
+루트를 벗어나거나 심볼릭 링크를 거치는 위치도 거절합니다.
+
+출력은 JSON 요약 하나입니다: `dry_run`, `missing`(확인한 행), `found`(쓸 수
+있는 ID), `recorded`, `unchanged`, `no_file`, `no_id`, `refused`. 파일이 없거나
+(`no_file`), 속성이 없거나 아직 업로드 전이라 ID가 `local`로 시작하는 등
+유효하지 않으면(`no_id`) 건너뛰고 다음 실행에서 다시 시도하며, 종료 코드는
+`0`입니다. 거절된 항목(`refused`의 `reason`: `location_refused`, `not_found`,
+`not_archived`, `location_mismatch`, `invalid_file_id`)이나 실패한 호출이 있으면
+종료 코드 `1`입니다.
+
+서버 라우트는 다른 아카이브 라우트처럼 모든 `/v1` 클라이언트에 열려 있습니다:
+`GET /v1/attachments/archive-links?missing=1&after=<sha>&limit=<1..500>`,
+`POST /v1/attachments/archive-links`
+(`{"links":[{"sha256","location","file_id"}]}`, 1~500개).
+
+ID는 보관 기록 하나에 속합니다. 새 보관 기록과 업로드 복원은 ID를 지웁니다.
+이 기능 이전 버전의 서버가 복원하면 ID가 남지만, 보관 상태가 아닌 행에는
+링크를 보여 주지 않습니다. 그 버전이 같은 파일을 다시 보관하면 링크는 바이트가
+같은 이전 Drive 사본을 가리킵니다.
+
 ## Mode and the hot copy
 
 `HANDOFFKEEP_ATTACH_ARCHIVE_MODE` decides what the server does with a record:

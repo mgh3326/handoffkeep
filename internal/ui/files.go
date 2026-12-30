@@ -1,8 +1,8 @@
 package ui
 
 import (
-	"fmt"
 	"html"
+	"io"
 	"log"
 	"mime"
 	"net/http"
@@ -100,7 +100,7 @@ func (h *Handler) fileDownload(w http.ResponseWriter, r *http.Request, email, sh
 		if archiveLocation == "" {
 			archiveLocation = "unknown location (legacy metadata)"
 		}
-		_, _ = fmt.Fprintf(w, "<!doctype html><title>파일 보관됨</title><p>보관됨 · %s (restore is not available yet, hk 3680)</p>", html.EscapeString(archiveLocation))
+		_, _ = io.WriteString(w, archivedFilePage(archiveLocation, attachment.ArchiveURL))
 		return
 	}
 	disposition := attachmentDisposition(r, attachment)
@@ -117,4 +117,14 @@ func (h *Handler) fileDownload(w http.ResponseWriter, r *http.Request, email, sh
 	}
 	result = "redirect"
 	http.Redirect(w, r, location, http.StatusFound)
+}
+
+// archivedFilePage is the page for a file with no hot copy: where the archive
+// holds it, with the Google Drive link when hk knows it (hk 11935).
+func archivedFilePage(location, driveURL string) string {
+	page := "<!doctype html><title>파일 보관됨</title><p>보관됨 · " + html.EscapeString(location)
+	if driveURL == "" {
+		return page + " (restore is not available yet, hk 3680)</p>"
+	}
+	return page + ` · <a href="` + html.EscapeString(driveURL) + `" rel="noopener noreferrer">구글 드라이브에서 열기</a></p>`
 }

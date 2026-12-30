@@ -111,6 +111,18 @@ func TestConsoleCSPAddsTheMediaOrigin(t *testing.T) {
 	}
 }
 
+func TestArchivedFilePage(t *testing.T) {
+	const head = "<!doctype html><title>파일 보관됨</title><p>보관됨 · "
+	if got, want := archivedFilePage("a/<b>.txt", ""), head+"a/&lt;b&gt;.txt (restore is not available yet, hk 3680)</p>"; got != want {
+		t.Fatalf("without a link:\n%s\nwant\n%s", got, want)
+	}
+	got := archivedFilePage("a/<b>.txt", `https://drive.google.com/file/d/x/view"><script>`)
+	want := head + `a/&lt;b&gt;.txt · <a href="https://drive.google.com/file/d/x/view&#34;&gt;&lt;script&gt;" rel="noopener noreferrer">구글 드라이브에서 열기</a></p>`
+	if got != want {
+		t.Fatalf("with a link:\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestUIFileDownload(t *testing.T) {
 	ctx := context.Background()
 	_, dbURL := testdb.Schema(t, "ui_file_download")
@@ -189,6 +201,13 @@ func TestUIFileDownload(t *testing.T) {
 	}
 	if w := call(shaArchiveNew, ""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "보관됨 · fleet-artifacts/archive/tasks/9/attachments/moved.txt") {
 		t.Fatalf("recorded archive response: %d %s", w.Code, w.Body.String())
+	}
+	const driveID = "1AbCdEfGhIjKlMnOpQrStUv"
+	if _, err := conn.Exec(ctx, `UPDATE attachments SET archive_file_id=$2 WHERE sha256=$1`, shaArchiveNew, driveID); err != nil {
+		t.Fatal(err)
+	}
+	if w := call(shaArchiveNew, ""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `<a href="https://drive.google.com/file/d/`+driveID+`/view" rel="noopener noreferrer">구글 드라이브에서 열기</a>`) || strings.Contains(w.Body.String(), "hk 3680") {
+		t.Fatalf("linked archive response: %d %s", w.Code, w.Body.String())
 	}
 	if w := call(shaLegacy, "?inline=1"); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "unknown location (legacy metadata)") {
 		t.Fatalf("legacy location response: %d %s", w.Code, w.Body.String())

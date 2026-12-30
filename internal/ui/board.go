@@ -50,6 +50,8 @@ type boardAttachment struct {
 	// it. The console shows such a file as 보관됨 and does not inline it.
 	ArchivedAt      *time.Time `json:"archived_at"`
 	ArchiveLocation string     `json:"archive_location"`
+	// ArchiveURL opens that copy in Google Drive; "" while it is unknown.
+	ArchiveURL string `json:"archive_url"`
 }
 
 type boardAttachmentsResponse struct {
@@ -98,7 +100,7 @@ func (h *Handler) writeBoardAttachments(w http.ResponseWriter, r *http.Request, 
 }
 
 func boardAttachmentOf(row store.Attachment) boardAttachment {
-	return boardAttachment{SHA256: row.SHA256, Name: row.OriginalName, Size: row.SizeBytes, MIME: row.MIME, CreatedAt: row.CreatedAt.UTC(), CreatedBy: row.CreatedBy, ArchivedAt: row.ArchivedAt, ArchiveLocation: row.ArchiveLocation}
+	return boardAttachment{SHA256: row.SHA256, Name: row.OriginalName, Size: row.SizeBytes, MIME: row.MIME, CreatedAt: row.CreatedAt.UTC(), CreatedBy: row.CreatedBy, ArchivedAt: row.ArchivedAt, ArchiveLocation: row.ArchiveLocation, ArchiveURL: row.ArchiveURL}
 }
 
 // The files a service request points at, grouped by the task holding them

@@ -10,8 +10,8 @@ const detail = { task, events: [], dwell: [], participants: { task_ref: "hk:task
 const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
 
 const sha = (c: string) => c.repeat(64);
-function attachment(name: string, mime: string, size = 1200, digest = name, archiveLocation = ""): BoardAttachment {
-  return { sha256: sha(digest), original_name: name, size_bytes: size, mime, created_at: "2026-11-05T00:00:00Z", created_by: "operator", archived_at: archiveLocation ? "2026-11-16T00:00:00Z" : null, archive_location: archiveLocation };
+function attachment(name: string, mime: string, size = 1200, digest = name, archiveLocation = "", archiveURL = ""): BoardAttachment {
+  return { sha256: sha(digest), original_name: name, size_bytes: size, mime, created_at: "2026-11-05T00:00:00Z", created_by: "operator", archived_at: archiveLocation ? "2026-11-16T00:00:00Z" : null, archive_location: archiveLocation, archive_url: archiveURL };
 }
 function stubRecord(attachments: BoardAttachment[], extra: { body?: string; comments?: unknown[] } = {}) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
@@ -77,6 +77,26 @@ describe("task attachments in place", () => {
     const line = await screen.findByText(/fleet-artifacts\/archive\/tasks\/7/);
     expect(line.textContent).toContain("보관됨");
     expect(screen.queryByRole("img")).toBeNull();
+  });
+
+  it("opens an archived file in Google Drive and leaves the path out once the link is known", async () => {
+    const url = "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUv/view";
+    stubRecord([
+      attachment("card-c.png", "image/png", 1200, "f", "fleet-artifacts/archive/tasks/7/attachments/f-card-c.png", url),
+      attachment("notes.txt", "text/plain", 30, "a", "fleet-artifacts/archive/tasks/8/attachments/a-notes.txt"),
+    ]);
+    const { container } = render(<TaskRecord id={101} />);
+    const drive = await screen.findByRole("link", { name: "구글 드라이브에서 열기" });
+    expect(drive.getAttribute("href")).toBe(url);
+    expect(drive.getAttribute("target")).toBe("_blank");
+    expect(drive.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(drive.closest("p")?.textContent).toBe("card-c.png · 1200 bytes · 보관됨 · 구글 드라이브에서 열기 ");
+    expect(screen.queryByText(/tasks\/7\//)).toBeNull();
+    // Without a link the line is the earlier one: the path, and no second link.
+    const bare = screen.getByText(/tasks\/8\//);
+    expect(bare.textContent).toBe("notes.txt · 30 bytes · 보관됨 · fleet-artifacts/archive/tasks/8/attachments/a-notes.txt ");
+    expect(bare.querySelectorAll("a")).toHaveLength(1);
+    expect(container.querySelector("img")).toBeNull();
   });
 
   it("shows only the link and its size above the inline threshold", async () => {

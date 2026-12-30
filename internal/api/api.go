@@ -34,6 +34,9 @@ type Service struct {
 	Attachments *attachments.Manager
 	// Dots backs the /v1/dots/results routes; nil uses Store.
 	Dots DotsResultStore
+	// ArchiveLinks backs the /v1/attachments/archive-links routes; nil uses
+	// Store.
+	ArchiveLinks ArchiveLinkStore
 	// Probe answers GET /readyz instead of Store when set (tests use it).
 	Probe ConnectionProber
 	// YouTrack answers /v1/search from YouTrack when SearchBackend is
@@ -662,6 +665,8 @@ func (s Server) Handler() http.Handler {
 	m.HandleFunc("PUT /v1/attachments", s.attachmentPut)
 	m.HandleFunc("GET /v1/attachments", s.attachments)
 	m.HandleFunc("GET /v1/attachments/archive-candidates", s.attachmentArchiveCandidates)
+	m.HandleFunc("GET /v1/attachments/archive-links", s.attachmentArchiveLinks)
+	m.HandleFunc("POST /v1/attachments/archive-links", s.attachmentArchiveLinksRecord)
 	m.HandleFunc("GET /v1/attachments/{sha}", s.attachment)
 	m.HandleFunc("POST /v1/attachments/{sha}/archive", s.attachmentArchive)
 	m.HandleFunc("POST /v1/attachments/uploads", s.attachmentUploadBegin)
@@ -2637,13 +2642,18 @@ func (s Server) attachment(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeArchivedAnswer answers 410 attachment_archived naming the blob and
-// where the archive copy is. It reports whether e was that failure.
+// where the archive copy is, with its Drive link when hk knows it. It reports
+// whether e was that failure.
 func writeArchivedAnswer(w http.ResponseWriter, e error) bool {
 	var archived *attachments.ArchivedError
 	if !errors.As(e, &archived) {
 		return false
 	}
-	jsonOut(w, http.StatusGone, map[string]string{"error": "attachment_archived", "sha256": archived.SHA256, "location": archived.Location})
+	body := map[string]string{"error": "attachment_archived", "sha256": archived.SHA256, "location": archived.Location}
+	if archived.DriveURL != "" {
+		body["drive_url"] = archived.DriveURL
+	}
+	jsonOut(w, http.StatusGone, body)
 	return true
 }
 

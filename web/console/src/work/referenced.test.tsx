@@ -12,7 +12,7 @@ const CITED = "요청이 지정한 파일";
 const HEADING = "이 요청이 가리키는 작업의 파일";
 
 function file(name: string, mime: string, digest: string, cited = false): ReferencedAttachment {
-  return { sha256: digest.repeat(64), original_name: name, size_bytes: 1200, mime, created_at: "2026-11-05T00:00:00Z", created_by: "node", archived_at: null, archive_location: "", cited };
+  return { sha256: digest.repeat(64), original_name: name, size_bytes: 1200, mime, created_at: "2026-11-05T00:00:00Z", created_by: "node", archived_at: null, archive_location: "", archive_url: "", cited };
 }
 const group = (task_id: number, title: string, attachments: ReferencedAttachment[], truncated = false) => ({ task_id, title, attachments, truncated });
 const own = [file("own.txt", "text/plain", "0")];
