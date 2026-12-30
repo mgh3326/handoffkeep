@@ -309,9 +309,9 @@ func (s *Store) recordAttachmentArchiveOnce(ctx context.Context, sha, location s
 	}
 	// The PostgreSQL text numbers its parameters; MySQL binds ? in the order
 	// they appear, so the SET values come before the WHERE key there.
-	query, args := `UPDATE attachments SET archived_at=$2, archive_location=$3 WHERE sha256=$1`, []any{sha, now, location}
+	query, args := `UPDATE attachments SET archived_at=$2, archive_location=$3, archive_file_id=NULL WHERE sha256=$1`, []any{sha, now, location}
 	if s.dialect == mysqlDialect {
-		query, args = `UPDATE attachments SET archived_at=?, archive_location=? WHERE sha256=?`, []any{now, location, sha}
+		query, args = `UPDATE attachments SET archived_at=?, archive_location=?, archive_file_id=NULL WHERE sha256=?`, []any{now, location, sha}
 	}
 	if _, err = tx.Exec(ctx, query, args...); err != nil {
 		return AttachmentArchive{}, err

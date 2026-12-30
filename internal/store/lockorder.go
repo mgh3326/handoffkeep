@@ -8,9 +8,10 @@ package store
 // Findings read tasks without locking them. No task writer locks a check run.
 //
 // Attachment writes take the staging budget, optional upload claim, monthly
-// usage row, then attachment row before adding refs. RecordAttachmentArchive
-// and MarkAttachmentHotDeleted lock only the attachment row. The latter
-// holds it through the bounded object delete and takes no other locks.
+// usage row, then attachment row before adding refs. RecordAttachmentArchive,
+// RecordAttachmentArchiveLinks (one row per transaction) and
+// MarkAttachmentHotDeleted lock only the attachment row. The last holds it
+// through the bounded object delete and takes no other locks.
 //
 // Every transaction in this package takes its locks in the order below,
 // skipping the levels it does not need. Two transactions that both follow it
