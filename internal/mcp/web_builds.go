@@ -74,7 +74,7 @@ func registerWebBuildTools(s *gmcp.Server, o operatorTools) {
 	s.AddTool(&gmcp.Tool{
 		Name:        "web_build_set_state",
 		Description: "웹 빌드의 상태를 바꿉니다. 어느 상태든 다른 상태로 바꿀 수 있지만 down은 되돌릴 수 없고(web_build_down) 주소를 지웁니다. 이미 그 상태면 아무것도 바꾸지 않습니다." + webBuildAddressNote,
-		Annotations: writeAnnotations(),
+		Annotations: destructiveWriteAnnotations(),
 		InputSchema: webBuildSchema(map[string]any{
 			"id":    webBuildProperty("integer", "빌드 id."),
 			"state": webBuildProperty("string", "바꿀 상태.", store.WebBuildStates()...),

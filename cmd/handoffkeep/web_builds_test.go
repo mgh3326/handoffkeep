@@ -139,3 +139,62 @@ func TestBuildsCommands(t *testing.T) {
 		t.Fatal("an empty address file was sent")
 	}
 }
+
+// An address file or stdin holds at most 4096 bytes. A longer one is refused
+// whole, not cut to its first 4096 bytes, and the refusal shows none of it.
+func TestBuildsAddressFileLimit(t *testing.T) {
+	const tail = "TAILTEXT-ZZ"
+	// padded is the address followed by spaces up to n bytes.
+	padded := func(n int) string { return buildsMarkerAddress + strings.Repeat(" ", n-len(buildsMarkerAddress)) }
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		t.Helper()
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, tc := range []struct {
+		name    string
+		content string
+		viaFile bool
+		refused bool
+	}{
+		{"stdin exactly 4096", padded(4096), false, false},
+		{"file exactly 4096", padded(4096), true, false},
+		{"stdin 4096 then text", padded(4096) + tail, false, true},
+		{"file 4096 then text", padded(4096) + tail, true, true},
+		{"stdin 4097 of spaces", padded(4097), false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &milestoneServer{}
+			h := srv.start(t)
+			buildsEnv(t, h.URL)
+			args, stdin := []string{"renew", "3", "--address-file", "-"}, tc.content
+			if tc.viaFile {
+				args, stdin = []string{"renew", "3", "--address-file", write("address-"+strings.ReplaceAll(tc.name, " ", "-"), tc.content)}, ""
+			}
+			var out bytes.Buffer
+			err := buildsCmd(args, strings.NewReader(stdin), &out)
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "longer than 4096 bytes") {
+					t.Fatalf("want a refusal, got %v", err)
+				}
+				if strings.Contains(err.Error()+out.String(), "marker") || strings.Contains(err.Error(), tail) {
+					t.Fatalf("the refusal shows content: %v", err)
+				}
+				if len(srv.calls) != 0 {
+					t.Fatalf("a refused address was sent: %+v", srv.calls)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(srv.calls) != 1 || srv.calls[0].body["address"] != buildsMarkerAddress {
+				t.Fatalf("sent %+v, want the trimmed address", srv.calls)
+			}
+		})
+	}
+}
