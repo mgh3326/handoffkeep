@@ -106,6 +106,8 @@ func TestPlayroomSecretViews(t *testing.T) {
 		want bool
 	}{
 		{"multi-line key", playroomPEM("RSA PRIVATE KEY", "PEMMARKER"), true},
+		// Cleaning drops the tab and joins the words: only the raw text has it.
+		{"key after a dropped tab", "key\t" + "AKIA" + "ABCDEFGHIJKLMNOP", true},
 		{"key joined by the cleaning", "AKIA" + "\u200e" + "ABCDEFGHIJKLMNOP", true},
 		{"multi-line key with a dropped character", playroomPEM("RSA PRIVATE\u200e KEY", "PEMMARKER"), true},
 		{"plain note", "line one\nline two", false},
