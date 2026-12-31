@@ -32,7 +32,7 @@ type playroomNotesStore interface {
 	PlayroomCursor(context.Context, string) (string, error)
 	SetPlayroomCursor(context.Context, string, string, time.Time) error
 	IngestPlayroomNote(context.Context, []byte, time.Time) (string, error)
-	RetryPlayroomNotes(context.Context, time.Time) (store.PlayroomRetry, error)
+	RetryPlayroomNotes(context.Context, time.Time, func() time.Time) (store.PlayroomRetry, error)
 	NotifyPlayroomNotes(context.Context, time.Time) ([]store.PlayroomNoteNotice, error)
 }
 
@@ -204,8 +204,8 @@ func (w *playroomNotesWorker) pass(ctx context.Context) {
 
 // retryWaiting tries the notes whose comment was refused for now, before the
 // fetch. Its failure is one log line of counts and never stops the pass.
-func (w *playroomNotesWorker) retryWaiting(ctx context.Context, now time.Time) {
-	retried, err := w.store.RetryPlayroomNotes(ctx, now)
+func (w *playroomNotesWorker) retryWaiting(ctx context.Context, passNow time.Time) {
+	retried, err := w.store.RetryPlayroomNotes(ctx, passNow, w.nowUTC)
 	if ctx.Err() != nil || (err == nil && retried.Failed == 0) {
 		return
 	}

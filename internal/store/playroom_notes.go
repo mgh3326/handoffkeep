@@ -600,13 +600,13 @@ type PlayroomRetry struct {
 // playroomRetryMax waiting notes again, the longest untried first. One note's
 // failure is counted and never stops the others; the error is for a failure
 // before any note was tried, or a canceled context.
-func (s *Store) RetryPlayroomNotes(ctx context.Context, now time.Time) (PlayroomRetry, error) {
-	now = now.UTC()
+func (s *Store) RetryPlayroomNotes(ctx context.Context, passNow time.Time, now func() time.Time) (PlayroomRetry, error) {
+	passNow = passNow.UTC()
 	var counts PlayroomRetry
 	expired, err := s.db().Exec(ctx, s.q(
 		`UPDATE playroom_notes SET outcome=$1,pending_note=NULL WHERE outcome=$2 AND fetched_at<=$3`,
 		`UPDATE playroom_notes SET outcome=?,pending_note=NULL WHERE outcome=? AND fetched_at<=?`),
-		PlayroomOutcomeUnsendable, PlayroomOutcomeWaiting, now.Add(-PlayroomWaitMax))
+		PlayroomOutcomeUnsendable, PlayroomOutcomeWaiting, passNow.Add(-PlayroomWaitMax))
 	if err != nil {
 		return counts, err
 	}
@@ -626,14 +626,17 @@ func (s *Store) RetryPlayroomNotes(ctx context.Context, now time.Time) (Playroom
 		if err := ctx.Err(); err != nil {
 			return counts, err
 		}
-		outcome, err := s.retryPlayroomNote(ctx, id, now)
+		outcome, tryAt, err := s.retryPlayroomNote(ctx, id, now)
 		if err != nil {
 			counts.Failed++
 			// To the back of the line, so rows that keep failing never hold the
 			// others. Best effort: the try is already counted as failed.
+			if tryAt.IsZero() {
+				tryAt = now().UTC()
+			}
 			_, _ = s.db().Exec(ctx, s.q(
 				`UPDATE playroom_notes SET tried_at=$1 WHERE note_id=$2 AND outcome=$3`,
-				`UPDATE playroom_notes SET tried_at=? WHERE note_id=? AND outcome=?`), now, id, PlayroomOutcomeWaiting)
+				`UPDATE playroom_notes SET tried_at=? WHERE note_id=? AND outcome=?`), tryAt, id, PlayroomOutcomeWaiting)
 			continue
 		}
 		switch outcome {
@@ -655,8 +658,9 @@ func (s *Store) RetryPlayroomNotes(ctx context.Context, now time.Time) (Playroom
 // retryPlayroomNote is one try, in one transaction under the comment insert
 // lock. It reads the row again FOR UPDATE, and only a row still waiting may get
 // a comment; for any other it returns "". The guard runs again.
-func (s *Store) retryPlayroomNote(ctx context.Context, noteID string, now time.Time) (string, error) {
+func (s *Store) retryPlayroomNote(ctx context.Context, noteID string, clock func() time.Time) (string, time.Time, error) {
 	var result string
+	var triedAt time.Time
 	err := s.retryTx(ctx, func() error {
 		result = ""
 		tx, release, err := s.begin(ctx)
@@ -671,15 +675,27 @@ func (s *Store) retryPlayroomNote(ctx context.Context, noteID string, now time.T
 		var taskID *int64
 		var outcome string
 		var pendingText *string
-		var notedAt time.Time
+		var notedAt, fetchedAt time.Time
 		err = tx.QueryRow(ctx, s.q(
-			`SELECT task_id,outcome,pending_note,noted_at FROM playroom_notes WHERE note_id=$1 FOR UPDATE`,
-			`SELECT task_id,outcome,pending_note,noted_at FROM playroom_notes WHERE note_id=? FOR UPDATE`), noteID).Scan(&taskID, &outcome, &pendingText, &notedAt)
+			`SELECT task_id,outcome,pending_note,noted_at,fetched_at FROM playroom_notes WHERE note_id=$1 FOR UPDATE`,
+			`SELECT task_id,outcome,pending_note,noted_at,fetched_at FROM playroom_notes WHERE note_id=? FOR UPDATE`), noteID).Scan(&taskID, &outcome, &pendingText, &notedAt, &fetchedAt)
 		if errors.Is(err, ErrNoRows) || (err == nil && outcome != PlayroomOutcomeWaiting) {
 			return tx.Commit(ctx)
 		}
 		if err != nil {
 			return err
+		}
+		now := clock().UTC()
+		triedAt = now
+		if !now.Before(fetchedAt.UTC().Add(PlayroomWaitMax)) {
+			_, err = tx.Exec(ctx, s.q(
+				`UPDATE playroom_notes SET outcome=$1,pending_note=NULL,tried_at=$2 WHERE note_id=$3`,
+				`UPDATE playroom_notes SET outcome=?,pending_note=NULL,tried_at=? WHERE note_id=?`), PlayroomOutcomeUnsendable, now, noteID)
+			if err != nil {
+				return err
+			}
+			result = PlayroomOutcomeUnsendable
+			return tx.Commit(ctx)
 		}
 		var pending playroomPending
 		if taskID == nil || pendingText == nil || json.Unmarshal([]byte(*pendingText), &pending) != nil {
@@ -716,9 +732,9 @@ func (s *Store) retryPlayroomNote(ctx context.Context, noteID string, now time.T
 		return tx.Commit(ctx)
 	})
 	if err != nil {
-		return "", err
+		return "", triedAt, err
 	}
-	return result, nil
+	return result, triedAt, nil
 }
 
 // PlayroomCursor returns the stored cursor for origin, or "" when none has
