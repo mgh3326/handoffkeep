@@ -143,6 +143,13 @@ func writeAnnotations() *gmcp.ToolAnnotations {
 	return &gmcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &no}
 }
 
+// destructiveWriteAnnotations marks a write that cannot be undone, such as
+// web_build_set_state with down, which erases a stored address.
+func destructiveWriteAnnotations() *gmcp.ToolAnnotations {
+	yes := true
+	return &gmcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &yes}
+}
+
 func jsonResult(v any) (*gmcp.CallToolResult, any, error) {
 	b, err := json.Marshal(v)
 	if err != nil {

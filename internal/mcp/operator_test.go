@@ -262,7 +262,7 @@ func TestToolListAnnotations(t *testing.T) {
 			t.Errorf("%s is not marked read-only: %+v", name, a)
 		}
 	}
-	for _, name := range []string{"decision_answer", "task_comment", "task_intake", "task_update", "decision_ask", "decision_record", "agent_reply", "agent_send", "web_build_add", "web_build_set_state"} {
+	for _, name := range []string{"decision_answer", "task_comment", "task_intake", "task_update", "decision_ask", "decision_record", "agent_reply", "agent_send", "web_build_add"} {
 		a := annotations[name]
 		if a == nil || a.ReadOnlyHint {
 			t.Errorf("%s is not marked as a write: %+v", name, a)
@@ -270,6 +270,14 @@ func TestToolListAnnotations(t *testing.T) {
 		if a.DestructiveHint == nil || *a.DestructiveHint {
 			t.Errorf("%s is not marked non-destructive: %+v", name, a)
 		}
+	}
+	// down erases the stored address for good, so this write is destructive.
+	a := annotations["web_build_set_state"]
+	if a == nil || a.ReadOnlyHint {
+		t.Errorf("web_build_set_state is not marked as a write: %+v", a)
+	}
+	if a == nil || a.DestructiveHint == nil || !*a.DestructiveHint {
+		t.Errorf("web_build_set_state is not marked destructive: %+v", a)
 	}
 }
 
