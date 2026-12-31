@@ -4,7 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { destinations, Shell } from "./Shell";
 import { STORAGE_KEYS } from "../shared/storage";
 
-// 홈 · 결정 · 작업 · 작업 현황 · 마일스톤 · 점검 실행 · 대기 · 배포 · 플릿 현황.
+// 홈 · 결정 · 작업 · 작업 현황 · 마일스톤 · 점검 실행 · 대기 · 배포 · 플릿 현황 · 웹 빌드.
 const EXPECTED = [
   ["홈", "/ui"],
   ["결정", "/ui/decisions"],
@@ -15,6 +15,7 @@ const EXPECTED = [
   ["대기", "/ui/waits"],
   ["배포", "/ui/deploys"],
   ["플릿 현황", "/ui/fleet-status"],
+  ["웹 빌드", "/ui/web-builds"],
 ];
 
 function setWidth(px: number) {
@@ -43,12 +44,12 @@ afterEach(() => {
 });
 
 describe("Shell navigation", () => {
-  it("destinations has exactly the nine rows, in order", () => {
+  it("destinations has exactly the ten rows, in order", () => {
     expect(destinations.map((d) => [d.label, d.href])).toEqual(EXPECTED);
     expect(destinations.find((d) => d.key === "check-runs")).toMatchObject({ label: "점검 실행", tab: false });
   });
 
-  it.each([390, 1440])("keeps all nine links in the nav, in order, with their hrefs at %i px", (width) => {
+  it.each([390, 1440])("keeps all ten links in the nav, in order, with their hrefs at %i px", (width) => {
     setWidth(width);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 503 })));
     render(

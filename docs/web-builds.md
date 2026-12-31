@@ -3,7 +3,7 @@
 hk keeps one row for each uploaded version of a playable web build or review
 page: which game, version and commit is where. A row stays after its page is
 taken down; only its address goes. Design lanes and upload commands write it
-through the CLI, `/v1` or MCP. There is no console page yet (hk 12135).
+through the CLI, `/v1` or MCP. The console page is `/ui/web-builds` (below).
 
 ## Fields
 
@@ -59,7 +59,7 @@ same bytes were put up again: a new address, and the new expiry or none. A
 
 The address is stored and never given back. No `/v1` answer, CLI output, MCP
 answer, log line or error holds it or a part of it; answers carry
-`has_address`. It will be shown only on the console page (hk 12135).
+`has_address`. The console shows it only through its open route (below).
 
 - The CLI reads it from a file or stdin, never from an argument. There is no
   `--address` flag, because arguments show up in shell history and process
@@ -79,6 +79,28 @@ default and at most 100, with `next_after` when there are more. `latest=1`
 keeps each game's newest row and then applies `state` to those. An unknown id
 is `404 web_build_not_found`; a refused field is `400 invalid_web_build` with
 the field in `reason`.
+
+## Console page (hk 12135)
+
+`/ui/web-builds` (nav 웹 빌드) shows one card per game with its newest row:
+name, version, kind, state, the one line of changes, upload date, expiry, the
+hk task (a link to `/ui/tasks/{id}`), and the repo and short commit (a link to
+the commit on GitHub). State is written as a word; 볼 차례 also has a heavier
+border. 해 보기 opens the row's address in a new tab through
+`/ui/web-builds/{id}/open`. A row that is down, has no address or is past its
+expiry has no 해 보기; its card says 내림 or 기한 지남.
+
+The open route answers, for a signed-in person, `303` to the address with
+`Referrer-Policy: no-referrer` and `Cache-Control: no-store`. A row that is down
+or has no address, or is expired, gets a short Korean `410` page with no
+address in it. An unknown id is `404`. The log label for the route is the
+pattern `/ui/web-builds/{id}/open`; no log line holds the address.
+
+The page reads `GET /ui/api/web-builds` (each game's newest row, at most 100)
+and `GET /ui/api/web-builds?game=<game>&after=<id>` (that game's rows, 50 by
+default, `next_after` when there are more). Both carry `has_address` and never
+the address. A card whose newest row has a `previous_id` shows 이전 버전 보기;
+its older rows load on tap. A service identity gets `403` on all three routes.
 
 ## Example
 

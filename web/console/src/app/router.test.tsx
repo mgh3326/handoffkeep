@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { App } from "./App";
-import { matchRoute } from "./routes";
+import { matchRoute, navKey } from "./routes";
 
 // The doc viewer is a lazy chunk; these tests only need to know it is chosen.
 vi.mock("./DocView", () => ({ default: ({ docKey }: { docKey: string }) => <p>doc view for {docKey}</p> }));
@@ -143,6 +143,8 @@ describe("matchRoute", () => {
 
   it("matches check run list and detail routes, and rejects zero or non-numeric numbers", () => {
     expect(matchRoute("/ui/check-runs")).toEqual({ view: "check-runs" });
+    expect(matchRoute("/ui/web-builds")).toEqual({ view: "web-builds" });
+    expect(navKey(matchRoute("/ui/web-builds"))).toBe("web-builds");
     expect(matchRoute("/ui/check-runs/demo%20project/12")).toEqual({ view: "check-run", project: "demo project", number: 12 });
     expect(matchRoute("/ui/check-runs/demo/0")).toEqual({ view: "moved" });
     expect(matchRoute("/ui/check-runs/demo/x")).toEqual({ view: "moved" });

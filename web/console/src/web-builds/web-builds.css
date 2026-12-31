@@ -1,0 +1,156 @@
+/* The web build page. Widths come from the page's own column, never from a
+ * fixed size, so a 60-character name and a 200-character change line wrap
+ * inside a 360 px screen. Every tap target is at least --hk-touch-height. */
+
+.wb-root {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1040px;
+  min-width: 0;
+  padding: var(--hk-space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-4);
+  color: var(--hk-text-primary);
+  font-family: var(--hk-font-ui);
+  overflow-wrap: anywhere;
+}
+
+.wb-title {
+  margin: 0;
+  color: var(--hk-text-heading);
+  font-size: var(--hk-type-page);
+  line-height: var(--hk-line-page);
+}
+
+.wb-empty,
+.wb-notice,
+.wb-older-note {
+  margin: 0;
+  color: var(--hk-text-muted);
+  font-size: var(--hk-type-meta);
+}
+
+.wb-notice[role="alert"] { color: var(--hk-text-primary); }
+
+.wb-list,
+.wb-older {
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-3);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wb-card,
+.wb-older-row {
+  box-sizing: border-box;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--hk-space-2);
+  padding: var(--hk-space-3);
+  border: var(--hk-border-width) solid var(--hk-border-subtle);
+  border-radius: var(--hk-radius-card);
+  background: var(--hk-surface-1);
+}
+
+/* 볼 차례 is the one row that stands out: a heavier border and a filled tint.
+ * The state is also written as a word, so colour is not the only cue. */
+.wb-card--your-turn {
+  border-width: 2px;
+  border-color: var(--hk-chip-decision-fg);
+}
+
+.wb-card-head,
+.wb-older-head,
+.wb-meta,
+.wb-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--hk-space-1) var(--hk-space-3);
+  min-width: 0;
+  margin: 0;
+}
+
+.wb-card-head { justify-content: space-between; }
+
+.wb-name {
+  min-width: 0;
+  margin: 0;
+  color: var(--hk-text-heading);
+  font-size: var(--hk-type-section);
+  font-weight: var(--hk-weight-strong);
+  overflow-wrap: anywhere;
+}
+
+.wb-meta,
+.wb-links,
+.wb-version,
+.wb-closed {
+  color: var(--hk-text-muted);
+  font-size: var(--hk-type-meta);
+}
+
+.wb-version { color: var(--hk-text-secondary); }
+.wb-closed { color: var(--hk-text-primary); font-weight: var(--hk-weight-strong); }
+
+.wb-state {
+  display: inline-block;
+  padding: var(--hk-space-1) var(--hk-space-2);
+  border-radius: var(--hk-radius-control, 6px);
+  background: var(--hk-chip-neutral-bg);
+  color: var(--hk-chip-neutral-fg);
+  font-size: var(--hk-type-meta);
+  font-weight: var(--hk-weight-strong);
+}
+
+.wb-state--your_turn {
+  background: var(--hk-chip-decision-bg);
+  color: var(--hk-chip-decision-fg);
+}
+
+.wb-changes {
+  margin: 0;
+  color: var(--hk-text-primary);
+  font-size: var(--hk-type-body);
+  overflow-wrap: anywhere;
+}
+
+.wb-links a,
+.wb-older-toggle,
+.wb-open {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hk-touch-height);
+  color: var(--hk-text-primary);
+}
+
+.wb-links a { overflow-wrap: anywhere; }
+
+.wb-open,
+.wb-older-toggle {
+  align-self: flex-start;
+  padding: var(--hk-space-2) var(--hk-space-3);
+  border: var(--hk-border-width) solid var(--hk-border-control);
+  border-radius: var(--hk-radius-control, 6px);
+  background: var(--hk-action-bg);
+  color: var(--hk-action-fg);
+  font: inherit;
+  font-weight: var(--hk-weight-strong);
+  text-decoration: none;
+}
+
+.wb-older {
+  padding-top: var(--hk-space-2);
+  border-top: var(--hk-border-width) solid var(--hk-border-subtle);
+}
+
+.wb-older-head {
+  align-items: center;
+  color: var(--hk-text-muted);
+  font-size: var(--hk-type-meta);
+}
