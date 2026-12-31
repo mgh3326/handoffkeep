@@ -384,14 +384,14 @@ func playroomCaseUnsendable(t *testing.T, s *Store) {
 	note := playroomRawNote("unsendable-1", x.ID, "pageunsend0123456789ab", "note that has no YouTrack copy", at, "fix", nil)
 	outcome, err := s.IngestPlayroomNote(ctx, note, at)
 	flowMust(t, err)
-	if outcome != PlayroomOutcomeUnsendable {
-		t.Fatalf("outcome=%q, want unsendable", outcome)
+	if outcome != PlayroomOutcomeWaiting {
+		t.Fatalf("outcome=%q, want waiting", outcome)
 	}
 	if n := playroomCount(t, s, `SELECT count(*) FROM task_comments WHERE task_id=$1 AND author=$2`, x.ID, PlayroomAuthor); n != 0 {
-		t.Fatalf("unsendable left %d comments", n)
+		t.Fatalf("refused note left %d comments", n)
 	}
-	if n := playroomCount(t, s, `SELECT count(*) FROM playroom_notes WHERE note_id=$1 AND outcome=$2`, "unsendable-1", PlayroomOutcomeUnsendable); n != 1 {
-		t.Fatalf("unsendable row=%d", n)
+	if n := playroomCount(t, s, `SELECT count(*) FROM playroom_notes WHERE note_id=$1 AND outcome=$2`, "unsendable-1", PlayroomOutcomeWaiting); n != 1 {
+		t.Fatalf("waiting row=%d", n)
 	}
 }
 

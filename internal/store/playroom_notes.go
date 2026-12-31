@@ -21,9 +21,11 @@ import (
 // unauthenticated notes from anyone with its address; serve fetches them and
 // leaves each one as a task comment plainly marked as unauthenticated input.
 //
-// Nothing here stores the note's text or its full page id: page_sha256 holds
-// only the page id's digest, and the text reaches only the comment (and its
-// YouTrack copy) through PlayroomCommentBody.
+// Nothing here stores a note's full page id: page_sha256 holds only its
+// digest. The text reaches only the comment (and its YouTrack copy) through
+// PlayroomCommentBody, except while the note waits for a comment that is
+// refused for now: pending_note holds it then, for at most PlayroomWaitMax
+// (hk 12195). A note the content guard refuses stores no text at all.
 
 // The outcomes recorded in playroom_notes.outcome. The two log-only results
 // are returned by IngestPlayroomNote but never stored as rows.
@@ -34,6 +36,9 @@ const (
 	PlayroomOutcomeSecret       = "secret"
 	PlayroomOutcomeUnsendable   = "unsendable"
 	PlayroomOutcomeMalformed    = "malformed"
+	// PlayroomOutcomeWaiting is a note whose comment is refused for now; a
+	// later pass tries it again (RetryPlayroomNotes).
+	PlayroomOutcomeWaiting = "waiting"
 	// PlayroomOutcomeInvalidID is a note whose id is not 1 to 64 characters of
 	// [A-Za-z0-9_-]; it has no usable primary key and only counts in the pass log.
 	PlayroomOutcomeInvalidID = "invalid_id"
@@ -48,7 +53,10 @@ const (
 	// PlayroomNoteQuiet is how long the newest unnotified commented note of a
 	// task must have waited before the lane notice is queued.
 	PlayroomNoteQuiet = 3 * time.Minute
-	playroomTextMax   = 500
+	// PlayroomWaitMax is how long after its fetch a waiting note is given up.
+	PlayroomWaitMax  = 30 * 24 * time.Hour
+	playroomRetryMax = 50
+	playroomTextMax  = 500
 )
 
 var (
@@ -117,21 +125,35 @@ func PlayroomCommentBody(n PlayroomNote) string {
 		}
 	}
 	parts = append(parts, n.At.In(driftKST).Format("2006-01-02 15:04 KST"))
-	page := n.Page
-	if runes := []rune(page); len(runes) > 4 {
-		page = string(runes[:4]) + "…"
-	} else {
-		page += "…"
-	}
-	parts = append(parts, "페이지 "+page)
+	parts = append(parts, "페이지 "+playroomPagePrefix(n.Page)+"…")
 	parts = append(parts, n.ID)
 	body := PlayroomCommentLine1 + "\n" + strings.Join(parts, " | ")
 	if n.Text != nil && *n.Text != "" {
-		text := playroomCleanText(*n.Text)
+		text := playroomCleanText(*n.Text, " / ")
 		fence := strings.Repeat("`", playroomFenceLen(text))
 		body += "\n" + fence + "\n의견: " + text + "\n" + fence
 	}
 	return body
+}
+
+// playroomPagePrefix is all a comment shows of a page id: its first four
+// characters.
+func playroomPagePrefix(page string) string {
+	if runes := []rune(page); len(runes) > 4 {
+		return string(runes[:4])
+	}
+	return page
+}
+
+// playroomSecret reports whether the content guard refuses the note: its text
+// as it arrived (a multi-line key is one only with its line breaks), the text
+// with the characters the comment drops removed and its line breaks kept, or
+// the rendered comment body.
+func playroomSecret(n PlayroomNote) bool {
+	if n.Text != nil && (guard.Reject(*n.Text) != nil || guard.Reject(playroomCleanText(*n.Text, "\n")) != nil) {
+		return true
+	}
+	return guard.Reject(PlayroomCommentBody(n)) != nil
 }
 
 func playroomItoa(n int64) string { return strconv.FormatInt(n, 10) }
@@ -172,9 +194,9 @@ func playroomFenceLen(s string) int {
 	return longest + 1
 }
 
-// playroomCleanText turns line breaks into " / " and removes control and
+// playroomCleanText turns line breaks into lineBreak and removes control and
 // bidirectional formatting characters. Everything else is kept as written.
-func playroomCleanText(s string) string {
+func playroomCleanText(s, lineBreak string) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
@@ -187,11 +209,11 @@ func playroomCleanText(s string) string {
 			if i+1 < len(s) && s[i+1] == '\n' {
 				i++
 			}
-			b.WriteString(" / ")
+			b.WriteString(lineBreak)
 		case '\n':
-			b.WriteString(" / ")
+			b.WriteString(lineBreak)
 		case '\u2028', '\u2029':
-			b.WriteString(" / ")
+			b.WriteString(lineBreak)
 		default:
 			if unicode.IsControl(r) || isBidiFormat(r) {
 				// dropped
@@ -338,9 +360,11 @@ func playroomPageHash(page string) string {
 
 // IngestPlayroomNote processes one note in one transaction: its playroom_notes
 // row, and for outcome commented the task comment (normal insert lock and
-// YouTrack copy) with its comment_id. A note_id already present is skipped
-// without a second comment. The returned outcome is one of the constants; an
-// error is a database failure and ends the pass without advancing the cursor.
+// YouTrack copy) with its comment_id, or for outcome waiting its pending_note.
+// The content guard runs before anything of the note is written. A note_id
+// already present is skipped without a second comment. The returned outcome is
+// one of the constants; an error is a database failure and ends the pass
+// without advancing the cursor.
 func (s *Store) IngestPlayroomNote(ctx context.Context, raw []byte, now time.Time) (string, error) {
 	now = now.UTC()
 	note, status := parsePlayroomNote(raw)
@@ -352,6 +376,9 @@ func (s *Store) IngestPlayroomNote(ctx context.Context, raw []byte, now time.Tim
 			note.At = now
 		}
 		return s.recordPlayroomOutcome(ctx, note, PlayroomOutcomeMalformed, now)
+	}
+	if playroomSecret(note) {
+		return s.recordPlayroomOutcome(ctx, note, PlayroomOutcomeSecret, now)
 	}
 	if note.TaskID == nil {
 		return s.recordPlayroomOutcome(ctx, note, PlayroomOutcomeNoTask, now)
@@ -407,97 +434,11 @@ func (s *Store) recordPlayroomTaskNote(ctx context.Context, note PlayroomNote, n
 			result = PlayroomOutcomeDuplicate
 			return tx.Commit(ctx)
 		}
-		var taskExists bool
-		if err := tx.QueryRow(ctx, s.q(
-			`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1)`,
-			`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)`), *note.TaskID).Scan(&taskExists); err != nil {
-			return err
-		}
-		if !taskExists {
-			inserted, err := s.insertPlayroomNoteRowTx(ctx, tx, note, PlayroomOutcomeTaskNotFound, nil, now)
-			if err != nil {
-				return err
-			}
-			if !inserted {
-				result = PlayroomOutcomeDuplicate
-			} else {
-				result = PlayroomOutcomeTaskNotFound
-			}
-			return tx.Commit(ctx)
-		}
-		body := PlayroomCommentBody(note)
-		if err := CheckTaskCommentBody(body); err != nil {
-			if _, secret := guard.SecretPattern(err); secret {
-				inserted, err := s.insertPlayroomNoteRowTx(ctx, tx, note, PlayroomOutcomeSecret, nil, now)
-				if err != nil {
-					return err
-				}
-				if !inserted {
-					result = PlayroomOutcomeDuplicate
-				} else {
-					result = PlayroomOutcomeSecret
-				}
-				return tx.Commit(ctx)
-			}
-			return err
-		}
-		sp, err := tx.Begin(ctx)
+		outcome, commentID, err := s.playroomCommentTx(ctx, tx, note, now)
 		if err != nil {
 			return err
 		}
-		var commentID int64
-		if dialectFor(tx) == mysqlDialect {
-			commentID, err = sp.InsertID(ctx,
-				`INSERT INTO task_comments(task_id,body,author,created_at) VALUES(?,?,?,?)`,
-				*note.TaskID, body, PlayroomAuthor, now)
-		} else {
-			err = sp.QueryRow(ctx,
-				`INSERT INTO task_comments(task_id,body,author,created_at) SELECT $1,$2,$3,$4 WHERE EXISTS(SELECT 1 FROM tasks WHERE id=$1) RETURNING id`,
-				*note.TaskID, body, PlayroomAuthor, now).Scan(&commentID)
-			if errors.Is(err, ErrNoRows) {
-				err = ErrTaskNotFound
-			}
-		}
-		if err != nil {
-			_ = sp.Rollback(ctx)
-			if errors.Is(err, ErrTaskNotFound) {
-				inserted, ierr := s.insertPlayroomNoteRowTx(ctx, tx, note, PlayroomOutcomeTaskNotFound, nil, now)
-				if ierr != nil {
-					return ierr
-				}
-				if !inserted {
-					result = PlayroomOutcomeDuplicate
-				} else {
-					result = PlayroomOutcomeTaskNotFound
-				}
-				return tx.Commit(ctx)
-			}
-			return err
-		}
-		c := TaskComment{ID: commentID, TaskID: *note.TaskID, Body: body, Author: PlayroomAuthor, CreatedAt: now}
-		_, _, err = s.enqueueYTCommentTx(ctx, sp, c)
-		if err != nil {
-			if rbErr := sp.Rollback(ctx); rbErr != nil {
-				return errors.Join(err, rbErr)
-			}
-			if errors.Is(err, ErrYTCommentUnsendable) {
-				inserted, ierr := s.insertPlayroomNoteRowTx(ctx, tx, note, PlayroomOutcomeUnsendable, nil, now)
-				if ierr != nil {
-					return ierr
-				}
-				if !inserted {
-					result = PlayroomOutcomeDuplicate
-				} else {
-					result = PlayroomOutcomeUnsendable
-				}
-				return tx.Commit(ctx)
-			}
-			return err
-		}
-		if err := sp.Commit(ctx); err != nil {
-			return err
-		}
-		inserted, err := s.insertPlayroomNoteRowTx(ctx, tx, note, PlayroomOutcomeCommented, &commentID, now)
+		inserted, err := s.insertPlayroomNoteRowTx(ctx, tx, note, outcome, commentID, now)
 		if err != nil {
 			return err
 		}
@@ -508,13 +449,81 @@ func (s *Store) recordPlayroomTaskNote(ctx context.Context, note PlayroomNote, n
 			result = PlayroomOutcomeDuplicate
 			return nil
 		}
-		result = PlayroomOutcomeCommented
+		if outcome == PlayroomOutcomeWaiting {
+			if err := s.keepPlayroomNoteTx(ctx, tx, note, now); err != nil {
+				return err
+			}
+		}
+		result = outcome
 		return tx.Commit(ctx)
 	})
 	if err != nil {
 		return "", err
 	}
 	return result, nil
+}
+
+// playroomCommentTx adds the comment of a note the guard has passed, and says
+// what became of the note: commented (with the comment id), task_not_found,
+// waiting or unsendable. The caller holds the comment insert lock. The comment
+// and its YouTrack copy are in a savepoint, so a refusal leaves neither and tx
+// can still record it.
+func (s *Store) playroomCommentTx(ctx context.Context, tx transaction, note PlayroomNote, now time.Time) (string, *int64, error) {
+	var taskExists bool
+	if err := tx.QueryRow(ctx, s.q(
+		`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1)`,
+		`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)`), *note.TaskID).Scan(&taskExists); err != nil {
+		return "", nil, err
+	}
+	if !taskExists {
+		return PlayroomOutcomeTaskNotFound, nil, nil
+	}
+	body := PlayroomCommentBody(note)
+	if err := CheckTaskCommentBody(body); err != nil {
+		return "", nil, err
+	}
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	var commentID int64
+	if dialectFor(tx) == mysqlDialect {
+		commentID, err = sp.InsertID(ctx,
+			`INSERT INTO task_comments(task_id,body,author,created_at) VALUES(?,?,?,?)`,
+			*note.TaskID, body, PlayroomAuthor, now)
+	} else {
+		err = sp.QueryRow(ctx,
+			`INSERT INTO task_comments(task_id,body,author,created_at) SELECT $1,$2,$3,$4 WHERE EXISTS(SELECT 1 FROM tasks WHERE id=$1) RETURNING id`,
+			*note.TaskID, body, PlayroomAuthor, now).Scan(&commentID)
+		if errors.Is(err, ErrNoRows) {
+			err = ErrTaskNotFound
+		}
+	}
+	if err != nil {
+		_ = sp.Rollback(ctx)
+		if errors.Is(err, ErrTaskNotFound) {
+			return PlayroomOutcomeTaskNotFound, nil, nil
+		}
+		return "", nil, err
+	}
+	c := TaskComment{ID: commentID, TaskID: *note.TaskID, Body: body, Author: PlayroomAuthor, CreatedAt: now}
+	if _, _, err := s.enqueueYTCommentTx(ctx, sp, c); err != nil {
+		if rbErr := sp.Rollback(ctx); rbErr != nil {
+			return "", nil, errors.Join(err, rbErr)
+		}
+		var refused *YTCommentRefusedError
+		if !errors.As(err, &refused) {
+			return "", nil, err
+		}
+		if refused.Cause == ytCauseBody || refused.Cause == ytCauseRejected {
+			return PlayroomOutcomeUnsendable, nil, nil
+		}
+		return PlayroomOutcomeWaiting, nil, nil
+	}
+	if err := sp.Commit(ctx); err != nil {
+		return "", nil, err
+	}
+	return PlayroomOutcomeCommented, &commentID, nil
 }
 
 // insertPlayroomNoteRowTx writes one row, reporting false when its note_id is
@@ -555,6 +564,162 @@ func (s *Store) insertPlayroomNoteRowTx(ctx context.Context, tx transaction, not
 	return tag == 1, nil
 }
 
+// playroomPending is pending_note: what a waiting note's comment is rendered
+// from, beside the row's note_id, task_id and noted_at. Page is only the
+// prefix the comment shows.
+type playroomPending struct {
+	Page   string         `json:"page"`
+	Item   int64          `json:"item"`
+	Where  *PlayroomWhere `json:"where,omitempty"`
+	Choice *string        `json:"choice,omitempty"`
+	Text   *string        `json:"text,omitempty"`
+}
+
+// keepPlayroomNoteTx fills the new waiting row's pending_note. Its first try
+// was the ingest, so it takes its turn from now.
+func (s *Store) keepPlayroomNoteTx(ctx context.Context, tx transaction, note PlayroomNote, now time.Time) error {
+	pending, err := json.Marshal(playroomPending{Page: playroomPagePrefix(note.Page), Item: note.Item, Where: note.Where, Choice: note.Choice, Text: note.Text})
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, s.q(
+		`UPDATE playroom_notes SET pending_note=$1,tried_at=$2 WHERE note_id=$3`,
+		`UPDATE playroom_notes SET pending_note=?,tried_at=? WHERE note_id=?`), string(pending), now, note.ID)
+	return err
+}
+
+// PlayroomRetry counts the rows of one RetryPlayroomNotes call by what became
+// of them. Failed rows stay waiting.
+type PlayroomRetry struct {
+	Commented, Waiting, Unsendable, Secret, TaskNotFound, Failed int
+}
+
+// RetryPlayroomNotes first gives up every note that has waited PlayroomWaitMax
+// since its fetch (unsendable, its text cleared), then tries at most
+// playroomRetryMax waiting notes again, the longest untried first. One note's
+// failure is counted and never stops the others; the error is for a failure
+// before any note was tried, or a canceled context.
+func (s *Store) RetryPlayroomNotes(ctx context.Context, now time.Time) (PlayroomRetry, error) {
+	now = now.UTC()
+	var counts PlayroomRetry
+	expired, err := s.db().Exec(ctx, s.q(
+		`UPDATE playroom_notes SET outcome=$1,pending_note=NULL WHERE outcome=$2 AND fetched_at<=$3`,
+		`UPDATE playroom_notes SET outcome=?,pending_note=NULL WHERE outcome=? AND fetched_at<=?`),
+		PlayroomOutcomeUnsendable, PlayroomOutcomeWaiting, now.Add(-PlayroomWaitMax))
+	if err != nil {
+		return counts, err
+	}
+	counts.Unsendable = int(expired)
+	rows, err := s.db().Query(ctx, s.q(
+		`SELECT note_id FROM playroom_notes WHERE outcome=$1 ORDER BY tried_at, note_id LIMIT $2`,
+		`SELECT note_id FROM playroom_notes WHERE outcome=? ORDER BY tried_at, note_id LIMIT ?`),
+		PlayroomOutcomeWaiting, playroomRetryMax)
+	if err != nil {
+		return counts, err
+	}
+	ids, err := collectRows(rows, rowTo[string])
+	if err != nil {
+		return counts, err
+	}
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return counts, err
+		}
+		outcome, err := s.retryPlayroomNote(ctx, id, now)
+		if err != nil {
+			counts.Failed++
+			// To the back of the line, so rows that keep failing never hold the
+			// others. Best effort: the try is already counted as failed.
+			_, _ = s.db().Exec(ctx, s.q(
+				`UPDATE playroom_notes SET tried_at=$1 WHERE note_id=$2 AND outcome=$3`,
+				`UPDATE playroom_notes SET tried_at=? WHERE note_id=? AND outcome=?`), now, id, PlayroomOutcomeWaiting)
+			continue
+		}
+		switch outcome {
+		case PlayroomOutcomeCommented:
+			counts.Commented++
+		case PlayroomOutcomeWaiting:
+			counts.Waiting++
+		case PlayroomOutcomeUnsendable:
+			counts.Unsendable++
+		case PlayroomOutcomeSecret:
+			counts.Secret++
+		case PlayroomOutcomeTaskNotFound:
+			counts.TaskNotFound++
+		}
+	}
+	return counts, nil
+}
+
+// retryPlayroomNote is one try, in one transaction under the comment insert
+// lock. It reads the row again FOR UPDATE, and only a row still waiting may get
+// a comment; for any other it returns "". The guard runs again.
+func (s *Store) retryPlayroomNote(ctx context.Context, noteID string, now time.Time) (string, error) {
+	var result string
+	err := s.retryTx(ctx, func() error {
+		result = ""
+		tx, release, err := s.begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+		defer tx.Rollback(ctx)
+		if err := s.lockTx(ctx, tx, taskCommentInsertLock); err != nil {
+			return err
+		}
+		var taskID *int64
+		var outcome string
+		var pendingText *string
+		var notedAt time.Time
+		err = tx.QueryRow(ctx, s.q(
+			`SELECT task_id,outcome,pending_note,noted_at FROM playroom_notes WHERE note_id=$1 FOR UPDATE`,
+			`SELECT task_id,outcome,pending_note,noted_at FROM playroom_notes WHERE note_id=? FOR UPDATE`), noteID).Scan(&taskID, &outcome, &pendingText, &notedAt)
+		if errors.Is(err, ErrNoRows) || (err == nil && outcome != PlayroomOutcomeWaiting) {
+			return tx.Commit(ctx)
+		}
+		if err != nil {
+			return err
+		}
+		var pending playroomPending
+		if taskID == nil || pendingText == nil || json.Unmarshal([]byte(*pendingText), &pending) != nil {
+			return ErrPlayroomInvalid
+		}
+		note := PlayroomNote{ID: noteID, TaskID: taskID, Page: pending.Page, Item: pending.Item, Where: pending.Where, Choice: pending.Choice, Text: pending.Text, At: notedAt.UTC()}
+		next := PlayroomOutcomeSecret
+		var commentID *int64
+		if !playroomSecret(note) {
+			if next, commentID, err = s.playroomCommentTx(ctx, tx, note, now); err != nil {
+				return err
+			}
+		}
+		if next == PlayroomOutcomeWaiting {
+			_, err = tx.Exec(ctx, s.q(
+				`UPDATE playroom_notes SET tried_at=$1 WHERE note_id=$2`,
+				`UPDATE playroom_notes SET tried_at=? WHERE note_id=?`), now, noteID)
+		} else {
+			// commented_at is when the notice rule starts to count a late
+			// comment; only a commented row has it.
+			var cid, commentedAt any
+			if commentID != nil {
+				cid, commentedAt = *commentID, now
+			}
+			_, err = tx.Exec(ctx, s.q(
+				`UPDATE playroom_notes SET outcome=$1,comment_id=$2,commented_at=$3,tried_at=$4,pending_note=NULL WHERE note_id=$5`,
+				`UPDATE playroom_notes SET outcome=?,comment_id=?,commented_at=?,tried_at=?,pending_note=NULL WHERE note_id=?`),
+				next, cid, commentedAt, now, noteID)
+		}
+		if err != nil {
+			return err
+		}
+		result = next
+		return tx.Commit(ctx)
+	})
+	if err != nil {
+		return "", err
+	}
+	return result, nil
+}
+
 // PlayroomCursor returns the stored cursor for origin, or "" when none has
 // been stored yet.
 func (s *Store) PlayroomCursor(ctx context.Context, origin string) (string, error) {
@@ -587,14 +752,15 @@ var playroomCursorRE = regexp.MustCompile(`^[0-9]+$`)
 
 // NotifyPlayroomNotes queues one lane notice per task whose newest unnotified
 // commented note is at least PlayroomNoteQuiet old, and marks those rows
-// notified_at in the same transaction. Only commented rows count, and the
-// notice carries no note text.
+// notified_at in the same transaction. A note that waited counts from when it
+// was commented (commented_at), any other from its own time. Only commented
+// rows count, and the notice carries no note text.
 func (s *Store) NotifyPlayroomNotes(ctx context.Context, now time.Time) ([]PlayroomNoteNotice, error) {
 	now = now.UTC()
 	cutoff := now.Add(-PlayroomNoteQuiet)
 	rows, err := s.db().Query(ctx, s.q(
-		`SELECT task_id FROM playroom_notes WHERE outcome=$1 AND notified_at IS NULL AND task_id IS NOT NULL GROUP BY task_id HAVING MAX(noted_at) <= $2 ORDER BY task_id`,
-		`SELECT task_id FROM playroom_notes WHERE outcome=? AND notified_at IS NULL AND task_id IS NOT NULL GROUP BY task_id HAVING MAX(noted_at) <= ? ORDER BY task_id`),
+		`SELECT task_id FROM playroom_notes WHERE outcome=$1 AND notified_at IS NULL AND task_id IS NOT NULL GROUP BY task_id HAVING MAX(COALESCE(commented_at,noted_at)) <= $2 ORDER BY task_id`,
+		`SELECT task_id FROM playroom_notes WHERE outcome=? AND notified_at IS NULL AND task_id IS NOT NULL GROUP BY task_id HAVING MAX(COALESCE(commented_at,noted_at)) <= ? ORDER BY task_id`),
 		PlayroomOutcomeCommented, cutoff)
 	if err != nil {
 		return nil, err
@@ -633,8 +799,8 @@ func (s *Store) notifyPlayroomTask(ctx context.Context, taskID int64, now time.T
 			return err
 		}
 		rows, err := tx.Query(ctx, s.q(
-			`SELECT note_id,noted_at FROM playroom_notes WHERE task_id=$1 AND outcome=$2 AND notified_at IS NULL ORDER BY noted_at ASC, note_id ASC`,
-			`SELECT note_id,noted_at FROM playroom_notes WHERE task_id=? AND outcome=? AND notified_at IS NULL ORDER BY noted_at ASC, note_id ASC`),
+			`SELECT note_id,COALESCE(commented_at,noted_at) FROM playroom_notes WHERE task_id=$1 AND outcome=$2 AND notified_at IS NULL ORDER BY COALESCE(commented_at,noted_at) ASC, note_id ASC`,
+			`SELECT note_id,COALESCE(commented_at,noted_at) FROM playroom_notes WHERE task_id=? AND outcome=? AND notified_at IS NULL ORDER BY COALESCE(commented_at,noted_at) ASC, note_id ASC`),
 			taskID, PlayroomOutcomeCommented)
 		if err != nil {
 			return err
