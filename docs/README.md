@@ -57,6 +57,11 @@ streamable MCP is `http://host:8800/mcp` and requires the same Bearer token.
 Available tools are `search_context`, `recent_checkpoints`, `put_checkpoint`,
 `get_document`, `put_document`, and `list_documents`.
 
+## Web builds
+
+The register of uploaded web builds and review pages (`handoffkeep builds`) is
+described in [web-builds.md](web-builds.md).
+
 ## Operations
 
 Set `HANDOFFKEEP_DB_URL`, `HANDOFFKEEP_AUTH_FILE`, and optionally

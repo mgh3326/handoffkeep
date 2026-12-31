@@ -7,6 +7,13 @@ package store
 // project, inserts into notification_outbox, then marks check_run_due.
 // Findings read tasks without locking them. No task writer locks a check run.
 //
+// Web build writers (web_builds.go). AddWebBuild and RenewWebBuild take
+// webBuildWriteLock first, which serializes the previous_id chain and the
+// one-holder address rule. RenewWebBuild then locks its one web_builds row;
+// SetWebBuildState locks only that row and takes no other lock. An add's
+// foreign keys take KEY SHARE on the previous web_builds row and on the task
+// row. No task writer locks a web build, so neither can close a cycle.
+//
 // Attachment writes take the staging budget, optional upload claim, monthly
 // usage row, then attachment row before adding refs. RecordAttachmentArchive,
 // RecordAttachmentArchiveLinks (one row per transaction) and

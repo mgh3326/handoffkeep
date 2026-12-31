@@ -192,20 +192,21 @@ func (s *Store) ListCheckRunProjects(ctx context.Context) ([]CheckRunProject, er
 
 func invalidRun(field string) error { return fmt.Errorf("%w: %s", ErrCheckRunInvalid, field) }
 
-type CheckRunSecretError struct {
+// FieldSecretError is a secret refusal that names the field it was found in.
+type FieldSecretError struct {
 	Field string
 	Err   error
 }
 
-func (e *CheckRunSecretError) Error() string { return e.Field + ": " + e.Err.Error() }
-func (e *CheckRunSecretError) Unwrap() error { return e.Err }
+func (e *FieldSecretError) Error() string { return e.Field + ": " + e.Err.Error() }
+func (e *FieldSecretError) Unwrap() error { return e.Err }
 
 func checkRunText(field, value string, max int, required bool) error {
 	if !validText(value, max) || (required && strings.TrimSpace(value) == "") {
 		return invalidRun(field)
 	}
 	if err := guard.Reject(value); err != nil {
-		return &CheckRunSecretError{Field: field, Err: err}
+		return &FieldSecretError{Field: field, Err: err}
 	}
 	return nil
 }

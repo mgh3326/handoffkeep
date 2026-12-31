@@ -127,6 +127,11 @@ var errorRules = []errorRule{
 	{store.ErrCheckRunConflict, http.StatusConflict, "check_run_conflict", true},
 	{store.ErrCheckRunNotFound, http.StatusNotFound, "check_run_not_found", false},
 	{store.ErrFindingTaskNotFound, http.StatusNotFound, "finding_task_not_found", true},
+	{store.ErrWebBuildInvalid, http.StatusBadRequest, "invalid_web_build", true},
+	{store.ErrWebBuildConflict, http.StatusConflict, "web_build_conflict", false},
+	{store.ErrWebBuildAddressInUse, http.StatusConflict, "web_build_address_in_use", false},
+	{store.ErrWebBuildNotFound, http.StatusNotFound, "web_build_not_found", false},
+	{store.ErrWebBuildDown, http.StatusConflict, "web_build_down", false},
 	{store.ErrMilestoneNotFound, http.StatusNotFound, "milestone_not_found", false},
 	{store.ErrMilestoneProject, http.StatusBadRequest, "milestone_project", false},
 	{store.ErrTaskTerminal, http.StatusConflict, "task_terminal", false},
@@ -269,7 +274,7 @@ func AnswerError(r *http.Request, e error) (answer ErrorAnswer, known bool) {
 	}
 	if p, ok := guard.SecretPattern(e); ok {
 		body := map[string]any{"error": "secret_like_content", "pattern": p}
-		var refusal *store.CheckRunSecretError
+		var refusal *store.FieldSecretError
 		if errors.As(e, &refusal) {
 			body["field"] = refusal.Field
 		}

@@ -417,6 +417,9 @@ attachment id) is untouched.
 | `attachment_upload_complete` | write | `upload_id` | Finish a direct upload and return attachment metadata |
 | `attachment_put_from_path` | stdio write only | `path`, optional `name`, `mime`, optional `ref` | Upload a local file; this tool is not exposed over HTTP |
 | `check_runs_list` | read | `project`, 선택 `number`, `limit` | `runs`에 실행 번호 내림차순으로 기본 20건, 최대 100건을 반환합니다. `number`가 있으면 해당 실행 한 건만 반환합니다. 같은 이름과 단위의 이전 수치와 변화량, 연결한 작업의 현재 제목 및 상태를 포함합니다. |
+| `web_builds_list` | read | 선택 `game`, `state`, `latest`, `limit`, `after` | 웹 빌드 기록을 id 내림차순으로 기본 50건, 최대 100건 반환합니다. 더 있으면 `next_after`가 붙습니다. 주소는 돌려주지 않고 `has_address`와 `expired`만 알려 줍니다. [web-builds.md](web-builds.md) |
+| `web_build_add` | write | `game`, `name`, `version`, `kind`, `repo`, `commit_sha`, `task_id`, `host`, `changes`, 선택 `address`, `sha256`, `size_bytes`, `expires_at` | 상태 `first`로 한 버전을 기록합니다. 같은 값을 다시 넣으면 `duplicate: true`, 다른 값이면 `web_build_conflict`, 쓰는 중인 주소면 `web_build_address_in_use`입니다. 주소는 저장만 하고 돌려주지 않습니다. 거절 본문은 `/v1`과 같습니다. |
+| `web_build_set_state` | write | `id`, `state` | 상태를 바꿉니다. `down`은 되돌릴 수 없고(`web_build_down`) 주소를 지웁니다. |
 | `milestones_list` | read | optional `project` | Milestones of one project, or of every project when `project` is empty, each with `tasks` counts: `open`, `blocked`, `merged`, `dropped`. Ordered by project, unfinished before finished, then `sort_order` and `id` |
 | `projects_list` | read | none | Every project with `design_lane`/`effective_owner`, status and dates, open task counts by state, and `health` (in_progress, waiting, blocked, done, overdue counts; assignees; top blocked and overdue tasks) with `as_of` |
 | `task_states` | read | none | The twelve states with category, terminal and claimable flags, allowed manual transitions and closure requirements |
@@ -467,6 +470,8 @@ mirror, the readable YouTrack id and URL. Limits are clamped, not rejected:
 below 1 uses the default.
 
 `check_runs_list`는 예외입니다. `limit`을 생략하거나 0을 주면 20건을 조회하고, 1~100 범위를 벗어난 나머지 값은 거절합니다. `number`를 지정하면 1 이상이어야 합니다.
+
+`web_builds_list`도 예외입니다. `limit`을 생략하거나 0을 주면 50건을 조회하고, 1~100 범위를 벗어난 값은 `/v1`처럼 거절합니다.
 
 ## Field ownership
 

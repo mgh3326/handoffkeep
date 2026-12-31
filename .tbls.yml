@@ -341,6 +341,11 @@ comments:
     tableComment: |
       Per-project thresholds and last notified run for check reminders.
       Retention: removed when the rule is turned off.
+  - table: web_builds
+    labels: [source-of-record]
+    tableComment: |
+      The register of web builds: one row per uploaded version of a game, with its commit, task, host and state. A row outlives its page; address is a secret link, set to NULL when the build goes down.
+      Retention: none, rows stay.
   - table: project_milestones
     labels: [source-of-record]
     tableComment: |
@@ -782,6 +787,7 @@ viewpoints:
       - quota_presence
       - check_runs
       - check_run_due
+      - web_builds
       - project_milestones
       - project_owner_events
       - dots_inbox_reads
@@ -830,6 +836,7 @@ viewpoints:
           - quota_presence
           - check_runs
           - check_run_due
+          - web_builds
           - project_milestones
           - project_owner_events
       - name: "Dots and memory"
