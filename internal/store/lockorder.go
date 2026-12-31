@@ -10,9 +10,13 @@ package store
 // Playroom note writers (playroom_notes.go). IngestPlayroomNote takes
 // taskCommentInsertLock first, then reads the task row without locking it and,
 // for a commented note, inserts task_comments and its YouTrack op under that
-// lock; it locks no task row. NotifyPlayroomNotes takes the worker operation
-// lock and updates only playroom_notes rows and notification_outbox. No other
-// writer locks a playroom row, so neither can close a cycle.
+// lock; it locks no task row. A retry of a waiting note takes the same lock,
+// then its one playroom_notes row FOR UPDATE, then does the same.
+// NotifyPlayroomNotes takes the worker operation lock and updates only
+// commented playroom_notes rows and notification_outbox. The retry pass's
+// expiry and last-try updates are single statements on waiting rows that take
+// no other lock. A holder of a playroom row lock never waits for a second one
+// except in such a statement, so none can close a cycle.
 //
 // Web build writers (web_builds.go). AddWebBuild and RenewWebBuild take
 // webBuildWriteLock first, which serializes the previous_id chain and the

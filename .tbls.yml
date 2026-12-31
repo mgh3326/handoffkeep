@@ -349,8 +349,8 @@ comments:
   - table: playroom_notes
     labels: [history-log]
     tableComment: |
-      One row per unauthenticated note fetched from a playroom review page: its id, task, page digest, outcome and comment, when it was noted, fetched and notified. The text and the full page id are in neither; the text is only in the task comment.
-      Retention: none.
+      One row per unauthenticated note fetched from a playroom review page: its id, task, page digest, outcome and comment, when it was noted, fetched, last tried, commented and notified. The full page id is never stored. The text is in the task comment, and in pending_note only while the note waits for its comment.
+      Retention: rows stay; pending_note is cleared when the note stops waiting, at the latest 30 days after its fetch while the worker runs.
   - table: playroom_cursor
     labels: [cursor-checkpoint]
     tableComment: |

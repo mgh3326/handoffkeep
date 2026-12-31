@@ -30,6 +30,9 @@ type fakePlayroomStore struct {
 	notices     []store.PlayroomNoteNotice
 	notifyErr   error
 	readCalls   int
+	retry       store.PlayroomRetry
+	retryErr    error
+	retryCalls  int
 }
 
 func (f *fakePlayroomStore) PlayroomCursor(_ context.Context, origin string) (string, error) {
@@ -80,6 +83,13 @@ func (f *fakePlayroomStore) NotifyPlayroomNotes(_ context.Context, now time.Time
 		return nil, f.notifyErr
 	}
 	return f.notices, nil
+}
+
+func (f *fakePlayroomStore) RetryPlayroomNotes(_ context.Context, now time.Time) (store.PlayroomRetry, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.retryCalls++
+	return f.retry, f.retryErr
 }
 
 func (f *fakePlayroomStore) state() (cursor string, setCalls []string, ingests int) {
@@ -420,5 +430,56 @@ func TestPlayroomNotesLeakInLogsAndErrors(t *testing.T) {
 		if strings.Contains(logs.String(), marker) {
 			t.Fatalf("failure log holds marker %q: %q", marker, logs.String())
 		}
+	}
+}
+
+func TestPlayroomNotesRetryBeforeFetchNeverStopsThePass(t *testing.T) {
+	at := time.Date(2026, 12, 31, 1, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		fake *fakePlayroomStore
+		line string
+	}{
+		{"nothing failed", &fakePlayroomStore{retry: store.PlayroomRetry{Waiting: 3}}, ""},
+		{"tries failed", &fakePlayroomStore{retry: store.PlayroomRetry{Waiting: 3, Failed: 2}},
+			"playroom_notes.retry_failed reason=try commented=0 waiting=3 unsendable=0 secret=0 task_not_found=0 failed=2"},
+		{"retry failed", &fakePlayroomStore{retryErr: errors.New("RETRY-ERROR-TEXT")},
+			"playroom_notes.retry_failed reason=db commented=0 waiting=0 unsendable=0 secret=0 task_not_found=0 failed=0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			var retriedBeforeFetch []int
+			srv := playroomTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				tc.fake.mu.Lock()
+				retriedBeforeFetch = append(retriedBeforeFetch, tc.fake.retryCalls)
+				tc.fake.mu.Unlock()
+				if r.URL.Query().Get("after") == "2" {
+					_, _ = w.Write([]byte(`{"notes":[],"next":"2"}`))
+					return
+				}
+				note := playroomTestNote(t, "fresh", int64(1), "page0123456789abcdef", "text", at)
+				body, _ := json.Marshal(map[string]any{"notes": []json.RawMessage{note}, "next": "2"})
+				_, _ = w.Write(body)
+			})
+			tc.fake.cursor = "1"
+			tc.fake.outcomes = map[string]string{"fresh": store.PlayroomOutcomeWaiting}
+			w := &playroomNotesWorker{store: tc.fake, origin: srv.URL, key: "key-RETRY"}
+			w.pass(t.Context())
+			cursor, _, ingests := tc.fake.state()
+			if cursor != "2" || ingests != 1 || len(retriedBeforeFetch) != 2 || retriedBeforeFetch[0] != 1 {
+				t.Fatalf("cursor=%q ingests=%d retries before fetch=%v", cursor, ingests, retriedBeforeFetch)
+			}
+			out := logs.String()
+			if !strings.Contains(out, "playroom_notes.pass received=1 pages=2 commented=0 waiting=1") {
+				t.Fatalf("log=%q", out)
+			}
+			want := 0
+			if tc.line != "" {
+				want = 1
+			}
+			if strings.Count(out, "playroom_notes.retry_failed") != want || !strings.Contains(out, tc.line) || strings.Contains(out, "RETRY-ERROR-TEXT") {
+				t.Fatalf("log=%q, want %d retry line %q", out, want, tc.line)
+			}
+		})
 	}
 }

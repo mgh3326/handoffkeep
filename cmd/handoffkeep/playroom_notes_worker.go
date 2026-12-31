@@ -32,6 +32,7 @@ type playroomNotesStore interface {
 	PlayroomCursor(context.Context, string) (string, error)
 	SetPlayroomCursor(context.Context, string, string, time.Time) error
 	IngestPlayroomNote(context.Context, []byte, time.Time) (string, error)
+	RetryPlayroomNotes(context.Context, time.Time) (store.PlayroomRetry, error)
 	NotifyPlayroomNotes(context.Context, time.Time) ([]store.PlayroomNoteNotice, error)
 }
 
@@ -102,7 +103,7 @@ type playroomPassCounts struct {
 	received, pages, notices        int
 	commented, noTask, taskNotFound int
 	secret, unsendable, malformed   int
-	invalidID, duplicate            int
+	invalidID, duplicate, waiting   int
 }
 
 func (w *playroomNotesWorker) pass(ctx context.Context) {
@@ -112,6 +113,8 @@ func (w *playroomNotesWorker) pass(ctx context.Context) {
 	now := w.nowUTC()
 	var counts playroomPassCounts
 	failed := ""
+
+	w.retryWaiting(ctx, now)
 
 	cursor, err := w.store.PlayroomCursor(ctx, w.origin)
 	if err != nil {
@@ -158,6 +161,8 @@ func (w *playroomNotesWorker) pass(ctx context.Context) {
 					counts.invalidID++
 				case store.PlayroomOutcomeDuplicate:
 					counts.duplicate++
+				case store.PlayroomOutcomeWaiting:
+					counts.waiting++
 				}
 			}
 			if err := w.store.SetPlayroomCursor(ctx, w.origin, page.next, now); err != nil {
@@ -187,14 +192,29 @@ func (w *playroomNotesWorker) pass(ctx context.Context) {
 		return
 	}
 	if failed != "" {
-		log.Printf("playroom_notes.pass_failed reason=%s received=%d pages=%d commented=%d no_task=%d task_not_found=%d secret=%d unsendable=%d malformed=%d invalid_id=%d duplicate=%d notices=%d",
-			failed, counts.received, counts.pages, counts.commented, counts.noTask, counts.taskNotFound,
+		log.Printf("playroom_notes.pass_failed reason=%s received=%d pages=%d commented=%d waiting=%d no_task=%d task_not_found=%d secret=%d unsendable=%d malformed=%d invalid_id=%d duplicate=%d notices=%d",
+			failed, counts.received, counts.pages, counts.commented, counts.waiting, counts.noTask, counts.taskNotFound,
 			counts.secret, counts.unsendable, counts.malformed, counts.invalidID, counts.duplicate, counts.notices)
 		return
 	}
-	log.Printf("playroom_notes.pass received=%d pages=%d commented=%d no_task=%d task_not_found=%d secret=%d unsendable=%d malformed=%d invalid_id=%d duplicate=%d notices=%d",
-		counts.received, counts.pages, counts.commented, counts.noTask, counts.taskNotFound,
+	log.Printf("playroom_notes.pass received=%d pages=%d commented=%d waiting=%d no_task=%d task_not_found=%d secret=%d unsendable=%d malformed=%d invalid_id=%d duplicate=%d notices=%d",
+		counts.received, counts.pages, counts.commented, counts.waiting, counts.noTask, counts.taskNotFound,
 		counts.secret, counts.unsendable, counts.malformed, counts.invalidID, counts.duplicate, counts.notices)
+}
+
+// retryWaiting tries the notes whose comment was refused for now, before the
+// fetch. Its failure is one log line of counts and never stops the pass.
+func (w *playroomNotesWorker) retryWaiting(ctx context.Context, now time.Time) {
+	retried, err := w.store.RetryPlayroomNotes(ctx, now)
+	if ctx.Err() != nil || (err == nil && retried.Failed == 0) {
+		return
+	}
+	reason := "try"
+	if err != nil {
+		reason = "db"
+	}
+	log.Printf("playroom_notes.retry_failed reason=%s commented=%d waiting=%d unsendable=%d secret=%d task_not_found=%d failed=%d",
+		reason, retried.Commented, retried.Waiting, retried.Unsendable, retried.Secret, retried.TaskNotFound, retried.Failed)
 }
 
 // fetchPage reads one answer of GET /notes?after=<cursor>. The returned

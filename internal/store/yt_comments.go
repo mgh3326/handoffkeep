@@ -202,7 +202,7 @@ func (s *Store) enqueueYTCommentTx(ctx context.Context, tx transaction, c TaskCo
 		if err != nil {
 			return ytwrite.Op{}, false, err
 		}
-		return ytwrite.Op{}, false, ytCommentRefusedTx(c.TaskID, project, "body", fmt.Sprintf("the body cannot be sent: %v", cerr))
+		return ytwrite.Op{}, false, ytCommentRefusedTx(c.TaskID, project, ytCauseBody, fmt.Sprintf("the body cannot be sent: %v", cerr))
 	}
 	op, enqueued, err := s.enqueueYTCommentModeTx(ctx, tx, c)
 	if err == nil && !enqueued && s.ytCommentsModeNow() == YTCommentsOn {
@@ -231,17 +231,39 @@ func (s *Store) enqueueYTCommentTx(ctx context.Context, tx transaction, c TaskCo
 		if readErr != nil {
 			return ytwrite.Op{}, false, readErr
 		}
-		return ytwrite.Op{}, false, ytCommentRefusedTx(c.TaskID, project, "rejected",
+		return ytwrite.Op{}, false, ytCommentRefusedTx(c.TaskID, project, ytCauseRejected,
 			fmt.Sprintf("its YouTrack copy would be rejected (%s)", op.Reason))
 	}
 	return op, enqueued, nil
 }
 
+// The two refusal causes that hold for a comment's whole life: its body cannot
+// be sent, or its YouTrack copy is born rejected. Every other cause names a
+// state that can change.
+const (
+	ytCauseBody     = "body"
+	ytCauseRejected = "rejected"
+)
+
+// YTCommentRefusedError is ErrYTCommentUnsendable with its cause, the fixed
+// token the ytwrite.comment_refused line logs. errors.Is matches the sentinel,
+// and the text is the sentinel's followed by the reason.
+type YTCommentRefusedError struct {
+	Cause  string
+	reason string
+}
+
+func (e *YTCommentRefusedError) Error() string {
+	return ErrYTCommentUnsendable.Error() + ": " + e.reason
+}
+
+func (e *YTCommentRefusedError) Unwrap() error { return ErrYTCommentUnsendable }
+
 // ytCommentRefusedTx logs one refused comment and returns the sentinel error
 // the caller answers: the log line carries no body, only the fixed cause.
 func ytCommentRefusedTx(taskID int64, project, cause, reason string) error {
 	log.Printf("ytwrite.comment_refused task_id=%d project=%q cause=%s", taskID, project, cause)
-	return fmt.Errorf("%w: %s", ErrYTCommentUnsendable, reason)
+	return &YTCommentRefusedError{Cause: cause, reason: reason}
 }
 
 // taskProjectTx reads a task's hk project ("" when it has none): a plain read
