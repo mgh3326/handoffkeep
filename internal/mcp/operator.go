@@ -131,6 +131,7 @@ func registerOperatorTools(s *gmcp.Server, service api.Service, p principal) {
 	registerTaskContextTool(s, o)
 	registerTaskWaitTools(s, o)
 	registerLaneCheckTools(s, o)
+	registerWebBuildTools(s, o)
 }
 
 func readOnlyAnnotations() *gmcp.ToolAnnotations {

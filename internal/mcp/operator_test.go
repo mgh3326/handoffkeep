@@ -256,13 +256,13 @@ func TestToolListAnnotations(t *testing.T) {
 	for _, tool := range result.Tools {
 		annotations[tool.Name] = tool.Annotations
 	}
-	for _, name := range []string{"task_search", "task_show", "task_get", "task_list", "task_comments", "task_events", "changes_since", "decisions_pending", "decisions_history", "operator_attention", "projects_list", "milestones_list", "task_states", "fleet_capacity", "agent_inbox"} {
+	for _, name := range []string{"task_search", "task_show", "task_get", "task_list", "task_comments", "task_events", "changes_since", "decisions_pending", "decisions_history", "operator_attention", "projects_list", "milestones_list", "task_states", "fleet_capacity", "agent_inbox", "web_builds_list"} {
 		a := annotations[name]
 		if a == nil || !a.ReadOnlyHint {
 			t.Errorf("%s is not marked read-only: %+v", name, a)
 		}
 	}
-	for _, name := range []string{"decision_answer", "task_comment", "task_intake", "task_update", "decision_ask", "decision_record", "agent_reply", "agent_send"} {
+	for _, name := range []string{"decision_answer", "task_comment", "task_intake", "task_update", "decision_ask", "decision_record", "agent_reply", "agent_send", "web_build_add", "web_build_set_state"} {
 		a := annotations[name]
 		if a == nil || a.ReadOnlyHint {
 			t.Errorf("%s is not marked as a write: %+v", name, a)
