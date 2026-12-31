@@ -44,6 +44,7 @@ func main() {
 	}
 }
 func run(args []string, out, errout io.Writer) error {
+	remote.ForgetCachedCapabilities()
 	if len(args) == 0 {
 		return errors.New("usage: handoffkeep serve|sync|ledger|since|status|mcp|doc|attach|store-copy|tasks|tickets|decisions|placements|waits|lanes|dots|agents|services|builds|changes|youtrack|version")
 	}

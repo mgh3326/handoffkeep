@@ -24,6 +24,15 @@ var capsCache = struct {
 	flight   map[string]*capabilitiesFlight
 }{byOrigin: map[string]serverCaps{}}
 
+// ForgetCachedCapabilities clears completed answers before a new CLI run.
+// CLI tests reuse listener addresses across runs, while production calls run
+// once per process; an in-progress read is left alone.
+func ForgetCachedCapabilities() {
+	capsCache.Lock()
+	capsCache.byOrigin = map[string]serverCaps{}
+	capsCache.Unlock()
+}
+
 // capabilitiesFlight is one in-progress read of an origin's capabilities,
 // shared by every caller that arrives while it runs. caps, err and retry are
 // written under capsCache's lock before done is closed and read only after.
