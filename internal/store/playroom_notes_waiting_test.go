@@ -94,6 +94,28 @@ func playroomPEM(header, marker string) string {
 	return "-----BEGIN " + header + "-----\n" + marker + strings.Repeat("Ab3d", 12) + "\n" + strings.Repeat("Cd5f", 12) + "\n-----END " + header + "-----"
 }
 
+// Each view the guard reads catches a key the other two miss, or that only it
+// is meant to read. Runs without a database.
+func TestPlayroomSecretViews(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"multi-line key", playroomPEM("RSA PRIVATE KEY", "PEMMARKER"), true},
+		{"key joined by the cleaning", "AKIA" + "\u200e" + "ABCDEFGHIJKLMNOP", true},
+		{"multi-line key with a dropped character", playroomPEM("RSA PRIVATE\u200e KEY", "PEMMARKER"), true},
+		{"plain note", "line one\nline two", false},
+	} {
+		if got := playroomSecret(PlayroomNote{ID: "n1", Page: "page", Item: 1, Text: &c.text}); got != c.want {
+			t.Errorf("%s: secret=%v, want %v", c.name, got, c.want)
+		}
+	}
+	if !playroomSecret(PlayroomNote{ID: "AKIA" + "ABCDEFGHIJKLMNOP", Page: "page", Item: 1}) {
+		t.Error("a key only the rendered body holds passed")
+	}
+}
+
 func playroomCaseGuard(t *testing.T, s *Store) {
 	task := playroomTask(t, s)
 	logs := ytbLog(t)
