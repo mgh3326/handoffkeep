@@ -188,7 +188,7 @@ func playroomCaseRefusalCauses(t *testing.T, s *Store) {
 			// rejected.
 			task := playroomYTTask(t, s, "prej")
 			ytcEnroll(t, s, task)
-			ytcrAnchor(t, s, task, "2-777")
+			ytcrAnchor(t, s, task, "2-778")
 			s.SetYTCommentsMode(YTCommentsCanary)
 			return task
 		}},

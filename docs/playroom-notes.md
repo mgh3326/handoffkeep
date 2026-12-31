@@ -30,7 +30,8 @@ long as the worker is off.
 
 The worker holds the `PlayroomNotesWorkerLock` session lock, so one `serve`
 process fetches at a time. Every minute it first tries the `waiting` notes again
-(see below), then reads pages until an answer has no notes, at most 10 answers a pass, with a 10 second timeout, no redirect
+(see below), then reads pages until an answer has no notes, at most 10 answers
+a pass, with a 10 second timeout, no redirect
 followed and at most 1 MB of body read. Each pass ends with one log line
 (`playroom_notes.pass`, or `playroom_notes.pass_failed` with a fixed reason)
 only when notes came or a step failed, carrying counts by outcome and never
@@ -117,5 +118,6 @@ in the same transaction. The notice says how many notes came on which task,
 that they are unauthenticated opinions, and how to read them
 (`handoffkeep tasks comments <task id>`). It never holds the note text. Only
 `commented` rows count. A note that waited counts from the time it was
-commented, so its 3 minutes run from then. A note on a task that waits for an operator decision
+commented, so its 3 minutes run from then. A note on a task that waits for an
+operator decision
 changes neither the decision request, the wait, nor the task's state.

@@ -60,7 +60,8 @@ const (
 )
 
 var (
-	// ErrPlayroomInvalid is a store-level refusal of a cursor or origin value.
+	// ErrPlayroomInvalid is a store-level refusal of a cursor or origin value,
+	// or a waiting row whose pending_note cannot be read.
 	ErrPlayroomInvalid = errors.New("invalid_playroom_notes")
 	playroomIDRE       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	playroomPageRE     = regexp.MustCompile(`^[A-Za-z0-9._-]{1,256}$`)
