@@ -19,17 +19,19 @@ func TestRestoreSizeLimitBoundary(t *testing.T) {
 	}
 }
 
-// eagainReader fails its first eagain reads with EAGAIN, as a non-blocking
-// read of a FIFO or a file that is not ready does on Darwin, then serves data.
-type eagainReader struct {
-	eagain int
-	data   string
+// notReadyReader fails its first fails reads with errno, as a non-blocking
+// read of a FIFO or a file that is not ready does on Darwin, then serves
+// data.
+type notReadyReader struct {
+	fails int
+	errno syscall.Errno
+	data  string
 }
 
-func (r *eagainReader) Read(p []byte) (int, error) {
-	if r.eagain > 0 {
-		r.eagain--
-		return 0, &fs.PathError{Op: "read", Path: "not-ready", Err: syscall.EAGAIN}
+func (r *notReadyReader) Read(p []byte) (int, error) {
+	if r.fails > 0 {
+		r.fails--
+		return 0, &fs.PathError{Op: "read", Path: "not-ready", Err: r.errno}
 	}
 	if r.data == "" {
 		return 0, io.EOF
@@ -40,19 +42,27 @@ func (r *eagainReader) Read(p []byte) (int, error) {
 }
 
 func TestNotReadyWaiterWaitsForData(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	got, err := io.ReadAll(notReadyWaiter{ctx: ctx, r: &eagainReader{eagain: 3, data: "payload"}})
-	if err != nil || string(got) != "payload" {
-		t.Fatalf("read %q, err %v; want the data after EAGAIN, not the EAGAIN", got, err)
+	for _, errno := range []syscall.Errno{syscall.EAGAIN, syscall.EDEADLK} {
+		t.Run(errno.Error(), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			got, err := io.ReadAll(notReadyWaiter{ctx: ctx, r: &notReadyReader{fails: 3, errno: errno, data: "payload"}})
+			if err != nil || string(got) != "payload" {
+				t.Fatalf("read %q, err %v; want the data after %s, not the error", got, err, errno)
+			}
+		})
 	}
 }
 
 func TestNotReadyWaiterEndsWithReadContext(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-	defer cancel()
-	_, err := io.ReadAll(notReadyWaiter{ctx: ctx, r: &eagainReader{eagain: 1 << 30, data: "never"}})
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err %v; want the read context's deadline, so the caller times out", err)
+	for _, errno := range []syscall.Errno{syscall.EAGAIN, syscall.EDEADLK} {
+		t.Run(errno.Error(), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+			defer cancel()
+			_, err := io.ReadAll(notReadyWaiter{ctx: ctx, r: &notReadyReader{fails: 1 << 30, errno: errno, data: "never"}})
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("err %v; want the read context's deadline, so the caller times out", err)
+			}
+		})
 	}
 }

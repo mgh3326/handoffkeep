@@ -120,9 +120,39 @@ type runner struct {
 	api  API
 	opts Options
 	now  func() time.Time
+	// ready is the run's not-ready wait budget; readFile and verify are the
+	// file reads it guards. Tests replace any of them; prepare fills the
+	// production defaults.
+	ready    *readyWait
+	readFile func(string) ([]byte, error)
+	verify   func(string, int64, string) (bool, error)
+}
+
+// prepare fills the runner's injectable seams with their production
+// defaults.
+func (r *runner) prepare() {
+	if r.now == nil {
+		r.now = func() time.Time { return time.Now().UTC() }
+	}
+	if r.ready == nil {
+		r.ready = &readyWait{}
+	}
+	if r.ready.now == nil {
+		r.ready.now = r.now
+	}
+	if r.ready.sleep == nil {
+		r.ready.sleep = sleepContext
+	}
+	if r.readFile == nil {
+		r.readFile = os.ReadFile
+	}
+	if r.verify == nil {
+		r.verify = verifyFile
+	}
 }
 
 func (r *runner) run(ctx context.Context) (Summary, error) {
+	r.prepare()
 	sum := Summary{DryRun: !r.opts.Apply, Failed: []Failure{}}
 	if err := checkRoot(r.opts.Root); err != nil {
 		return sum, err
@@ -185,7 +215,7 @@ func (r *runner) one(ctx context.Context, c client.ArchiveCandidate, sum *Summar
 		sum.AlreadyPresent++
 		log.Printf("attachment_archive.already_present sha256=%s task_id=%d path=%q", c.SHA256, c.TaskID, rel)
 	}
-	if err := r.writeManifests(c, rel); err != nil {
+	if err := r.writeManifests(ctx, c, rel); err != nil {
 		r.fail(sum, c, &stageError{ReasonManifestFailed, "attachment_archive.manifest_failed", err})
 		return
 	}
@@ -208,7 +238,7 @@ func (r *runner) stage(ctx context.Context, c client.ArchiveCandidate, abs strin
 	case err == nil && !fi.Mode().IsRegular():
 		return "", &stageError{ReasonFileMismatch, "attachment_archive.verify_failed", fmt.Errorf("%s is not a regular file", abs)}
 	case err == nil:
-		ok, err := verifyFile(abs, c.SizeBytes, c.SHA256)
+		ok, err := r.verifyCopy(ctx, abs, c.SizeBytes, c.SHA256)
 		if err != nil {
 			return "", &stageError{ReasonWriteFailed, "attachment_archive.write_failed", err}
 		}
@@ -273,7 +303,7 @@ func (r *runner) copyAndVerify(ctx context.Context, c client.ArchiveCandidate, a
 		os.Remove(tmpName)
 		return &stageError{ReasonWriteFailed, "attachment_archive.write_failed", err}
 	}
-	ok, err := verifyFile(abs, c.SizeBytes, c.SHA256)
+	ok, err := r.verifyCopy(ctx, abs, c.SizeBytes, c.SHA256)
 	if err == nil && ok {
 		return nil
 	}
@@ -284,9 +314,22 @@ func (r *runner) copyAndVerify(ctx context.Context, c client.ArchiveCandidate, a
 	return &stageError{ReasonVerifyFailed, "attachment_archive.verify_failed", err}
 }
 
+// verifyCopy reads the stored copy at abs and reports whether its size and
+// sha match the candidate. A read that answers not-ready is done again from
+// the start within the run's wait budget; every other answer is final.
+func (r *runner) verifyCopy(ctx context.Context, abs string, size int64, sha string) (bool, error) {
+	ok := false
+	err := r.ready.call(ctx, abs, func() error {
+		var err error
+		ok, err = r.verify(abs, size, sha)
+		return err
+	})
+	return ok, err
+}
+
 // writeManifests upserts the stored location into the manifest of the storage
 // task and of every other task that refers to the sha.
-func (r *runner) writeManifests(c client.ArchiveCandidate, rel string) error {
+func (r *runner) writeManifests(ctx context.Context, c client.ArchiveCandidate, rel string) error {
 	ids := []int64{c.TaskID}
 	seen := map[int64]bool{c.TaskID: true}
 	for _, t := range c.Tasks {
@@ -306,7 +349,7 @@ func (r *runner) writeManifests(c client.ArchiveCandidate, rel string) error {
 	}
 	for _, id := range ids {
 		dir := filepath.Join(r.opts.Root, filepath.FromSlash(taskDir(id)))
-		if err := upsertManifest(dir, entry); err != nil {
+		if err := r.upsertManifest(ctx, dir, entry); err != nil {
 			return err
 		}
 		log.Printf("attachment_archive.manifest_written task_id=%d sha256=%s path=%q", id, c.SHA256, rel)
