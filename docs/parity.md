@@ -18,7 +18,7 @@ Baseline: `handoffkeep@64942ff`, the commit this matrix was taken from.
 | Thing counted | Count at 64942ff | Now |
 | --- | --- | --- |
 | Console write routes | 14: 7 JSON routes in `internal/ui/api.go`, 7 HTML form routes in `internal/ui/ui.go` | 14 (unchanged) |
-| MCP tool definitions | 22: 21 exposed on HTTP `/mcp`, 12 on stdio (the operator/meta tools are HTTP-only; `attachment_put_from_path` is stdio-only) | 46 exposed on HTTP `/mcp` and 14 on stdio, counted by listing registered tools with MCP `ListTools`; HTTP includes operator and dots tools, and `attachment_put_from_path` is stdio-only |
+| MCP tool definitions | 22: 21 exposed on HTTP `/mcp`, 12 on stdio (the operator/meta tools are HTTP-only; `attachment_put_from_path` is stdio-only) | 52 exposed on HTTP `/mcp` and 14 on stdio, counted by listing registered tools with MCP `ListTools`; HTTP includes operator and dots tools, and `attachment_put_from_path` is stdio-only |
 | `/v1` write registrations | 81 method-scoped write registrations, plus two method-agnostic handlers that also accept writes: `/v1/checkpoints`, `/v1/documents/{key}` (the rows below cover the user-facing capabilities) | 81 (unchanged) |
 
 Legend: **—** means the surface has no path for that capability. **ui.write** is
@@ -78,6 +78,7 @@ battery-spawn writes refuse them.
 | Projects | Create a project / edit project metadata (the create answer carries `youtrack`: `mapped` when the exact `youtrack_projects` row has a project id and short name, else `unmapped`, also when `created` is false; `tasks projects add` prints it and warns on stderr when unmapped) | — | — | POST /v1/tasks/projects, PUT/PATCH /v1/tasks/projects/{project}/metadata | tasks projects add, tasks project-status | — | bearer | project row; task_events for a task move | Set again | cmd/handoffkeep/project_test.go, internal/api/task_project_test.go |
 | Projects | Set the design-lane owner | — | — | PUT /v1/tasks/projects/{project}/owner | tasks owner --set, tasks owner --clear | — | bearer | project owner row; note | Set again or clear | internal/api/project_owner_test.go, cmd/handoffkeep/project_owner_test.go |
 | Projects | 점검 실행 기록과 주기 | — | — | GET/POST /v1/check-runs, GET/PUT /v1/check-runs/{number}, GET/PUT /v1/check-runs/due | tasks check-run add, replace, show, due, tasks check-runs | check_runs_list | bearer | check_runs, check_run_due | replace, due --off | internal/api/check_runs_test.go, cmd/handoffkeep/check_runs_test.go, internal/mcp/check_runs_test.go |
+| Projects | 게임 웹 빌드 기록 | — | — | POST/GET /v1/web-builds, GET /v1/web-builds/{id}, PUT /v1/web-builds/{id}/state, PUT /v1/web-builds/{id}/address | builds add, state, renew, list, show | web_builds_list, web_build_add, web_build_set_state (no renew) | bearer; MCP bearer/Access | web_builds rows (created_by, updated_by) | State may be set again, except out of down | internal/api/web_builds_test.go, cmd/handoffkeep/web_builds_test.go, internal/mcp/web_builds_test.go |
 | Projects | Milestones (create; patch name, description, order; list with task counts; set on a task; filter tasks by milestone and file into one) | — | — | POST /v1/milestones, PATCH /v1/milestones/{milestone}, GET /v1/milestones, GET /v1/tasks?milestone=, POST /v1/tasks/{id}/milestone, POST /v1/tasks (milestone_id) | tasks milestone, tasks milestones, tasks add --milestone, tasks list --milestone | milestones_list, task_list (milestone_id) | bearer | milestone row; task_events for the task link | Patch again; set again or clear (--clear) | internal/api/model_test.go, cmd/handoffkeep/task_model_test.go, internal/mcp/milestones_test.go |
 | Projects | Areas | — | — | GET /v1/task-areas, POST /v1/tasks/{id}/area | tasks areas, tasks set-area | — | bearer | task_events field=area | Set again | internal/api/task_area_test.go |
 | Views | Saved searches and views | — | — | — | — | — | — | — | — | — |
@@ -169,6 +170,9 @@ because that path has an authenticated principal.
 | task_intake | write | HTTP | Task create |
 | projects_list | read | HTTP | Projects read |
 | check_runs_list | read | HTTP | 프로젝트 점검 실행 기록, 이전 수치와 차이, 관련 작업의 현재 제목 및 상태 |
+| web_builds_list | read | HTTP | 웹 빌드 기록. 주소는 돌려주지 않음 (hk 12134) |
+| web_build_add | write | HTTP | 올린 웹 빌드 한 버전을 기록 (hk 12134) |
+| web_build_set_state | write | HTTP | 웹 빌드 상태 변경; down은 마지막 상태 (hk 12134) |
 | milestones_list | read | HTTP | Milestones of a project with task counts (open, blocked, merged, dropped) |
 | task_states | read | HTTP | State machine |
 | agent_assignments | read | HTTP | Agent assignments: service open requests and claimed open tasks |
