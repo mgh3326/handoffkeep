@@ -121,7 +121,7 @@
 }
 
 .wb-links a,
-.wb-older-toggle,
+.wb-secondary,
 .wb-open {
   display: inline-flex;
   align-items: center;
@@ -131,17 +131,44 @@
 
 .wb-links a { overflow-wrap: anywhere; }
 
+/* 해 보기 is the card's one filled button; every other button is outlined. */
 .wb-open,
-.wb-older-toggle {
+.wb-secondary {
   align-self: flex-start;
   padding: var(--hk-space-2) var(--hk-space-3);
   border: var(--hk-border-width) solid var(--hk-border-control);
   border-radius: var(--hk-radius-control, 6px);
-  background: var(--hk-action-bg);
-  color: var(--hk-action-fg);
   font: inherit;
   font-weight: var(--hk-weight-strong);
   text-decoration: none;
+}
+
+.wb-open {
+  background: var(--hk-action-bg);
+  color: var(--hk-action-fg);
+}
+
+.wb-secondary {
+  background: transparent;
+  color: var(--hk-text-primary);
+}
+
+/* The card's buttons share one row when they fit; wider ones wrap. */
+.wb-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hk-space-2) var(--hk-space-3);
+  min-width: 0;
+}
+
+/* The older rows open below the buttons, at the card's full width. */
+.wb-older-block {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--hk-space-2);
+  min-width: 0;
 }
 
 .wb-older {

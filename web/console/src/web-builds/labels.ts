@@ -31,10 +31,10 @@ export function expiryText(build: WebBuild): string | null {
   return day ? `기한 ${Number(day[1])}월 ${Number(day[2])}일까지` : null;
 }
 
-/** The line for a row with no address: 내림, the word the page uses for a row
- * that cannot be opened. */
-export function closedText(build: WebBuild): string | null {
-  return build.has_address ? null : "내림";
+/** The line for a row that is not down and has no address: 주소 없음. A down
+ * row says 내림 in its state badge only, so it gets no line here. */
+export function noAddressText(build: WebBuild): string | null {
+  return build.has_address || build.state === "down" ? null : "주소 없음";
 }
 
 /** The short form of a commit, as the page shows it. */
