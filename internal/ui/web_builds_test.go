@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -49,7 +50,7 @@ func TestWebBuildOpenNotFoundForMalformedIDs(t *testing.T) {
 	}
 }
 
-func TestWebBuildOpenOutcomeReadsOnlyTheFlags(t *testing.T) {
+func TestWebBuildOpenOutcomeChecksDownThenNoAddressThenExpired(t *testing.T) {
 	past := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	cases := []struct {
 		name string
@@ -59,8 +60,11 @@ func TestWebBuildOpenOutcomeReadsOnlyTheFlags(t *testing.T) {
 		{"open with an expiry ahead", store.WebBuild{HasAddress: true, Address: webBuildTestAddress, State: store.WebBuildStateFirst}, webBuildOpenRedirect},
 		{"open with no expiry", store.WebBuild{HasAddress: true, Address: webBuildTestAddress, State: "done"}, webBuildOpenRedirect},
 		{"expired", store.WebBuild{HasAddress: true, Address: webBuildTestAddress, Expired: true, ExpiresAt: &past, State: "your_turn"}, webBuildOpenGoneExpired},
-		{"down", store.WebBuild{HasAddress: false, State: store.WebBuildStateDown}, webBuildOpenGoneDown},
-		{"no address", store.WebBuild{HasAddress: false, State: "done"}, webBuildOpenGoneDown},
+		{"down", store.WebBuild{HasAddress: true, Address: webBuildTestAddress, State: store.WebBuildStateDown}, webBuildOpenGoneDown},
+		{"down with no address", store.WebBuild{HasAddress: false, State: store.WebBuildStateDown}, webBuildOpenGoneDown},
+		{"no address", store.WebBuild{HasAddress: false, State: "done"}, webBuildOpenGoneNoAddress},
+		{"no address and expired", store.WebBuild{HasAddress: false, Expired: true, ExpiresAt: &past, State: "done"}, webBuildOpenGoneNoAddress},
+		{"down and expired", store.WebBuild{HasAddress: true, Address: webBuildTestAddress, Expired: true, ExpiresAt: &past, State: store.WebBuildStateDown}, webBuildOpenGoneDown},
 	}
 	for _, c := range cases {
 		if got := webBuildOpenDecision(c.b); got != c.want {
@@ -97,8 +101,10 @@ func TestWebBuildGonePagesSayWhichAndHoldNoAddress(t *testing.T) {
 		text string
 	}{
 		{"down", store.WebBuild{State: store.WebBuildStateDown}, "내려간 웹 빌드입니다"},
+		{"no address", store.WebBuild{HasAddress: false, State: "done"}, "주소가 없는 웹 빌드입니다"},
 		{"expired", store.WebBuild{HasAddress: true, Address: webBuildTestAddress, Expired: true, ExpiresAt: &past, State: "done"}, "기한이 지난 웹 빌드입니다"},
 	}
+	others := []string{"내려간 웹 빌드입니다", "주소가 없는 웹 빌드입니다", "기한이 지난 웹 빌드입니다"}
 	for _, c := range cases {
 		rec := httptest.NewRecorder()
 		writeWebBuildOpen(rec, c.b)
@@ -108,6 +114,11 @@ func TestWebBuildGonePagesSayWhichAndHoldNoAddress(t *testing.T) {
 		body := rec.Body.String()
 		if !strings.Contains(body, c.text) {
 			t.Fatalf("%s: body lacks %q", c.name, c.text)
+		}
+		for _, other := range others {
+			if other != c.text && strings.Contains(body, other) {
+				t.Fatalf("%s: body carries the words of another page: %q", c.name, other)
+			}
 		}
 		if strings.Contains(body, "https://") || strings.Contains(body, "marker-7f3a9c") {
 			t.Fatalf("%s: 410 page carries an address", c.name)
@@ -269,5 +280,61 @@ func TestWebBuildOpenAnswersLogNoAddress(t *testing.T) {
 	writeWebBuildOpen(httptest.NewRecorder(), store.WebBuild{State: store.WebBuildStateDown})
 	if strings.Contains(buf.String(), "marker-7f3a9c") || strings.Contains(buf.String(), "https://") {
 		t.Fatalf("log carries an address: %q", buf.String())
+	}
+}
+
+// The open route's own log line for a failed read: a store error is forced
+// through webBuildOpenRead, even though that read returned an address. The line
+// must name the failure and the id's label, and never the address.
+func TestWebBuildOpenLogsTheFailureWithoutTheAddress(t *testing.T) {
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
+	h := &Handler{webBuildOpenRead: func(context.Context, int64, time.Time) (store.WebBuild, error) {
+		return store.WebBuild{HasAddress: true, Address: webBuildTestAddress}, errors.New("made-up store failure")
+	}}
+	rec := httptest.NewRecorder()
+	h.webBuildOpen(rec, httptest.NewRequest(http.MethodGet, "/ui/web-builds/42/open", nil), operator, "42/open")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status=%d, want 500", rec.Code)
+	}
+	line := buf.String()
+	if !strings.Contains(line, "ui.web_build_open_failed") {
+		t.Fatalf("no failure line: %q", line)
+	}
+	if strings.Contains(line, "marker-7f3a9c") || strings.Contains(line, "https://") {
+		t.Fatalf("failure line carries an address: %q", line)
+	}
+	if strings.Contains(rec.Body.String(), "marker-7f3a9c") || rec.Header().Get("Location") != "" {
+		t.Fatalf("failure answer carries an address or a Location")
+	}
+}
+
+// With more games than the newest-row list shows, the answer still has no
+// cursor: the list is not paged.
+func TestWebBuildLatestListAnswersNoCursorPastTheGameLimit(t *testing.T) {
+	h, st := webBuildFixture(t)
+	now := time.Now().UTC()
+	for i := 0; i <= webBuildLatestLimit; i++ {
+		game := "game-" + strconv.Itoa(100+i)
+		if _, err := st.AddWebBuild(context.Background(), madeUpWebBuildInput(t, st, game, "1.0", ""), "tester", now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := httptest.NewRecorder()
+	h.webBuildsList(rec, httptest.NewRequest(http.MethodGet, "/ui/api/web-builds", nil), operator)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var got webBuildsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Builds) != webBuildLatestLimit || got.NextAfter != nil {
+		t.Fatalf("latest answer: %d rows, next_after=%v; want %d rows and next_after null", len(got.Builds), got.NextAfter, webBuildLatestLimit)
+	}
+	if !strings.Contains(rec.Body.String(), `"next_after":null`) {
+		t.Fatalf("next_after is not the JSON null: %s", rec.Body.String())
 	}
 }

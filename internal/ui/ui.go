@@ -84,6 +84,9 @@ type Handler struct {
 	// boardNow is the request-timing clock for board task reads; nil reads
 	// time.Now. Tests inject a deterministic clock.
 	boardNow func() time.Time
+	// webBuildOpenRead overrides the one address read the web build open route
+	// makes; nil reads the store. Tests inject a store error to check the log.
+	webBuildOpenRead func(ctx context.Context, id int64, now time.Time) (store.WebBuild, error)
 }
 
 // readBuildInfo is a variable so tests can stamp or unstamp build info.

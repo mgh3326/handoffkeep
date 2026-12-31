@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
@@ -53,7 +54,8 @@ func (h *Handler) webBuildsList(w http.ResponseWriter, r *http.Request, identity
 	now := time.Now().UTC()
 	q := r.URL.Query()
 	filter := store.WebBuildFilter{Latest: true, Limit: webBuildLatestLimit}
-	if q.Has("game") {
+	perGame := q.Has("game")
+	if perGame {
 		game := q.Get("game")
 		after, err := parseWebBuildAfter(q.Get("after"))
 		if game == "" || err != nil {
@@ -67,7 +69,13 @@ func (h *Handler) webBuildsList(w http.ResponseWriter, r *http.Request, identity
 		readFailed(w, r, err)
 		return
 	}
-	writeBoardJSON(w, webBuildsResponse{AsOf: now, Builds: webBuildRows(page.Builds), NextAfter: page.NextAfter})
+	// The newest-row list is not paged: it lists webBuildLatestLimit games and
+	// never answers a cursor, even when the store finds a game past the limit.
+	next := page.NextAfter
+	if !perGame {
+		next = nil
+	}
+	writeBoardJSON(w, webBuildsResponse{AsOf: now, Builds: webBuildRows(page.Builds), NextAfter: next})
 }
 
 // parseWebBuildAfter reads the ?after= cursor: empty is the first page.
@@ -83,35 +91,52 @@ func parseWebBuildAfter(raw string) (int64, error) {
 }
 
 // webBuildOpenOutcome says what the open route answers for a row. It reads
-// only the row's flags, never its address. A row with no address is down, as
-// the store drops the address when a row goes down.
+// only the row's flags, never its address.
 type webBuildOpenOutcome int
 
 const (
 	webBuildOpenRedirect webBuildOpenOutcome = iota
 	webBuildOpenGoneDown
+	webBuildOpenGoneNoAddress
 	webBuildOpenGoneExpired
 )
 
+// webBuildOpenDecision checks in this order: down, no address, expired. A down
+// row is answered as down even when it has no address, because the page says
+// 내림 for that state alone.
 func webBuildOpenDecision(b store.WebBuild) webBuildOpenOutcome {
 	switch {
-	case !b.HasAddress || b.State == store.WebBuildStateDown:
+	case b.State == store.WebBuildStateDown:
 		return webBuildOpenGoneDown
+	case !b.HasAddress:
+		return webBuildOpenGoneNoAddress
 	case b.Expired:
 		return webBuildOpenGoneExpired
 	}
 	return webBuildOpenRedirect
 }
 
-// webBuildGonePages are the two small 410 pages. They hold no address and no
-// id, only the words that say which of the two it is.
+// webBuildGonePages are the three small 410 pages. Each holds no address and no
+// id, only the words that say which of the three it is.
 var webBuildGonePages = map[webBuildOpenOutcome]string{
 	webBuildOpenGoneDown: `<!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>내림 · 웹 빌드</title></head>
-<body><main><h1>내려간 웹 빌드입니다</h1><p>이 웹 빌드는 내림 상태이거나 열 주소가 없어 열 수 없습니다.</p><p><a href="/ui/web-builds">웹 빌드 목록으로 돌아가기</a></p></main></body></html>`,
+<body><main><h1>내려간 웹 빌드입니다</h1><p>이 웹 빌드는 내림 상태라 열 수 없습니다.</p><p><a href="/ui/web-builds">웹 빌드 목록으로 돌아가기</a></p></main></body></html>`,
+	webBuildOpenGoneNoAddress: `<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>주소 없음 · 웹 빌드</title></head>
+<body><main><h1>주소가 없는 웹 빌드입니다</h1><p>이 웹 빌드에는 열 주소가 없어 열 수 없습니다.</p><p><a href="/ui/web-builds">웹 빌드 목록으로 돌아가기</a></p></main></body></html>`,
 	webBuildOpenGoneExpired: `<!DOCTYPE html>
 <html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>기한 지남 · 웹 빌드</title></head>
 <body><main><h1>기한이 지난 웹 빌드입니다</h1><p>이 웹 빌드는 올려 둔 기한이 지나 열 수 없습니다.</p><p><a href="/ui/web-builds">웹 빌드 목록으로 돌아가기</a></p></main></body></html>`,
+}
+
+// readWebBuildOpen is the one address read the open route makes. Tests replace
+// it with webBuildOpenRead to force a store error; nil reads the store.
+func (h *Handler) readWebBuildOpen(ctx context.Context, id int64, now time.Time) (store.WebBuild, error) {
+	if h.webBuildOpenRead != nil {
+		return h.webBuildOpenRead(ctx, id, now)
+	}
+	return h.store.WebBuildWithAddress(ctx, id, now)
 }
 
 // webBuildOpen answers GET /ui/web-builds/{id}/open for a signed-in person: a
@@ -133,7 +158,7 @@ func (h *Handler) webBuildOpen(w http.ResponseWriter, r *http.Request, identity 
 		http.NotFound(w, r)
 		return
 	}
-	build, err := h.store.WebBuildWithAddress(r.Context(), id, time.Now().UTC())
+	build, err := h.readWebBuildOpen(r.Context(), id, time.Now().UTC())
 	if errors.Is(err, store.ErrWebBuildNotFound) {
 		http.NotFound(w, r)
 		return
