@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { WebBuildsPage } from "./WebBuildsPage";
 import { parseWebBuilds } from "./api";
 import { expiryText } from "./labels";
@@ -28,6 +28,11 @@ function build(over: Partial<WebBuild> = {}): WebBuild {
     updated_by: "tester",
     ...over,
   };
+}
+
+/** The version of each row in a list, in the order the list shows them. */
+function versionsIn(list: HTMLElement): string[] {
+  return within(list).getAllByRole("listitem").map((item) => item.querySelector(".wb-version")?.textContent ?? "");
 }
 
 function listing(builds: WebBuild[]) {
@@ -117,10 +122,19 @@ describe("web build page: the open button", () => {
     expect(within(list).getByText("기한 지남")).toBeTruthy();
   });
 
-  it("is absent for a down row, and the card says 내림", async () => {
+  it("is absent for a down row, and the card says 내림 exactly once, in its state badge", async () => {
     const list = await renderWith([build({ state: "down", has_address: false })]);
     expect(within(list).queryByRole("link", { name: /해 보기/ })).toBeNull();
-    expect(within(list).getAllByText("내림").length).toBeGreaterThan(0);
+    expect(within(list).getAllByText("내림")).toHaveLength(1);
+    expect(within(list).queryByText("주소 없음")).toBeNull();
+    expect(within(list).getByText("내림").classList.contains("wb-state")).toBe(true);
+  });
+
+  it("says 주소 없음 for a row that is not down and has no address, and has no 해 보기", async () => {
+    const list = await renderWith([build({ state: "fixing", has_address: false })]);
+    expect(within(list).getByText("주소 없음")).toBeTruthy();
+    expect(within(list).queryByRole("link", { name: /해 보기/ })).toBeNull();
+    expect(within(list).queryByText("내림")).toBeNull();
   });
 
   it("opens in a new tab with a screen-reader note", async () => {
@@ -175,6 +189,75 @@ describe("web build page: older versions", () => {
     expect(await within(list).findByText(/이전 버전을 불러오지 못했습니다/)).toBeTruthy();
     fireEvent.click(within(list).getByRole("button", { name: "다시 시도" }));
     expect(await within(list).findByText("이전 버전이 없습니다.")).toBeTruthy();
+  });
+});
+
+describe("web build page: older versions, pages and notes", () => {
+  it("shows an older row's expiry and 주소 없음 as the card does, and no 해 보기 for it", async () => {
+    stubFetch((url) => {
+      if (url === "/ui/api/web-builds") return listing([build({ previous_id: 9 })]);
+      return new Response(
+        JSON.stringify({
+          as_of: "2026-12-31T00:00:00Z",
+          next_after: null,
+          builds: [build({ id: 9, state: "fixing", has_address: false, expires_at: "2027-01-07T00:00:00Z", previous_id: undefined })],
+        }),
+      );
+    });
+    render(<WebBuildsPage />);
+    const list = await screen.findByRole("list");
+    fireEvent.click(within(list).getByRole("button", { name: "이전 버전 보기" }));
+    const older = await within(list).findByRole("list", { name: "Made-up game 이전 버전" });
+    expect(within(older).getByText("기한 1월 7일까지")).toBeTruthy();
+    expect(within(older).getByText("주소 없음")).toBeTruthy();
+    expect(within(older).queryByRole("link", { name: /해 보기/ })).toBeNull();
+  });
+
+  it("reads the second page on 더 보기: every row once, in order", async () => {
+    const page = (builds: WebBuild[], next: number | null) =>
+      new Response(JSON.stringify({ as_of: "2026-12-31T00:00:00Z", builds, next_after: next }));
+    const fetchMock = stubFetch((url) => {
+      if (url === "/ui/api/web-builds") return listing([build({ id: 10, previous_id: 9 })]);
+      if (url.endsWith("&after=8")) return page([build({ id: 7, version: "0.7" }), build({ id: 6, version: "0.6" })], null);
+      return page([build({ id: 10 }), build({ id: 9, version: "0.9" }), build({ id: 8, version: "0.8" })], 8);
+    });
+    render(<WebBuildsPage />);
+    const list = await screen.findByRole("list");
+    fireEvent.click(within(list).getByRole("button", { name: "이전 버전 보기" }));
+    let older = await within(list).findByRole("list", { name: "Made-up game 이전 버전" });
+    expect(versionsIn(older)).toEqual(["0.9", "0.8"]);
+    fireEvent.click(within(list).getByRole("button", { name: "더 보기" }));
+    older = await within(list).findByRole("list", { name: "Made-up game 이전 버전" });
+    await waitFor(() => expect(versionsIn(older)).toEqual(["0.9", "0.8", "0.7", "0.6"]));
+    expect(fetchMock).toHaveBeenLastCalledWith("/ui/api/web-builds?game=made-up-game&after=8");
+    expect(within(list).queryByRole("button", { name: "더 보기" })).toBeNull();
+  });
+
+  it("keeps the rows already shown when a further page fails, and retries that page", async () => {
+    let further = 0;
+    const page = (builds: WebBuild[], next: number | null) =>
+      new Response(JSON.stringify({ as_of: "2026-12-31T00:00:00Z", builds, next_after: next }));
+    stubFetch((url) => {
+      if (url === "/ui/api/web-builds") return listing([build({ id: 10, previous_id: 9 })]);
+      if (url.endsWith("&after=8")) {
+        further += 1;
+        if (further === 1) return new Response("", { status: 503 });
+        return page([build({ id: 7, version: "0.7" })], null);
+      }
+      return page([build({ id: 10 }), build({ id: 9, version: "0.9" }), build({ id: 8, version: "0.8" })], 8);
+    });
+    render(<WebBuildsPage />);
+    const list = await screen.findByRole("list");
+    fireEvent.click(within(list).getByRole("button", { name: "이전 버전 보기" }));
+    await within(list).findByRole("list", { name: "Made-up game 이전 버전" });
+    fireEvent.click(within(list).getByRole("button", { name: "더 보기" }));
+    expect(await within(list).findByText(/이전 버전을 불러오지 못했습니다/)).toBeTruthy();
+    const older = within(list).getByRole("list", { name: "Made-up game 이전 버전" });
+    expect(versionsIn(older)).toEqual(["0.9", "0.8"]);
+    fireEvent.click(within(list).getByRole("button", { name: "다시 시도" }));
+    await waitFor(() => expect(versionsIn(within(list).getByRole("list", { name: "Made-up game 이전 버전" }))).toEqual(["0.9", "0.8", "0.7"]));
+    expect(within(list).queryByText(/이전 버전을 불러오지 못했습니다/)).toBeNull();
+    expect(further).toBe(2);
   });
 });
 

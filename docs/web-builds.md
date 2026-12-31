@@ -88,20 +88,24 @@ name, version, kind, state, the one line of changes, upload date, expiry, the
 hk task (a link to `/ui/tasks/{id}`), and the repo and short commit (a link to
 the commit on GitHub). State is written as a word; 볼 차례 also has a heavier
 border. 해 보기 opens the row's address in a new tab through
-`/ui/web-builds/{id}/open`. A row that is down, has no address or is past its
-expiry has no 해 보기; its card says 내림 or 기한 지남.
+`/ui/web-builds/{id}/open`; it is the card's one filled button. A row that is
+down (state 내림, shown once in its state badge), has no address (not down: the
+card says 주소 없음) or is past its expiry (기한 지남) has no 해 보기.
 
 The open route answers, for a signed-in person, `303` to the address with
-`Referrer-Policy: no-referrer` and `Cache-Control: no-store`. A row that is down
-or has no address, or is expired, gets a short Korean `410` page with no
-address in it. An unknown id is `404`. The log label for the route is the
+`Referrer-Policy: no-referrer` and `Cache-Control: no-store`. The checks run in
+this order: down, no address, expired. Each gets its own short Korean `410`
+page with no address in it. An unknown id is `404`. The log label for the route is the
 pattern `/ui/web-builds/{id}/open`; no log line holds the address.
 
 The page reads `GET /ui/api/web-builds` (each game's newest row, at most 100)
 and `GET /ui/api/web-builds?game=<game>&after=<id>` (that game's rows, 50 by
-default, `next_after` when there are more). Both carry `has_address` and never
-the address. A card whose newest row has a `previous_id` shows 이전 버전 보기;
-its older rows load on tap. A service identity gets `403` on all three routes.
+default, `next_after` when there are more). The newest-row answer is never
+paged: `next_after` is always null there. Both carry `has_address` and never
+the address. A card whose newest row has a `previous_id` shows 이전 버전 보기
+beside 해 보기; its older rows open below the buttons, a page at a time, with
+더 보기 for the next page. A page that fails keeps the rows already shown and
+offers 다시 시도 for that page. A service identity gets `403` on all three routes.
 
 ## Example
 

@@ -71,7 +71,8 @@ export async function loadWebBuilds(): Promise<WebBuildsResponse> {
   return parseWebBuilds(await getJSON<unknown>("/ui/api/web-builds"));
 }
 
-/** One game's rows, newest first, the first page. */
-export async function loadWebBuildGame(game: string): Promise<WebBuildGameResponse> {
-  return parseWebBuildGame(await getJSON<unknown>(`/ui/api/web-builds?game=${encodeURIComponent(game)}`));
+/** One game's rows, newest first: the first page, or the page after `after`. */
+export async function loadWebBuildGame(game: string, after?: number): Promise<WebBuildGameResponse> {
+  const cursor = after === undefined ? "" : `&after=${after}`;
+  return parseWebBuildGame(await getJSON<unknown>(`/ui/api/web-builds?game=${encodeURIComponent(game)}${cursor}`));
 }
