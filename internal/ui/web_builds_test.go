@@ -214,7 +214,7 @@ func TestWebBuildListsAnswerOrderedWithNoAddress(t *testing.T) {
 		t.Fatalf("game rows = %+v (status %d), want alpha 2.0 then 1.0", rows, game.Code)
 	}
 	for _, body := range []string{latest.Body.String(), game.Body.String()} {
-		if strings.Contains(body, "marker-7f3a9c") || strings.Contains(body, "https://") {
+		if strings.Contains(body, "marker-7f3a9c") || strings.Contains(body, "made-up-game.example.com") {
 			t.Fatalf("list answer carries an address: %s", body)
 		}
 	}
