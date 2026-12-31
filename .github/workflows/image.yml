@@ -72,8 +72,36 @@ jobs:
           serve_out=$(timeout 60 docker run --rm handoffkeep:ci serve 2>&1 || true)
           echo "$serve_out"
           echo "$serve_out" | grep -q 'HANDOFFKEEP_DB_URL and HANDOFFKEEP_AUTH_FILE are required'
-      - name: Build and push multi-arch image to GHCR
+      # The first push may fail with "blob unknown to registry": the registry
+      # sometimes does not know a layer that was just uploaded (hk 12173). So
+      # the push step is allowed to fail (its outcome, not its conclusion,
+      # decides the retry: continue-on-error makes the conclusion success),
+      # waits 30 seconds, and the same push runs once more. A second failure
+      # fails the job. Both push steps take the same inputs; the test in
+      # tests/image_pipeline_test.go compares them.
+      - id: push
+        name: Build and push multi-arch image to GHCR
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ github.sha }}
+            ${{ env.IMAGE }}:main
+          cache-from: type=registry,ref=${{ env.IMAGE_CACHE }}
+      - name: Wait before retrying the multi-arch push
+        if: steps.push.outcome == 'failure' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          echo "::warning::The multi-arch push to GHCR failed on the first attempt; trying it once more after 30 seconds."
+          sleep 30
+      - id: push-retry
+        name: Retry build and push multi-arch image to GHCR
+        if: steps.push.outcome == 'failure' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         env:
           DOCKER_BUILD_RECORD_UPLOAD: "false"
