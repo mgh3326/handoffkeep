@@ -3,9 +3,12 @@ package tests
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // Static guards for the image pipeline (task #519). These assert the parts of
@@ -119,5 +122,88 @@ func TestImageWorkflowContract(t *testing.T) {
 	// Push must be gated to pushes to main — PRs build only.
 	if !strings.Contains(body, "github.event_name == 'push' && github.ref == 'refs/heads/main'") {
 		t.Fatal("image workflow push step is not gated to push events on refs/heads/main")
+	}
+}
+
+// imageStep is the part of a step in .github/workflows/image.yml that the
+// push-retry test reads.
+type imageStep struct {
+	ID              string         `yaml:"id"`
+	Name            string         `yaml:"name"`
+	If              string         `yaml:"if"`
+	Run             string         `yaml:"run"`
+	Uses            string         `yaml:"uses"`
+	Env             map[string]any `yaml:"env"`
+	With            map[string]any `yaml:"with"`
+	ContinueOnError any            `yaml:"continue-on-error"`
+}
+
+// TestImageWorkflowPushRetry pins the one retry of the GHCR push (hk 12173).
+// The first push step has continue-on-error so that its failure can be
+// retried; the retry runs only when that step's outcome is failure on a main
+// push, after a warning-and-wait step. Only the first push may carry
+// continue-on-error: the retry, the wait and the build, vcs and smoke steps
+// must fail the job.
+func TestImageWorkflowPushRetry(t *testing.T) {
+	var wf struct {
+		Jobs struct {
+			Image struct {
+				Steps []imageStep `yaml:"steps"`
+			} `yaml:"image"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(readRepoFile(t, filepath.Join(".github", "workflows", "image.yml"))), &wf); err != nil {
+		t.Fatalf("parse image workflow: %v", err)
+	}
+	steps := wf.Jobs.Image.Steps
+	indexOf := func(id string) int {
+		for i, s := range steps {
+			if s.ID == id {
+				return i
+			}
+		}
+		t.Fatalf("image workflow has no step with id %q", id)
+		return -1
+	}
+	first, retry := indexOf("push"), indexOf("push-retry")
+	if retry-1 <= first {
+		t.Fatalf("retry step (index %d) must come after the first push (index %d) and its wait step", retry, first)
+	}
+	wait := steps[retry-1]
+
+	const mainPush = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+	const firstFailed = "steps.push.outcome == 'failure'"
+	if !strings.Contains(steps[retry].If, firstFailed) {
+		t.Errorf("retry if = %q, want it conditioned on %q (outcome, not conclusion)", steps[retry].If, firstFailed)
+	}
+	if !strings.Contains(steps[retry].If, mainPush) {
+		t.Errorf("retry if = %q, want it conditioned on the main push %q", steps[retry].If, mainPush)
+	}
+	if wait.If != steps[retry].If {
+		t.Errorf("wait step if = %q, want the retry's condition %q", wait.If, steps[retry].If)
+	}
+	if !strings.Contains(wait.Run, "::warning::") || !strings.Contains(wait.Run, "sleep 30") {
+		t.Errorf("wait step must print a ::warning:: and sleep 30; run = %q", wait.Run)
+	}
+
+	if steps[first].Uses == "" || steps[first].Uses != steps[retry].Uses {
+		t.Errorf("retry uses %q, want the first push's pinned action %q", steps[retry].Uses, steps[first].Uses)
+	}
+	if !reflect.DeepEqual(steps[first].With, steps[retry].With) {
+		t.Errorf("retry with = %v, want the first push's with = %v", steps[retry].With, steps[first].With)
+	}
+	if !reflect.DeepEqual(steps[first].Env, steps[retry].Env) {
+		t.Errorf("retry env = %v, want the first push's env = %v", steps[retry].Env, steps[first].Env)
+	}
+	if steps[first].ContinueOnError == nil {
+		t.Error("first push step has no continue-on-error; its failure must reach the retry")
+	}
+	for i, s := range steps {
+		if i == first {
+			continue
+		}
+		if s.ContinueOnError != nil {
+			t.Errorf("step %d (%q) has continue-on-error; only the first push may", i, s.Name)
+		}
 	}
 }
