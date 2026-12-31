@@ -134,6 +134,7 @@
 /* 해 보기 is the card's one filled button; every other button is outlined. */
 .wb-open,
 .wb-secondary {
+  box-sizing: border-box;
   align-self: flex-start;
   padding: var(--hk-space-2) var(--hk-space-3);
   border: var(--hk-border-width) solid var(--hk-border-control);
