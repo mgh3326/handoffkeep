@@ -287,7 +287,7 @@ func playroomCaseCommentAndReplay(t *testing.T, s *Store) {
 			t.Fatalf("ingest outcome=%q, want commented", outcome)
 		}
 	}
-	if n := playroomCount(t, s, `SELECT count(*) FROM task_comments WHERE task_id=? AND author=?`, x.ID, PlayroomAuthor); n != 2 {
+	if n := playroomCount(t, s, `SELECT count(*) FROM task_comments WHERE task_id=$1 AND author=$2`, x.ID, PlayroomAuthor); n != 2 {
 		t.Fatalf("comments=%d, want 2", n)
 	}
 	// The same answer read again: no second comment, duplicate outcomes.
@@ -298,7 +298,7 @@ func playroomCaseCommentAndReplay(t *testing.T, s *Store) {
 			t.Fatalf("replay outcome=%q, want duplicate", outcome)
 		}
 	}
-	if n := playroomCount(t, s, `SELECT count(*) FROM task_comments WHERE task_id=? AND author=?`, x.ID, PlayroomAuthor); n != 2 {
+	if n := playroomCount(t, s, `SELECT count(*) FROM task_comments WHERE task_id=$1 AND author=$2`, x.ID, PlayroomAuthor); n != 2 {
 		t.Fatalf("comments after replay=%d, want 2", n)
 	}
 	if err := s.SetPlayroomCursor(ctx, "https://playroom.example", "2", at); err != nil {
@@ -350,10 +350,10 @@ func playroomCaseOutcomes(t *testing.T, s *Store) {
 			t.Errorf("%s outcome=%q, want %q", n.id, got, n.want)
 		}
 	}
-	if n := playroomCount(t, s, `SELECT count(*) FROM task_comments WHERE task_id=? AND author=?`, x.ID, PlayroomAuthor); n != 2 {
+	if n := playroomCount(t, s, `SELECT count(*) FROM task_comments WHERE task_id=$1 AND author=$2`, x.ID, PlayroomAuthor); n != 2 {
 		t.Fatalf("comments=%d, want the two around the skips", n)
 	}
-	if n := playroomCount(t, s, `SELECT count(*) FROM playroom_notes WHERE note_id=?`, "bad id"); n != 0 {
+	if n := playroomCount(t, s, `SELECT count(*) FROM playroom_notes WHERE note_id=$1`, "bad id"); n != 0 {
 		t.Fatalf("invalid id left %d rows", n)
 	}
 	for id, want := range map[string]string{
@@ -387,10 +387,10 @@ func playroomCaseUnsendable(t *testing.T, s *Store) {
 	if outcome != PlayroomOutcomeUnsendable {
 		t.Fatalf("outcome=%q, want unsendable", outcome)
 	}
-	if n := playroomCount(t, s, `SELECT count(*) FROM task_comments WHERE task_id=? AND author=?`, x.ID, PlayroomAuthor); n != 0 {
+	if n := playroomCount(t, s, `SELECT count(*) FROM task_comments WHERE task_id=$1 AND author=$2`, x.ID, PlayroomAuthor); n != 0 {
 		t.Fatalf("unsendable left %d comments", n)
 	}
-	if n := playroomCount(t, s, `SELECT count(*) FROM playroom_notes WHERE note_id=? AND outcome=?`, "unsendable-1", PlayroomOutcomeUnsendable); n != 1 {
+	if n := playroomCount(t, s, `SELECT count(*) FROM playroom_notes WHERE note_id=$1 AND outcome=$2`, "unsendable-1", PlayroomOutcomeUnsendable); n != 1 {
 		t.Fatalf("unsendable row=%d", n)
 	}
 }
@@ -448,7 +448,7 @@ func playroomCaseDecisionWait(t *testing.T, s *Store) {
 	x := playroomTask(t, s)
 	at := time.Date(2026, 12, 31, 4, 0, 0, 0, time.UTC)
 	playroomExec(t, s, `UPDATE tasks SET awaiting_decision=$1 WHERE id=$2`, true, x.ID)
-	playroomExec(t, s, `INSERT INTO decision_requests(source,source_ref,task_id,job_id,lane,question,status,created_at,updated_at) VALUES('task_request',$1,$2,'',$3,'question?','open',$4,$4)`, flowCaseName("dr"), x.ID, x.Lane, at)
+	playroomExec(t, s, `INSERT INTO decision_requests(source,source_ref,task_id,job_id,lane,question,status,created_at,updated_at) VALUES('task_request',$1,$2,'',$3,'question?','open',$4,$5)`, flowCaseName("dr"), x.ID, x.Lane, at, at)
 	playroomExec(t, s, `INSERT INTO task_waits(task_id,on_kind,on_ref,reason,since,source) VALUES($1,'operator','','wait for the operator',$2,'session:tester')`, x.ID, at)
 	before := playroomSnapshotOf(t, s, x.ID)
 	note := playroomRawNote("decision-wait", x.ID, "pagedecision0123456789", "opinion only", at, "unsure", nil)
@@ -492,7 +492,7 @@ func playroomCaseNotice(t *testing.T, s *Store) {
 		}
 	}
 	// An unnotified row that is not commented is never counted or notified.
-	playroomExec(t, s, `INSERT INTO playroom_notes(note_id,task_id,page_sha256,outcome,noted_at,fetched_at) VALUES($1,$2,$3,'no_task',$4,$4)`, "not-commented", x.ID, playroomPageHash("p"), start)
+	playroomExec(t, s, `INSERT INTO playroom_notes(note_id,task_id,page_sha256,outcome,noted_at,fetched_at) VALUES($1,$2,$3,'no_task',$4,$5)`, "not-commented", x.ID, playroomPageHash("p"), start, start)
 	newest := start.Add(2 * time.Minute)
 	got, err := s.NotifyPlayroomNotes(ctx, newest.Add(PlayroomNoteQuiet-time.Second))
 	flowMust(t, err)
@@ -511,7 +511,7 @@ func playroomCaseNotice(t *testing.T, s *Store) {
 	if len(outbox) != 1 || outbox[0].TargetLane != x.Lane || outbox[0].Kind != OutboxKindTaskDrift || strings.Contains(outbox[0].Text, marker) || !strings.Contains(outbox[0].Text, "5") || !strings.Contains(outbox[0].Text, "인증하지 않은") || !strings.Contains(outbox[0].Text, "comments "+playroomItoa(x.ID)) {
 		t.Fatalf("outbox=%+v", outbox)
 	}
-	if n := playroomCount(t, s, `SELECT count(*) FROM playroom_notes WHERE outcome=? AND notified_at IS NULL`, PlayroomOutcomeCommented); n != 0 {
+	if n := playroomCount(t, s, `SELECT count(*) FROM playroom_notes WHERE outcome=$1 AND notified_at IS NULL`, PlayroomOutcomeCommented); n != 0 {
 		t.Fatalf("unnotified commented rows=%d", n)
 	}
 	if n := playroomCount(t, s, `SELECT count(*) FROM playroom_notes WHERE note_id='not-commented' AND notified_at IS NULL`); n != 1 {
@@ -578,7 +578,7 @@ func playroomCaseDiscussionAndLaneCheck(t *testing.T, s *Store) {
 	if discussion {
 		t.Fatal("a playroom comment matched the discussion-turn pattern")
 	}
-	if n := playroomCount(t, s, `SELECT count(*) FROM mcp_write_audit WHERE task_id=?`, x.ID); n != 0 {
+	if n := playroomCount(t, s, `SELECT count(*) FROM mcp_write_audit WHERE task_id=$1`, x.ID); n != 0 {
 		t.Fatalf("playroom comment wrote %d mcp audit rows", n)
 	}
 }
@@ -626,7 +626,7 @@ func playroomCaseLeakAndShape(t *testing.T, s *Store) {
 		t.Fatalf("page digest=%q", pageDigest)
 	}
 	// The text is in the comment, and not in playroom_notes or playroom_cursor.
-	if n := playroomCount(t, s, `SELECT count(*) FROM task_comments WHERE task_id=? AND body LIKE $1`, x.ID, "%"+textMarker+"%"); n != 1 {
+	if n := playroomCount(t, s, `SELECT count(*) FROM task_comments WHERE task_id=$1 AND body LIKE $2`, x.ID, "%"+textMarker+"%"); n != 1 {
 		t.Fatalf("comment carrying text=%d, want 1", n)
 	}
 	for _, query := range []string{
