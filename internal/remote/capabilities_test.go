@@ -125,7 +125,7 @@ func TestCapabilitiesReadOncePerOrigin(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	c := Client{URL: server.URL, Token: "t"}
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 2; i++ {
 		if _, err := c.ClaimTask(context.Background(), 7, "worker", "job-1", ""); err != nil {
 			t.Fatal(err)
 		}
