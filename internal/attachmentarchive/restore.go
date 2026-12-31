@@ -332,11 +332,12 @@ func readRootFile(ctx context.Context, root *os.Root, rel string, timeout time.D
 // restoreNotReadyPoll is how often a read that is not ready is retried.
 const restoreNotReadyPoll = 10 * time.Millisecond
 
-// notReadyWaiter turns EAGAIN from a read into a wait. Darwin does not poll
-// FIFOs (Go issue 24164), so a non-blocking read of a FIFO with no data yet
-// fails with EAGAIN instead of waiting; the same happens for a file that is
-// not ready yet, such as one on a synced drive. The wait ends with the read's
-// context, so the caller's --read-timeout decides, not the first EAGAIN.
+// notReadyWaiter turns a not-ready read (EAGAIN or EDEADLK) into a wait.
+// Darwin does not poll FIFOs (Go issue 24164), so a non-blocking read of a
+// FIFO with no data yet fails with EAGAIN instead of waiting; the same
+// happens for a file that is not ready yet, such as an online-only one on a
+// synced drive. The wait ends with the read's context, so the caller's
+// --read-timeout decides, not the first not-ready answer.
 type notReadyWaiter struct {
 	ctx context.Context
 	r   io.Reader
@@ -345,7 +346,7 @@ type notReadyWaiter struct {
 func (w notReadyWaiter) Read(p []byte) (int, error) {
 	for {
 		n, err := w.r.Read(p)
-		if !errors.Is(err, syscall.EAGAIN) {
+		if !notReadyError(err) {
 			return n, err
 		}
 		timer := time.NewTimer(restoreNotReadyPoll)

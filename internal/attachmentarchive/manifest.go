@@ -1,6 +1,7 @@
 package attachmentarchive
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,19 +38,26 @@ type ManifestEntry struct {
 // upsertManifest writes entry into dir/manifest.json, keeping an existing
 // entry's archived_at for the same sha. An unreadable or malformed manifest
 // stops the write instead of being replaced: an operator decides what a
-// damaged manifest means.
-func upsertManifest(dir string, entry ManifestEntry) error {
+// damaged manifest means. A read that answers not-ready is done again from
+// the start within the run's wait budget.
+func (r *runner) upsertManifest(ctx context.Context, dir string, entry ManifestEntry) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	p := filepath.Join(dir, ManifestName)
 	var m Manifest
-	b, err := os.ReadFile(p)
-	switch {
-	case err == nil:
+	err := r.ready.call(ctx, p, func() error {
+		b, err := r.readFile(p)
+		if err != nil {
+			return err
+		}
 		if err := json.Unmarshal(b, &m); err != nil {
 			return fmt.Errorf("manifest_unreadable: %s: %v", p, err)
 		}
+		return nil
+	})
+	switch {
+	case err == nil:
 	case errors.Is(err, fs.ErrNotExist):
 	default:
 		return err

@@ -138,6 +138,14 @@ The run is idempotent:
   run: the copy is found present, the manifest is left as it is, and the
   record is made.
 
+A read of the archive root can answer "not ready yet" while Drive for
+desktop fetches an online-only file (EAGAIN or EDEADLK on macOS). The
+archiver does that read again from the start — the file is opened and
+hashed or decoded over — waiting 2 seconds between tries, at most 3 minutes
+for one file and at most 20 minutes of waiting in one run (the scheduled
+job has a two-hour limit). A file still not readable at a bound fails with
+the usual reason; every other read error fails at once as before.
+
 ## Command
 
 ```bash
@@ -197,7 +205,9 @@ handoffkeep attach restore --root <archive-root> --task <id> --apply --read-time
 매니페스트는 최대 16 MiB까지 읽습니다. 복원은 `PUT /v1/attachments`의
 64 MiB 한도까지 지원합니다. 매니페스트 크기가 64 MiB를 넘으면 파일을
 열지 않고 `file_too_large`로 보고합니다. 그 이하 파일은 매니페스트 크기
-보다 한 바이트까지만 읽어 크기 초과를 확인합니다.
+보다 한 바이트까지만 읽어 크기 초과를 확인합니다. 아직 로컬에 없는
+드라이브 파일의 읽기가 `EAGAIN`이나 `EDEADLK`로 실패하면 기다렸다가
+다시 읽으며, `--read-timeout`이 끝날 때까지 이를 반복합니다.
 
 요약의 실패 사유는 `not_found`, `lookup_failed`, `location_refused`,
 `manifest_failed`, `file_mismatch`, `read_failed`, `read_timeout`,
