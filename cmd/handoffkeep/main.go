@@ -1826,6 +1826,13 @@ func serve(args []string, errout io.Writer) error {
 	if threads != nil {
 		workers = append(workers, singletonWorker{store: st, id: store.TaskThreadWorkerLock, worker: threads})
 	}
+	playroomNotes, e := playroomNotesFromEnv(st)
+	if e != nil {
+		return e
+	}
+	if playroomNotes != nil {
+		workers = append(workers, singletonWorker{store: st, id: store.PlayroomNotesWorkerLock, worker: playroomNotes})
+	}
 	workers = append(workers, singletonWorker{store: st, id: store.DriftWorkerLock, worker: &driftWorker{store: st}})
 	workers = append(workers, singletonWorker{store: st, id: store.LaneCheckWorkerLock, worker: &laneCheckWorker{store: st}})
 	workers = append(workers, singletonWorker{store: st, id: store.TableStatsWorkerLock, worker: &tableStatsWorker{store: st}})
