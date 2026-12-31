@@ -649,7 +649,7 @@ func (s *Store) RetryPlayroomNotes(ctx context.Context, now time.Time) (Playroom
 			counts.TaskNotFound++
 		}
 	}
-	return counts, nil
+	return counts, ctx.Err()
 }
 
 // retryPlayroomNote is one try, in one transaction under the comment insert

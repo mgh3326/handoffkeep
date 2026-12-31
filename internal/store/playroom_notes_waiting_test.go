@@ -1,6 +1,9 @@
 package store
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -113,6 +116,53 @@ func TestPlayroomSecretViews(t *testing.T) {
 	}
 	if !playroomSecret(PlayroomNote{ID: "AKIA" + "ABCDEFGHIJKLMNOP", Page: "page", Item: 1}) {
 		t.Error("a key only the rendered body holds passed")
+	}
+}
+
+// playroomCancelOnConnect cancels the caller when a connection is asked for, so
+// the one try of a retry pass fails by cancellation.
+type playroomCancelOnConnect struct{ cancel context.CancelFunc }
+
+func (c playroomCancelOnConnect) Connect(context.Context) (driver.Conn, error) {
+	c.cancel()
+	return nil, context.Canceled
+}
+
+func (playroomCancelOnConnect) Driver() driver.Driver { return nil }
+
+// playroomOneWaiting answers the pass's own statements with one waiting note.
+type playroomOneWaiting struct{ querier }
+
+func (playroomOneWaiting) Exec(context.Context, string, ...any) (int64, error) { return 0, nil }
+
+func (playroomOneWaiting) Query(context.Context, string, ...any) (rows, error) {
+	return &playroomIDRows{ids: []string{"n1"}}, nil
+}
+
+type playroomIDRows struct {
+	ids []string
+	at  int
+}
+
+func (r *playroomIDRows) Next() bool { r.at++; return r.at <= len(r.ids) }
+func (r *playroomIDRows) Scan(dest ...any) error {
+	*dest[0].(*string) = r.ids[r.at-1]
+	return nil
+}
+func (*playroomIDRows) Err() error { return nil }
+func (*playroomIDRows) Close()     {}
+
+// A cancellation during the last try is still returned, with the counts. Runs
+// without a database.
+func TestPlayroomRetryReportsCancellationInTheLastTry(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pool := sql.OpenDB(playroomCancelOnConnect{cancel})
+	t.Cleanup(func() { _ = pool.Close() })
+	s := &Store{dialect: mysqlDialect, mysqlPool: pool, queries: playroomOneWaiting{}}
+	got, err := s.RetryPlayroomNotes(ctx, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	if !errors.Is(err, context.Canceled) || got != (PlayroomRetry{Failed: 1}) {
+		t.Fatalf("retry=%+v err=%v, want one failed try and context.Canceled", got, err)
 	}
 }
 
