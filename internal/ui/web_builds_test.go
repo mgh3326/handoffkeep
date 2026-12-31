@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -237,5 +239,19 @@ func TestWebBuildOpenRoutesUseTheRegister(t *testing.T) {
 	h.webBuildOpen(rec, httptest.NewRequest(http.MethodGet, "/ui/web-builds/"+strconv.FormatInt(down.Build.ID, 10)+"/open", nil), operator, strconv.FormatInt(down.Build.ID, 10)+"/open")
 	if rec.Code != http.StatusGone || strings.Contains(rec.Body.String(), "example.com") {
 		t.Fatalf("down row: status=%d body=%s, want 410 without the address", rec.Code, rec.Body.String())
+	}
+}
+
+// The answer path writes no log line, so nothing it answers can leak the
+// address through the log.
+func TestWebBuildOpenAnswersLogNoAddress(t *testing.T) {
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(prev)
+	writeWebBuildOpen(httptest.NewRecorder(), store.WebBuild{HasAddress: true, Address: webBuildTestAddress, State: "done"})
+	writeWebBuildOpen(httptest.NewRecorder(), store.WebBuild{State: store.WebBuildStateDown})
+	if strings.Contains(buf.String(), "marker-7f3a9c") || strings.Contains(buf.String(), "https://") {
+		t.Fatalf("log carries an address: %q", buf.String())
 	}
 }
