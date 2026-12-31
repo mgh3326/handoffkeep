@@ -21,9 +21,25 @@ const webBuildLatestLimit = 100
 // webBuildsResponse is one page of the register. NextAfter is set only by the
 // per-game list, the newest-row list is not paged.
 type webBuildsResponse struct {
-	AsOf      time.Time        `json:"as_of"`
-	Builds    []store.WebBuild `json:"builds"`
-	NextAfter *int64           `json:"next_after"`
+	AsOf      time.Time     `json:"as_of"`
+	Builds    []webBuildRow `json:"builds"`
+	NextAfter *int64        `json:"next_after"`
+}
+
+// webBuildRow is a register row with its commit's page on GitHub. The URL is
+// built here, from fields the store checks (repo as owner/name, a git SHA), so
+// the console bundle carries no absolute URL of its own.
+type webBuildRow struct {
+	store.WebBuild
+	CommitURL string `json:"commit_url"`
+}
+
+func webBuildRows(builds []store.WebBuild) []webBuildRow {
+	out := make([]webBuildRow, len(builds))
+	for i, b := range builds {
+		out[i] = webBuildRow{WebBuild: b, CommitURL: "https://github.com/" + b.Repo + "/commit/" + b.CommitSHA}
+	}
+	return out
 }
 
 // webBuildsList answers GET /ui/api/web-builds: each game's newest row, newest
@@ -51,7 +67,7 @@ func (h *Handler) webBuildsList(w http.ResponseWriter, r *http.Request, identity
 		readFailed(w, r, err)
 		return
 	}
-	writeBoardJSON(w, webBuildsResponse{AsOf: now, Builds: page.Builds, NextAfter: page.NextAfter})
+	writeBoardJSON(w, webBuildsResponse{AsOf: now, Builds: webBuildRows(page.Builds), NextAfter: page.NextAfter})
 }
 
 // parseWebBuildAfter reads the ?after= cursor: empty is the first page.

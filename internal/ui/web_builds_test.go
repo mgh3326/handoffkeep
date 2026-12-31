@@ -142,12 +142,28 @@ func webBuildFixture(t *testing.T) (*Handler, *store.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	if _, err := st.AddTaskProject(context.Background(), webBuildTestProject, "tester"); err != nil {
+		t.Fatal(err)
+	}
 	return &Handler{store: st}, st
+}
+
+const webBuildTestProject = "web-build-register"
+
+func TestWebBuildRowsCarryTheCommitPage(t *testing.T) {
+	rows := webBuildRows([]store.WebBuild{{Repo: "example/made-up-game", CommitSHA: strings.Repeat("a", 40)}})
+	if got, want := rows[0].CommitURL, "https://github.com/example/made-up-game/commit/"+strings.Repeat("a", 40); got != want {
+		t.Fatalf("commit_url=%q, want %q", got, want)
+	}
+	if empty := webBuildRows(nil); empty == nil || len(empty) != 0 {
+		t.Fatalf("no rows answer %v, want an empty non-nil list", empty)
+	}
 }
 
 func madeUpWebBuildInput(t *testing.T, st *store.Store, game, version, address string) store.WebBuildInput {
 	t.Helper()
-	task, err := st.CreateTask(context.Background(), store.Task{Lane: "made-up-lane", Title: "made-up web build task", Kind: "implement", CreatedBy: "tester"})
+	project := webBuildTestProject
+	task, err := st.CreateTask(context.Background(), store.Task{Lane: "made-up-lane", Title: "made-up web build task", Kind: "implement", CreatedBy: "tester", Project: &project})
 	if err != nil {
 		t.Fatal(err)
 	}

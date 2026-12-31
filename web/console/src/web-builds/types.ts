@@ -12,6 +12,7 @@ export interface WebBuild {
   kind: WebBuildKind;
   repo: string;
   commit_sha: string;
+  commit_url: string;
   task_id: number;
   host: string;
   has_address: boolean;

@@ -15,6 +15,7 @@ function build(over: Partial<WebBuild> = {}): WebBuild {
     kind: "trial",
     repo: "example/made-up-game",
     commit_sha: "abcdef1234567890abcdef1234567890abcdef12",
+    commit_url: "https://github.com/example/made-up-game/commit/abcdef1234567890abcdef1234567890abcdef12",
     task_id: 12134,
     host: "vercel",
     has_address: true,

@@ -30,6 +30,7 @@ function build(raw: unknown, path: string): WebBuild {
     kind: kind as WebBuildKind,
     repo,
     commit_sha: commit,
+    commit_url: text(o, "commit_url", path),
     task_id: taskId,
     host: text(o, "host", path),
     has_address: bool(o, "has_address", path),

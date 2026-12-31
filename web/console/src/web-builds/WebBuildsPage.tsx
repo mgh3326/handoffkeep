@@ -78,7 +78,7 @@ function Card({ build }: { build: WebBuild }) {
       <p className="wb-changes">{build.changes}</p>
       <p className="wb-links">
         <a href={`/ui/tasks/${build.task_id}`}>작업 #{build.task_id}</a>
-        <a href={`https://github.com/${build.repo}/commit/${build.commit_sha}`} target="_blank" rel="noopener noreferrer">
+        <a href={build.commit_url} target="_blank" rel="noopener noreferrer">
           {build.repo} · {shortCommit(build.commit_sha)}
         </a>
       </p>
