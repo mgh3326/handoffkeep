@@ -346,6 +346,16 @@ comments:
     tableComment: |
       The register of web builds: one row per uploaded version of a game, with its commit, task, host and state. A row outlives its page; address is a secret link, set to NULL when the build goes down.
       Retention: none, rows stay.
+  - table: playroom_notes
+    labels: [history-log]
+    tableComment: |
+      One row per unauthenticated note fetched from a playroom review page: its id, task, page digest, outcome and comment, when it was noted, fetched and notified. The text and the full page id are in neither; the text is only in the task comment.
+      Retention: none.
+  - table: playroom_cursor
+    labels: [cursor-checkpoint]
+    tableComment: |
+      Per playroom origin cursor: the following after value, so the next pass resumes after the last answered page.
+      Retention: none.
   - table: project_milestones
     labels: [source-of-record]
     tableComment: |
@@ -788,6 +798,8 @@ viewpoints:
       - check_runs
       - check_run_due
       - web_builds
+      - playroom_notes
+      - playroom_cursor
       - project_milestones
       - project_owner_events
       - dots_inbox_reads
@@ -819,6 +831,8 @@ viewpoints:
           - task_thread_deliveries
           - task_waits
           - ticket_sets
+          - playroom_notes
+          - playroom_cursor
       - name: "Jobs and placement"
         desc: "Sessions placed for tasks: the job, its placement decision, lane looks, relay events and MCP write audit."
         tables:

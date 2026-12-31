@@ -7,6 +7,13 @@ package store
 // project, inserts into notification_outbox, then marks check_run_due.
 // Findings read tasks without locking them. No task writer locks a check run.
 //
+// Playroom note writers (playroom_notes.go). IngestPlayroomNote takes
+// taskCommentInsertLock first, then reads the task row without locking it and,
+// for a commented note, inserts task_comments and its YouTrack op under that
+// lock; it locks no task row. NotifyPlayroomNotes takes the worker operation
+// lock and updates only playroom_notes rows and notification_outbox. No other
+// writer locks a playroom row, so neither can close a cycle.
+//
 // Web build writers (web_builds.go). AddWebBuild and RenewWebBuild take
 // webBuildWriteLock first, which serializes the previous_id chain and the
 // one-holder address rule. RenewWebBuild then locks its one web_builds row;
