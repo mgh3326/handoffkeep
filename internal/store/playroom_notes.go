@@ -600,8 +600,17 @@ type PlayroomRetry struct {
 // playroomRetryMax waiting notes again, the longest untried first. One note's
 // failure is counted and never stops the others; the error is for a failure
 // before any note was tried, or a canceled context.
-func (s *Store) RetryPlayroomNotes(ctx context.Context, now func() time.Time) (PlayroomRetry, error) {
+func (s *Store) RetryPlayroomNotes(ctx context.Context, passNow time.Time, now func() time.Time) (PlayroomRetry, error) {
+	passNow = passNow.UTC()
 	var counts PlayroomRetry
+	expired, err := s.db().Exec(ctx, s.q(
+		`UPDATE playroom_notes SET outcome=$1,pending_note=NULL WHERE outcome=$2 AND fetched_at<=$3`,
+		`UPDATE playroom_notes SET outcome=?,pending_note=NULL WHERE outcome=? AND fetched_at<=?`),
+		PlayroomOutcomeUnsendable, PlayroomOutcomeWaiting, passNow.Add(-PlayroomWaitMax))
+	if err != nil {
+		return counts, err
+	}
+	counts.Unsendable = int(expired)
 	rows, err := s.db().Query(ctx, s.q(
 		`SELECT note_id FROM playroom_notes WHERE outcome=$1 ORDER BY tried_at, note_id LIMIT $2`,
 		`SELECT note_id FROM playroom_notes WHERE outcome=? ORDER BY tried_at, note_id LIMIT ?`),
@@ -622,11 +631,12 @@ func (s *Store) RetryPlayroomNotes(ctx context.Context, now func() time.Time) (P
 			counts.Failed++
 			// To the back of the line, so rows that keep failing never hold the
 			// others. Best effort: the try is already counted as failed.
-			if !tryAt.IsZero() {
-				_, _ = s.db().Exec(ctx, s.q(
-					`UPDATE playroom_notes SET tried_at=$1 WHERE note_id=$2 AND outcome=$3`,
-					`UPDATE playroom_notes SET tried_at=? WHERE note_id=? AND outcome=?`), tryAt, id, PlayroomOutcomeWaiting)
+			if tryAt.IsZero() {
+				tryAt = now().UTC()
 			}
+			_, _ = s.db().Exec(ctx, s.q(
+				`UPDATE playroom_notes SET tried_at=$1 WHERE note_id=$2 AND outcome=$3`,
+				`UPDATE playroom_notes SET tried_at=? WHERE note_id=? AND outcome=?`), tryAt, id, PlayroomOutcomeWaiting)
 			continue
 		}
 		switch outcome {

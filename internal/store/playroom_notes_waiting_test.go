@@ -25,6 +25,7 @@ func init() {
 	registerTaskAreaCase("playroom/waiting-limit-and-gone-task", playroomCaseWaitingLimit)
 	registerTaskAreaCase("playroom/waiting-clock-expiry-per-try", playroomCaseWaitingClockExpiry)
 	registerTaskAreaCase("playroom/waiting-clock-notice-time", playroomCaseWaitingClockNotice)
+	registerTaskAreaCase("playroom/waiting-expiry-keeps-retry-cap", playroomCaseWaitingExpiryKeepsRetryCap)
 }
 
 // playroomMirrorOff makes comments canonical in YouTrack and then turns the
@@ -64,7 +65,7 @@ func playroomIngest(t *testing.T, s *Store, raw []byte, now time.Time, want stri
 
 func playroomRetry(t *testing.T, s *Store, now time.Time, want PlayroomRetry) {
 	t.Helper()
-	got, err := s.RetryPlayroomNotes(t.Context(), func() time.Time { return now })
+	got, err := s.RetryPlayroomNotes(t.Context(), now, func() time.Time { return now })
 	flowMust(t, err)
 	if got != want {
 		t.Fatalf("retry=%+v, want %+v", got, want)
@@ -134,6 +135,14 @@ func (c playroomCancelOnConnect) Connect(context.Context) (driver.Conn, error) {
 
 func (playroomCancelOnConnect) Driver() driver.Driver { return nil }
 
+type playroomFailConnect struct{}
+
+func (playroomFailConnect) Connect(context.Context) (driver.Conn, error) {
+	return nil, errors.New("simulated connection failure")
+}
+
+func (playroomFailConnect) Driver() driver.Driver { return nil }
+
 // playroomOneWaiting answers the pass's own statements with one waiting note.
 type playroomOneWaiting struct{ querier }
 
@@ -141,6 +150,18 @@ func (playroomOneWaiting) Exec(context.Context, string, ...any) (int64, error) {
 
 func (playroomOneWaiting) Query(context.Context, string, ...any) (rows, error) {
 	return &playroomIDRows{ids: []string{"n1"}}, nil
+}
+
+type playroomExecCapture struct {
+	playroomOneWaiting
+	calls int
+	args  []any
+}
+
+func (p *playroomExecCapture) Exec(_ context.Context, _ string, args ...any) (int64, error) {
+	p.calls++
+	p.args = append([]any(nil), args...)
+	return 0, nil
 }
 
 type playroomIDRows struct {
@@ -164,9 +185,30 @@ func TestPlayroomRetryReportsCancellationInTheLastTry(t *testing.T) {
 	pool := sql.OpenDB(playroomCancelOnConnect{cancel})
 	t.Cleanup(func() { _ = pool.Close() })
 	s := &Store{dialect: mysqlDialect, mysqlPool: pool, queries: playroomOneWaiting{}}
-	got, err := s.RetryPlayroomNotes(ctx, func() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) })
+	passNow := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	got, err := s.RetryPlayroomNotes(ctx, passNow, func() time.Time { return passNow })
 	if !errors.Is(err, context.Canceled) || got != (PlayroomRetry{Failed: 1}) {
 		t.Fatalf("retry=%+v err=%v, want one failed try and context.Canceled", got, err)
+	}
+}
+
+func TestPlayroomRetryMovesFailedTryToBackWithFallbackClock(t *testing.T) {
+	pool := sql.OpenDB(playroomFailConnect{})
+	t.Cleanup(func() { _ = pool.Close() })
+	queries := &playroomExecCapture{}
+	s := &Store{dialect: mysqlDialect, mysqlPool: pool, queries: queries}
+	passNow := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	fallback := passNow.Add(time.Second)
+	clockCalls := 0
+	got, err := s.RetryPlayroomNotes(t.Context(), passNow, func() time.Time {
+		clockCalls++
+		return fallback
+	})
+	if err != nil || got != (PlayroomRetry{Failed: 1}) {
+		t.Fatalf("retry=%+v err=%v, want one failed try", got, err)
+	}
+	if clockCalls != 1 || queries.calls != 2 || len(queries.args) != 3 || queries.args[0] != fallback || queries.args[1] != "n1" || queries.args[2] != PlayroomOutcomeWaiting {
+		t.Fatalf("clock calls=%d exec calls=%d update args=%v, want one fallback read and a waiting-row requeue", clockCalls, queries.calls, queries.args)
 	}
 }
 
@@ -370,7 +412,7 @@ func playroomCaseWaitingConcurrent(t *testing.T, s *Store) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i], errs[i] = s.RetryPlayroomNotes(ctx, func() time.Time { return at.Add(time.Minute) })
+			results[i], errs[i] = s.RetryPlayroomNotes(ctx, at.Add(time.Minute), func() time.Time { return at.Add(time.Minute) })
 		}()
 	}
 	time.Sleep(500 * time.Millisecond)
@@ -467,7 +509,7 @@ func playroomCaseWaitingClockExpiry(t *testing.T, s *Store) {
 	s.SetYTCommentsMode(YTCommentsOn)
 
 	calls := 0
-	got, err := s.RetryPlayroomNotes(t.Context(), func() time.Time {
+	got, err := s.RetryPlayroomNotes(t.Context(), start, func() time.Time {
 		calls++
 		if calls == 1 {
 			return start
@@ -496,7 +538,7 @@ func playroomCaseWaitingClockNotice(t *testing.T, s *Store) {
 	s.SetYTCommentsMode(YTCommentsOn)
 
 	calls := 0
-	got, err := s.RetryPlayroomNotes(t.Context(), func() time.Time {
+	got, err := s.RetryPlayroomNotes(t.Context(), start, func() time.Time {
 		calls++
 		return start.Add(time.Duration(calls-1) * time.Minute)
 	})
@@ -522,4 +564,28 @@ func playroomCaseWaitingClockNotice(t *testing.T, s *Store) {
 	if len(gotNotices) != 1 || gotNotices[0].TaskID != task || gotNotices[0].Count != 2 {
 		t.Fatalf("notice at quiet period=%+v, want one notice for both comments", gotNotices)
 	}
+}
+
+func playroomCaseWaitingExpiryKeepsRetryCap(t *testing.T, s *Store) {
+	playroomMirrorOff(t, s)
+	task := playroomBoundTask(t, s, "pclock-cap")
+	passNow := time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC)
+	oldFetchedAt := passNow.Add(-PlayroomWaitMax)
+	for i := range playroomRetryMax + 1 {
+		id := "expired-" + playroomItoa(int64(i))
+		playroomIngest(t, s, playroomRawNote(id, task, "pageclock0123456789ab", "expired", oldFetchedAt, nil, nil), oldFetchedAt, PlayroomOutcomeWaiting)
+	}
+	playroomIngest(t, s, playroomRawNote("live-after-expired", task, "pageclock0123456789ab", "live", passNow, nil, nil), passNow, PlayroomOutcomeWaiting)
+	s.SetYTCommentsMode(YTCommentsOn)
+
+	got, err := s.RetryPlayroomNotes(t.Context(), passNow, func() time.Time { return passNow })
+	flowMust(t, err)
+	if got != (PlayroomRetry{Commented: 1, Unsendable: playroomRetryMax + 1}) {
+		t.Fatalf("retry=%+v, want live comment and all %d expired notes unsendable", got, playroomRetryMax+1)
+	}
+	if n := playroomCount(t, s, `SELECT count(*) FROM playroom_notes WHERE note_id LIKE 'expired-%' AND outcome=$1 AND pending_note IS NULL`, PlayroomOutcomeUnsendable); n != playroomRetryMax+1 {
+		t.Fatalf("expired unsendable rows=%d, want %d", n, playroomRetryMax+1)
+	}
+	playroomRow(t, s, "live-after-expired", PlayroomOutcomeCommented)
+	playroomComments(t, s, task, 1)
 }
