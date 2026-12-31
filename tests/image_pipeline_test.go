@@ -139,7 +139,7 @@ type imageStep struct {
 }
 
 // TestImageWorkflowPushRetry pins the one retry of the GHCR push (hk 12173).
-// The first push step has continue-on-error so that its failure can be
+// The first push step has continue-on-error: true so that its failure can be
 // retried; the retry runs only when that step's outcome is failure on a main
 // push, after a warning-and-wait step. Only the first push may carry
 // continue-on-error: the retry, the wait and the build, vcs and smoke steps
@@ -195,8 +195,8 @@ func TestImageWorkflowPushRetry(t *testing.T) {
 	if !reflect.DeepEqual(steps[first].Env, steps[retry].Env) {
 		t.Errorf("retry env = %v, want the first push's env = %v", steps[retry].Env, steps[first].Env)
 	}
-	if steps[first].ContinueOnError == nil {
-		t.Error("first push step has no continue-on-error; its failure must reach the retry")
+	if steps[first].ContinueOnError != true {
+		t.Errorf("first push step continue-on-error = %v, want true; its failure must reach the retry", steps[first].ContinueOnError)
 	}
 	for i, s := range steps {
 		if i == first {
