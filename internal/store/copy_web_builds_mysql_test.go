@@ -42,7 +42,7 @@ func TestCopyWebBuildChainLongerThanRecursionLimit(t *testing.T) {
 
 	pg, pgURL := schemaStoreAt(t, "copy_web_builds_chain")
 	defer pg.Close()
-	report, err := CopyStore(t.Context(), myURL, pgURL, []string{"task_projects", "tasks", "web_builds"}, false)
+	report, err := CopyStore(t.Context(), myURL, pgURL, []string{"task_projects", "sync_decisions", "tasks", "web_builds"}, false)
 	if err != nil {
 		t.Fatalf("copy from MySQL: %v", err)
 	}
