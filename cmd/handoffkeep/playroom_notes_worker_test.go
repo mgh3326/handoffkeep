@@ -85,10 +85,11 @@ func (f *fakePlayroomStore) NotifyPlayroomNotes(_ context.Context, now time.Time
 	return f.notices, nil
 }
 
-func (f *fakePlayroomStore) RetryPlayroomNotes(_ context.Context, now time.Time) (store.PlayroomRetry, error) {
+func (f *fakePlayroomStore) RetryPlayroomNotes(_ context.Context, now func() time.Time) (store.PlayroomRetry, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.retryCalls++
+	_ = now()
 	return f.retry, f.retryErr
 }
 
