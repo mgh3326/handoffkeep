@@ -617,21 +617,12 @@ func (s *Store) RetryPlayroomNotes(ctx context.Context, now func() time.Time) (P
 		if err := ctx.Err(); err != nil {
 			return counts, err
 		}
-		var tryAt time.Time
-		clockRead := false
-		tryClock := func() time.Time {
-			if !clockRead {
-				tryAt = now().UTC()
-				clockRead = true
-			}
-			return tryAt
-		}
-		outcome, err := s.retryPlayroomNote(ctx, id, tryClock)
+		outcome, tryAt, err := s.retryPlayroomNote(ctx, id, now)
 		if err != nil {
 			counts.Failed++
 			// To the back of the line, so rows that keep failing never hold the
 			// others. Best effort: the try is already counted as failed.
-			if clockRead {
+			if !tryAt.IsZero() {
 				_, _ = s.db().Exec(ctx, s.q(
 					`UPDATE playroom_notes SET tried_at=$1 WHERE note_id=$2 AND outcome=$3`,
 					`UPDATE playroom_notes SET tried_at=? WHERE note_id=? AND outcome=?`), tryAt, id, PlayroomOutcomeWaiting)
@@ -657,8 +648,9 @@ func (s *Store) RetryPlayroomNotes(ctx context.Context, now func() time.Time) (P
 // retryPlayroomNote is one try, in one transaction under the comment insert
 // lock. It reads the row again FOR UPDATE, and only a row still waiting may get
 // a comment; for any other it returns "". The guard runs again.
-func (s *Store) retryPlayroomNote(ctx context.Context, noteID string, clock func() time.Time) (string, error) {
+func (s *Store) retryPlayroomNote(ctx context.Context, noteID string, clock func() time.Time) (string, time.Time, error) {
 	var result string
+	var triedAt time.Time
 	err := s.retryTx(ctx, func() error {
 		result = ""
 		tx, release, err := s.begin(ctx)
@@ -684,6 +676,7 @@ func (s *Store) retryPlayroomNote(ctx context.Context, noteID string, clock func
 			return err
 		}
 		now := clock().UTC()
+		triedAt = now
 		if !now.Before(fetchedAt.UTC().Add(PlayroomWaitMax)) {
 			_, err = tx.Exec(ctx, s.q(
 				`UPDATE playroom_notes SET outcome=$1,pending_note=NULL,tried_at=$2 WHERE note_id=$3`,
@@ -729,9 +722,9 @@ func (s *Store) retryPlayroomNote(ctx context.Context, noteID string, clock func
 		return tx.Commit(ctx)
 	})
 	if err != nil {
-		return "", err
+		return "", triedAt, err
 	}
-	return result, nil
+	return result, triedAt, nil
 }
 
 // PlayroomCursor returns the stored cursor for origin, or "" when none has
