@@ -63,7 +63,8 @@ answer, log line or error holds it or a part of it; answers carry
 
 - The CLI reads it from a file or stdin, never from an argument. There is no
   `--address` flag, because arguments show up in shell history and process
-  lists.
+  lists. The file or stdin holds at most 4096 bytes; a longer one is refused
+  whole, and the refusal shows none of it.
 - `name` and `changes` are returned as written. Do not put the address in them.
 
 ## Surfaces

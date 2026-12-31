@@ -92,6 +92,9 @@ func parseBuildsFlags(fs *flag.FlagSet, action string, args []string, valueFlags
 	return err
 }
 
+// buildsAddressFileLimit is the most bytes an --address-file or stdin may hold.
+const buildsAddressFileLimit = 4096
+
 // readBuildAddress reads the address from a file or stdin. Its errors name no
 // path: an address passed where the file name belongs must not be printed.
 func readBuildAddress(path string, stdin io.Reader) (string, error) {
@@ -104,10 +107,14 @@ func readBuildAddress(path string, stdin io.Reader) (string, error) {
 		defer f.Close()
 		r = f
 	}
-	// Far above the store's limit, so a longer address is refused, not cut.
-	body, err := io.ReadAll(io.LimitReader(r, 4096))
+	// One byte past the limit: a longer file is refused, never cut to 4096.
+	// The refusal names no content.
+	body, err := io.ReadAll(io.LimitReader(r, buildsAddressFileLimit+1))
 	if err != nil {
 		return "", errors.New("cannot read the --address-file")
+	}
+	if len(body) > buildsAddressFileLimit {
+		return "", fmt.Errorf("the --address-file is longer than %d bytes", buildsAddressFileLimit)
 	}
 	address := strings.TrimSpace(string(body))
 	if address == "" {
