@@ -95,5 +95,5 @@ handoffkeep builds add \
 ```
 
 ```json
-{"build":{"id":7,"game":"lantern-maze","name":"Lantern Maze","version":"0.3.0","kind":"trial","repo":"example-owner/lantern-maze","commit_sha":"0123456789abcdef0123456789abcdef01234567","task_id":1234,"host":"cloudflare","has_address":true,"created_at":"2026-12-31T01:00:00Z","expires_at":"2027-01-31T15:00:00Z","expired":false,"state":"first","state_changed_at":"2026-12-31T01:00:00Z","changes":"second level and a pause button","previous_id":4,"created_by":"mac-design","updated_by":"mac-design"},"duplicate":false}
+{"build":{"id":7,"game":"lantern-maze","name":"Lantern Maze","version":"0.3.0","kind":"trial","repo":"example-owner/lantern-maze","commit_sha":"0123456789abcdef0123456789abcdef01234567","task_id":1234,"host":"cloudflare","has_address":true,"created_at":"2026-12-31T01:00:00Z","expires_at":"2027-01-31T15:00:00Z","expired":false,"state":"first","state_changed_at":"2026-12-31T01:00:00Z","changes":"second level and a pause button","previous_id":4,"created_by":"example-client","updated_by":"example-client"},"duplicate":false}
 ```
