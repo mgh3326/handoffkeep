@@ -45,7 +45,7 @@ func main() {
 }
 func run(args []string, out, errout io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: handoffkeep serve|sync|ledger|since|status|mcp|doc|attach|store-copy|tasks|tickets|decisions|placements|waits|lanes|dots|agents|services|changes|youtrack|version")
+		return errors.New("usage: handoffkeep serve|sync|ledger|since|status|mcp|doc|attach|store-copy|tasks|tickets|decisions|placements|waits|lanes|dots|agents|services|builds|changes|youtrack|version")
 	}
 	switch args[0] {
 	case "sync":
@@ -86,6 +86,8 @@ func run(args []string, out, errout io.Writer) error {
 		return jobsCmd(args[1:], out)
 	case "services":
 		return servicesCmd(args[1:], out)
+	case "builds":
+		return buildsCmd(args[1:], os.Stdin, out)
 	case "changes":
 		return changesCmd(args[1:], out)
 	case "youtrack", "yt":
@@ -93,7 +95,7 @@ func run(args []string, out, errout io.Writer) error {
 	case "version", "--version":
 		return versionCmd(args[1:], out)
 	default:
-		return errors.New("usage: handoffkeep serve|sync|ledger|since|status|mcp|doc|attach|store-copy|tasks|tickets|decisions|placements|waits|lanes|dots|agents|services|changes|youtrack|version")
+		return errors.New("usage: handoffkeep serve|sync|ledger|since|status|mcp|doc|attach|store-copy|tasks|tickets|decisions|placements|waits|lanes|dots|agents|services|builds|changes|youtrack|version")
 	}
 }
 
