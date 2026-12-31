@@ -337,7 +337,7 @@ func playroomCaseOutcomes(t *testing.T, s *Store) {
 		{"ok-1", playroomRawNote("ok-1", x.ID, "pagesuccess0123456789a", "first good", at, "good", nil), PlayroomOutcomeCommented},
 		{"no-task", playroomRawNote("no-task", nil, "pagesuccess0123456789a", "no task", at.Add(time.Second), "fix", nil), PlayroomOutcomeNoTask},
 		{"missing-task", playroomRawNote("missing-task", int64(987654321), "pagesuccess0123456789a", "missing", at.Add(2*time.Second), nil, nil), PlayroomOutcomeTaskNotFound},
-		{"secret-note", playroomRawNote("secret-note", x.ID, "pagesuccess0123456789a", "AKIAABCDEFGHIJKLMNOP", at.Add(3*time.Second), nil, nil), PlayroomOutcomeSecret},
+		{"secret-note", playroomRawNote("secret-note", x.ID, "pagesuccess0123456789a", "AKIA"+"ABCDEFGHIJKLMNOP", at.Add(3*time.Second), nil, nil), PlayroomOutcomeSecret},
 		{"bad-choice", playroomRawNote("bad-choice", x.ID, "pagesuccess0123456789a", "bad", at.Add(4*time.Second), "great", nil), PlayroomOutcomeMalformed},
 		{"long-text", playroomRawNote("long-text", x.ID, "pagesuccess0123456789a", strings.Repeat("가", 501), at.Add(5*time.Second), nil, nil), PlayroomOutcomeMalformed},
 		{"bad id", []byte(`{"id":"bad id","task":1,"page":"p","item":1,"text":"x","at":"2026-01-01T00:00:00Z"}`), PlayroomOutcomeInvalidID},

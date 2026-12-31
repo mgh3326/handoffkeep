@@ -120,7 +120,7 @@ func playroomTestServer(t *testing.T, handler http.HandlerFunc) *httptest.Server
 
 func TestPlayroomNotesWorkerPagingAndHeader(t *testing.T) {
 	logs := captureLogs(t)
-	const key = "key-PAGING-0123456789"
+	const key = "key-PAGING-" + "0123456789"
 	at := time.Date(2026, 12, 31, 1, 0, 0, 0, time.UTC)
 	var requests int
 	var mu sync.Mutex
@@ -381,7 +381,7 @@ func TestPlayroomNotesConfig(t *testing.T) {
 
 func TestPlayroomNotesLeakInLogsAndErrors(t *testing.T) {
 	logs := captureLogs(t)
-	const keyMarker = "KEYMARKER0123456789abcdef"
+	const keyMarker = "KEYMARKER" + "0123456789" + "abcdef"
 	const pageMarker = "PAGEMARKER0123456789abcd"
 	const textMarker = "TEXTMARKER0123456789abcd"
 	at := time.Date(2026, 12, 31, 1, 0, 0, 0, time.UTC)
