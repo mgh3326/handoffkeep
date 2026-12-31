@@ -17,7 +17,7 @@ import { Chip } from "../shared/ui/Chip";
 import { OriginalPreference } from "../shared/translation";
 import { GlobalSearch } from "../search/GlobalSearch";
 
-export type NavKey = "home" | "work" | "decisions" | "deploys" | "work-status" | "fleet-status" | "waits" | "milestones" | "check-runs";
+export type NavKey = "home" | "work" | "decisions" | "deploys" | "work-status" | "fleet-status" | "waits" | "milestones" | "check-runs" | "web-builds";
 
 /** Navigation entries are data: a new page is one row here. `tab` marks the
  * entries that stay on the phone's tab bar; the rest open from 더보기. */
@@ -31,6 +31,7 @@ export const destinations: { key: NavKey; label: string; href: string; tab: bool
   { key: "waits", label: "대기", href: "/ui/waits", tab: false },
   { key: "deploys", label: "배포", href: "/ui/deploys", tab: false },
   { key: "fleet-status", label: "플릿 현황", href: "/ui/fleet-status", tab: false },
+  { key: "web-builds", label: "웹 빌드", href: "/ui/web-builds", tab: false },
 ];
 
 /** The spoken form of the decision counter, also the live announcement. */

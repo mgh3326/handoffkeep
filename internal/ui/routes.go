@@ -16,7 +16,8 @@ func routePattern(path string) string {
 		"/ui/api/inbox/state", "/ui/api/inbox/undo", "/ui/api/work-status", "/ui/api/work-status/backlog",
 		"/ui/api/search",
 		"/ui/waits", "/ui/api/waits",
-		"/ui/milestones", "/ui/api/milestones", "/ui/check-runs", "/ui/api/check-runs":
+		"/ui/milestones", "/ui/api/milestones", "/ui/check-runs", "/ui/api/check-runs",
+		"/ui/web-builds", "/ui/api/web-builds":
 		return path // only literal, exact matches can reach here
 	}
 	switch {
@@ -26,6 +27,8 @@ func routePattern(path string) string {
 		return "/ui/api/check-runs/{project}/{number}"
 	case strings.HasPrefix(path, "/ui/check-runs/"):
 		return "/ui/check-runs/{project}/{number}"
+	case strings.HasPrefix(path, "/ui/web-builds/"):
+		return "/ui/web-builds/{id}/open"
 	case strings.HasPrefix(path, "/ui/milestones/"):
 		return "/ui/milestones/{id}"
 	case taskPriorityPathRE.MatchString(path):

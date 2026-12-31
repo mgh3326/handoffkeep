@@ -17,6 +17,7 @@ import { MilestonesPage } from "../milestones/MilestonesPage";
 import { MilestonePage } from "../milestones/MilestonePage";
 import { CheckRunsPage } from "../check-runs/CheckRunsPage";
 import { CheckRunPage } from "../check-runs/CheckRunPage";
+import { WebBuildsPage } from "../web-builds/WebBuildsPage";
 
 // The document viewer pulls in the markdown renderer, so it is a lazy chunk:
 // Home and Work never load it.
@@ -35,6 +36,7 @@ export type Route =
   | { view: "milestone"; id: string }
   | { view: "check-runs" }
   | { view: "check-run"; project: string; number: number }
+  | { view: "web-builds" }
   | { view: "doc"; key: string }
   | { view: "task"; id: string }
   | { view: "moved" };
@@ -66,6 +68,7 @@ export function matchRoute(pathname: string): Route {
   const milestone = /^\/ui\/milestones\/([1-9][0-9]{0,14})$/.exec(path);
   if (milestone) return { view: "milestone", id: milestone[1] };
   if (path === "/ui/check-runs") return { view: "check-runs" };
+  if (path === "/ui/web-builds") return { view: "web-builds" };
   const checkRun = /^\/ui\/check-runs\/([^/]+)\/([1-9][0-9]{0,14})$/.exec(path);
   if (checkRun) {
     try { return { view: "check-run", project: decodeURIComponent(checkRun[1]), number: Number(checkRun[2]) }; }
@@ -92,6 +95,8 @@ export function navKey(route: Route): NavKey | null {
     ? "milestones"
     : route.view === "check-run" || route.view === "check-runs"
     ? "check-runs"
+    : route.view === "web-builds"
+    ? "web-builds"
     : route.view === "home" || route.view === "work" || route.view === "deploys" || route.view === "work-status" || route.view === "fleet-status" || route.view === "waits" || route.view === "milestones"
     ? route.view
     : null;
@@ -131,6 +136,8 @@ export function RouteView({ route }: { route: Route }) {
       return <CheckRunsPage />;
     case "check-run":
       return <CheckRunPage project={route.project} number={route.number} />;
+    case "web-builds":
+      return <WebBuildsPage />;
     case "deploys":
       return <DeploysPage />;
     case "task":
