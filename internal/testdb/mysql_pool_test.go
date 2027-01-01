@@ -353,6 +353,105 @@ func TestMySQLDatabaseDiscard(t *testing.T) {
 	}
 }
 
+func TestMySQLDatabaseDiscardRoutinesAndEvents(t *testing.T) {
+	mysqlAddress(t)
+	for _, tc := range []struct{ name, stmt, schema, schemaCol, nameCol string }{
+		{"procedure", "CREATE PROCEDURE extra() SELECT 1", "routines", "routine_schema", "routine_name"},
+		{"event", "CREATE EVENT extra ON SCHEDULE EVERY 1 DAY DO SELECT 1", "events", "event_schema", "event_name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var first string
+			t.Run("change", func(t *testing.T) {
+				first = pool.Database(t)
+				execSQL(t, mysqlConn(t, first), tc.stmt)
+			})
+			next := pool.Database(t)
+			if next == first {
+				t.Fatal("reused a database with a leftover " + tc.name)
+			}
+			db := mysqlConn(t, next)
+			var count int
+			if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM information_schema."+tc.schema+" WHERE "+tc.schemaCol+"=DATABASE() AND "+tc.nameCol+"='extra'").Scan(&count); err != nil {
+				t.Fatal(err)
+			}
+			if count != 0 {
+				t.Fatalf("new database has %d leftover %s objects", count, tc.name)
+			}
+		})
+	}
+}
+
+func TestMySQLDatabaseDiscardChangedDefault(t *testing.T) {
+	mysqlAddress(t)
+	withDefault := NewMySQLPool(func(ctx context.Context, url string) error {
+		if err := migrateStore(ctx, url); err != nil {
+			return err
+		}
+		cfg, err := mysqlurl.Parse(url)
+		if err != nil {
+			return err
+		}
+		db, err := sql.Open("mysql", cfg.FormatDSN())
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		_, err = db.ExecContext(ctx, "ALTER TABLE sync_state ADD COLUMN marker VARCHAR(64) NOT NULL DEFAULT ' AUTO_INCREMENT=9'")
+		return err
+	})
+	t.Cleanup(func() { withDefault.close(t) })
+	var first string
+	t.Run("change", func(t *testing.T) {
+		first = withDefault.Database(t)
+		execSQL(t, mysqlConn(t, first), "ALTER TABLE sync_state MODIFY COLUMN marker VARCHAR(64) NOT NULL DEFAULT ' AUTO_INCREMENT=10'")
+	})
+	next := withDefault.Database(t)
+	if next == first {
+		t.Fatal("reused a database after a column default containing AUTO_INCREMENT changed")
+	}
+	db := mysqlConn(t, next)
+	var def string
+	if err := db.QueryRowContext(t.Context(), `SELECT column_default FROM information_schema.columns
+ WHERE table_schema=DATABASE() AND table_name='sync_state' AND column_name='marker'`).Scan(&def); err != nil {
+		t.Fatal(err)
+	}
+	if def != " AUTO_INCREMENT=9" {
+		t.Fatalf("new database default = %q, want %q", def, " AUTO_INCREMENT=9")
+	}
+}
+
+func TestSplitNextID(t *testing.T) {
+	fresh := "CREATE TABLE `t` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  `c` varchar(80) NOT NULL DEFAULT ' AUTO_INCREMENT=9'\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+	after := "CREATE TABLE `t` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  `c` varchar(80) NOT NULL DEFAULT ' AUTO_INCREMENT=9'\n) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4"
+	gotFresh, freshNext := splitNextID(fresh)
+	gotAfter, afterNext := splitNextID(after)
+	if freshNext != "" || afterNext != "AUTO_INCREMENT=2" {
+		t.Fatalf("fresh next = %q, after next = %q", freshNext, afterNext)
+	}
+	if gotFresh != gotAfter {
+		t.Fatalf("absent vs present AUTO_INCREMENT normalized differently:\nfresh: %q\nafter: %q", gotFresh, gotAfter)
+	}
+	ddl := "CREATE TABLE `t` (\n  `c` varchar(80) NOT NULL DEFAULT ' AUTO_INCREMENT=9'\n) ENGINE=InnoDB AUTO_INCREMENT=12 DEFAULT CHARSET=utf8mb4"
+	got, next := splitNextID(ddl)
+	if next != "AUTO_INCREMENT=12" {
+		t.Fatalf("next = %q, want AUTO_INCREMENT=12", next)
+	}
+	if !strings.Contains(got, "' AUTO_INCREMENT=9'") {
+		t.Fatalf("normalized DDL lost the column default: %s", got)
+	}
+	if strings.Contains(got, "AUTO_INCREMENT=12") {
+		t.Fatalf("normalized DDL kept the table option next id: %s", got)
+	}
+	if !strings.Contains(got, "ENGINE=InnoDB DEFAULT CHARSET") {
+		t.Fatalf("normalized DDL must keep the table options single-spaced: %q", got)
+	}
+	changed := strings.Replace(ddl, " AUTO_INCREMENT=9'", " AUTO_INCREMENT=10'", 1)
+	gotChanged, _ := splitNextID(changed)
+	if got == gotChanged {
+		t.Fatal("default text change was erased")
+	}
+}
+
 func TestMySQLDatabaseFailedRestore(t *testing.T) {
 	mysqlAddress(t)
 	broken := NewMySQLPool(func(ctx context.Context, url string) error {
