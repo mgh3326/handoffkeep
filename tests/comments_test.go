@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,10 +13,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/remote"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func commentURL(base string, id int64) string {
@@ -84,7 +83,7 @@ type taskSnapshot struct {
 	OpenTask   bool
 }
 
-func snapshotTask(t *testing.T, s *store.Store, db *pgx.Conn, id int64, lane string, laneQuestion int64) taskSnapshot {
+func snapshotTask(t *testing.T, s *store.Store, db *sql.DB, id int64, lane string, laneQuestion int64) taskSnapshot {
 	t.Helper()
 	x, found, err := s.GetTask(t.Context(), id)
 	if err != nil || !found {
@@ -93,7 +92,7 @@ func snapshotTask(t *testing.T, s *store.Store, db *pgx.Conn, id int64, lane str
 	snap := taskSnapshot{Events: len(x.Events)}
 	x.Events = nil
 	snap.Task = x
-	if err := db.QueryRow(t.Context(), `SELECT count(*) FROM relay_events WHERE owner_lane=$1`, lane).Scan(&snap.LaneEvents); err != nil {
+	if err := db.QueryRowContext(t.Context(), `SELECT count(*) FROM relay_events WHERE owner_lane=?`, lane).Scan(&snap.LaneEvents); err != nil {
 		t.Fatal(err)
 	}
 	openLane, err := s.ListOpenLaneDecisions(t.Context(), 1000)
@@ -142,11 +141,8 @@ func TestTaskCommentNeverMovesTaskOrDecisions(t *testing.T) {
 			t.Errorf("close cleanup task: %v", err)
 		}
 	})
-	db, err := pgx.Connect(t.Context(), testdb.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close(t.Context())
+	db := openTestDB(t, testDatabase(t))
+	defer db.Close()
 	before := snapshotTask(t, s, db, task.ID, lane, question.ID)
 	if !before.OpenLane || !before.OpenTask || before.Task.State != "developing" || !before.Task.AwaitingDecision {
 		t.Fatalf("fixture not open: %+v", before)
@@ -240,22 +236,16 @@ func TestTaskCommentsDatabaseAppendOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := pgx.Connect(t.Context(), testdb.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close(t.Context())
+	db := openGuardedDB(t, testDatabase(t))
+	defer db.Close()
 	for _, sql := range []string{
-		"UPDATE task_comments SET body='mutated' WHERE id=$1",
-		"UPDATE task_comments SET author='operator' WHERE id=$1",
-		"DELETE FROM task_comments WHERE id=$1",
+		"UPDATE task_comments SET body='mutated' WHERE id=?",
+		"UPDATE task_comments SET author='operator' WHERE id=?",
+		"DELETE FROM task_comments WHERE id=?",
 	} {
-		if _, err := db.Exec(t.Context(), sql, x.ID); err == nil || !strings.Contains(err.Error(), "append-only") {
+		if _, err := db.ExecContext(t.Context(), sql, x.ID); err == nil || !strings.Contains(err.Error(), "append-only") {
 			t.Fatalf("append-only mutation %q err=%v", sql, err)
 		}
-	}
-	if _, err := db.Exec(t.Context(), "TRUNCATE task_comments"); err == nil || !strings.Contains(err.Error(), "append-only") {
-		t.Fatalf("truncate err=%v", err)
 	}
 	got := listComments(t, s, task.ID)
 	if len(got) != 1 || got[0].Body != "original" || got[0].Author != "node" {

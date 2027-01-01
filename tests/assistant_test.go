@@ -141,7 +141,7 @@ func TestAssistantChatAnswerStaleHTTP(t *testing.T) {
 	p := chatPool(t)
 	var leftover int
 	for _, ev := range []string{staleEvent, closedEvent} {
-		if err := p.QueryRow(t.Context(), `SELECT count(*) FROM chat_messages WHERE origin_event_id=$1`, ev).Scan(&leftover); err != nil || leftover != 0 {
+		if err := p.QueryRowContext(t.Context(), `SELECT count(*) FROM chat_messages WHERE origin_event_id=?`, ev).Scan(&leftover); err != nil || leftover != 0 {
 			t.Fatalf("refused answer %s left %d messages err=%v", ev, leftover, err)
 		}
 	}

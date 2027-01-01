@@ -8,23 +8,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestUIDecisions(t *testing.T) {
-	_, url := testdb.Schema(t, "ui_decisions")
+	url := testDatabase(t)
 	s, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	pool, err := pgxpool.New(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := openTestDB(t, url)
 	project := fmt.Sprintf("decisions-%d", time.Now().UnixNano())
 	if _, err = s.AddTaskProject(t.Context(), project, "fixture"); err != nil {
 		t.Fatal(err)
@@ -38,7 +32,7 @@ func TestUIDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	var id int64
-	if err = pool.QueryRow(t.Context(), `SELECT id FROM decision_requests WHERE source='task_request' AND source_ref=$1`, req.Request.ID).Scan(&id); err != nil {
+	if err = pool.QueryRowContext(t.Context(), `SELECT id FROM decision_requests WHERE source='task_request' AND source_ref=?`, req.Request.ID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	fixture := newUIJWTFixture(t)
@@ -86,8 +80,12 @@ func TestUIDecisions(t *testing.T) {
 	if status := boardJSON(t, h.Client(), h.URL+"/ui/api/attention", token, &attention); status != http.StatusOK || attention.Decisions.Overdue > attention.Decisions.Count {
 		t.Fatalf("attention=%+v status=%d", attention, status)
 	}
-	var flagID int64
-	if err = pool.QueryRow(t.Context(), `INSERT INTO decision_requests(source,source_ref,task_id,question,created_at,updated_at) VALUES('task_flag','fixture',$1,'legacy',now(),now()) RETURNING id`, task.ID).Scan(&flagID); err != nil {
+	res, err := pool.ExecContext(t.Context(), `INSERT INTO decision_requests(source,source_ref,task_id,question,created_at,updated_at) VALUES('task_flag','fixture',?,'legacy',now(),now())`, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flagID, err := res.LastInsertId()
+	if err != nil {
 		t.Fatal(err)
 	}
 	flagPath := fmt.Sprintf("%s/ui/api/decisions/%d", h.URL, flagID)
@@ -104,14 +102,14 @@ func TestUIDecisions(t *testing.T) {
 	if _, err = s.ResolveDecisionRequest(t.Context(), task.ID, "fixture", store.DecisionResolveInput{RequestID: next.Request.ID, Kind: store.DecisionRequestAnswered, Option: "A"}); err != nil {
 		t.Fatal(err)
 	}
-	if err = pool.QueryRow(t.Context(), `SELECT id FROM decision_requests WHERE source='task_request' AND source_ref=$1`, next.Request.ID).Scan(&id); err != nil {
+	if err = pool.QueryRowContext(t.Context(), `SELECT id FROM decision_requests WHERE source='task_request' AND source_ref=?`, next.Request.ID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	path = fmt.Sprintf("%s/ui/api/decisions/%d", h.URL, id)
 	if status := boardJSON(t, h.Client(), path, token, &detail); status != 200 || detail["disabled_reason"] != "closed" {
 		t.Fatalf("closed=%v status=%d", detail, status)
 	}
-	if _, err = pool.Exec(t.Context(), `ALTER TABLE decision_requests RENAME TO decisions_unavailable`); err != nil {
+	if _, err = pool.ExecContext(t.Context(), `RENAME TABLE decision_requests TO decisions_unavailable`); err != nil {
 		t.Fatal(err)
 	}
 	r := uiRequest(t, h.Client(), http.MethodGet, h.URL+"/ui/api/decisions?tab=open", token, "")
@@ -126,7 +124,7 @@ func TestUIDecisions(t *testing.T) {
 // hk 4788: the console's decision detail carries each option's pictures and
 // videos with the MIME type and original name the page renders them by.
 func TestUIDecisionDetailOptionMedia(t *testing.T) {
-	_, url := testdb.Schema(t, "ui_decision_media")
+	url := testDatabase(t)
 	s, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
@@ -157,13 +155,9 @@ func TestUIDecisionDetailOptionMedia(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool, err := pgxpool.New(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := openTestDB(t, url)
 	var id int64
-	if err = pool.QueryRow(t.Context(), `SELECT id FROM decision_requests WHERE source='task_request' AND source_ref=$1`, req.Request.ID).Scan(&id); err != nil {
+	if err = pool.QueryRowContext(t.Context(), `SELECT id FROM decision_requests WHERE source='task_request' AND source_ref=?`, req.Request.ID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	// options_ko carries the translated labels only. The translated text below

@@ -11,7 +11,6 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 const quotaFreeKey = "devin:0123456789abcdef"
@@ -20,10 +19,10 @@ const quotaFreeHolder = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 // The two contract bodies are accepted, stored, returned unchanged by latest,
 // and deduplicated on free_bucket; malformed bodies and old-client bodies keep
 // their existing results.
-func TestQuotaFreeBucketPostgres(t *testing.T) {
-	// Own schema, like TestQuotaWriteScopePostgres: fixed account keys and
+func TestQuotaFreeBucket(t *testing.T) {
+	// Own leased database, like TestQuotaWriteScope: fixed account keys and
 	// deduplicated observations would replay rows left in a reused database.
-	_, url := testdb.Schema(t, "quota_free_bucket")
+	url := testDatabase(t)
 	s, err := store.Open(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)

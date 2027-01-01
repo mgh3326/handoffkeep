@@ -10,38 +10,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/remote"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func taskTestStore(t *testing.T) *store.Store {
 	t.Helper()
-	url := testdb.URL(t)
-	s, err := store.Open(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	return s
-}
-
-// schemaTestStore opens a Store on a throwaway schema and returns the
-// schema's database URL as well, so a whole-table count can target the same
-// schema the Store writes to. Tests that compare whole-table counts use it:
-// the shared schema is written by tests in other packages at the same time,
-// so a global count taken there is not stable (AGENTS.md §Tests).
-func schemaTestStore(t *testing.T, prefix string) (*store.Store, string) {
-	t.Helper()
-	_, url := testdb.Schema(t, prefix)
-	s, err := store.Open(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	return s, url
+	return testStore(t)
 }
 
 func taskLane(t *testing.T) string { return fmt.Sprintf("task-%d", time.Now().UnixNano()) }
@@ -232,16 +208,13 @@ func TestTaskEventsDatabaseAppendOnly(t *testing.T) {
 	if err != nil || !found || len(got.Events) != 1 {
 		t.Fatalf("task=%+v found=%v err=%v", got, found, err)
 	}
-	db, err := pgx.Connect(t.Context(), testdb.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close(t.Context())
+	db := openGuardedDB(t, testDatabase(t))
+	defer db.Close()
 	for _, sql := range []string{
-		"UPDATE task_events SET note='mutated' WHERE id=$1",
-		"DELETE FROM task_events WHERE id=$1",
+		"UPDATE task_events SET note='mutated' WHERE id=?",
+		"DELETE FROM task_events WHERE id=?",
 	} {
-		if _, err := db.Exec(t.Context(), sql, got.Events[0].ID); err == nil {
+		if _, err := db.ExecContext(t.Context(), sql, got.Events[0].ID); err == nil {
 			t.Fatalf("append-only mutation succeeded: %s", sql)
 		}
 	}

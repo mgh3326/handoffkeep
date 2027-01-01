@@ -14,10 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // Disposition contract tests (#493). Design:
@@ -91,9 +89,7 @@ func openGen(t *testing.T, s *store.Store, id int64) int64 {
 }
 
 // dispositionCounts counts only rows that belong to lane: its tasks, their
-// events and relay events owned by it. Tests in the shared schema must not
-// compare global counts (AGENTS.md §Tests): other packages write there
-// concurrently, so a whole-table count is not stable.
+// events and relay events owned by it.
 type dispositionCounts struct {
 	Tasks, TaskEvents, Relay, Backlog, ItemEvents int64
 	ItemState                                     string
@@ -101,14 +97,11 @@ type dispositionCounts struct {
 
 func dispositionRowCounts(t *testing.T, lane string, id int64) dispositionCounts {
 	t.Helper()
-	db, err := pgx.Connect(t.Context(), testdb.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close(t.Context())
+	db := openTestDB(t, testDatabase(t))
+	defer db.Close()
 	var c dispositionCounts
-	if err := db.QueryRow(t.Context(), `SELECT (SELECT COUNT(*) FROM tasks WHERE lane=$1),(SELECT COUNT(*) FROM task_events e JOIN tasks x ON x.id=e.task_id WHERE x.lane=$1),(SELECT COUNT(*) FROM relay_events WHERE owner_lane=$1),
-		(SELECT COUNT(*) FROM tasks WHERE lane=$1 AND state='backlog'),(SELECT COUNT(*) FROM task_events WHERE task_id=$2),(SELECT state FROM tasks WHERE id=$2)`, lane, id).
+	if err := db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM tasks WHERE lane=?),(SELECT COUNT(*) FROM task_events e JOIN tasks x ON x.id=e.task_id WHERE x.lane=?),(SELECT COUNT(*) FROM relay_events WHERE owner_lane=?),
+		(SELECT COUNT(*) FROM tasks WHERE lane=? AND state='backlog'),(SELECT COUNT(*) FROM task_events WHERE task_id=?),(SELECT state FROM tasks WHERE id=?)`, lane, lane, lane, lane, id, id).
 		Scan(&c.Tasks, &c.TaskEvents, &c.Relay, &c.Backlog, &c.ItemEvents, &c.ItemState); err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +345,7 @@ func TestDispositionApplyUsesLegalEdges(t *testing.T) {
 
 // AC ③ / AC+3 / AC+4 / M12: one definition, lane-independent, replayable.
 func TestDispositionSummaryDefinition(t *testing.T) {
-	s, _ := schemaTestStore(t, "disposition_summary")
+	s := taskTestStore(t)
 	ctx := t.Context()
 	laneA, laneB := uiLane(t, "director"), uiLane(t, "other-director")
 	drainOpenDispositions(t, s)
@@ -441,7 +434,7 @@ func TestDispositionSummaryDefinition(t *testing.T) {
 
 // ESC-2 / C3: beyond the batch limit the summary names the next batch.
 func TestDispositionSummaryNamesNextBatch(t *testing.T) {
-	s, _ := schemaTestStore(t, "disposition_next_batch")
+	s := taskTestStore(t)
 	lane := uiLane(t, "director")
 	t.Cleanup(func() { drainOpenDispositions(t, s) })
 	base, err := s.DispositionSummary(t.Context(), time.Now().UTC())
@@ -648,7 +641,7 @@ func TestDispositionOriginIsFixedAfterCreation(t *testing.T) {
 
 // Director ruling on SHOULD-2: re-asking clears the previous answer.
 func TestDispositionReaskClearsAnswer(t *testing.T) {
-	s, _ := schemaTestStore(t, "disposition_reask")
+	s := taskTestStore(t)
 	drainOpenDispositions(t, s)
 	t.Cleanup(func() { drainOpenDispositions(t, s) })
 	lane := uiLane(t, "director")

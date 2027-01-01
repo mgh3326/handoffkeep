@@ -11,15 +11,14 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
-func TestPostgresMigrationAndCoreRoundTrip(t *testing.T) {
-	// Own schema: the document keys are fixed, so a shared schema would let a
-	// repeated or concurrent run overwrite the same rows and leave fixtures for
-	// other tests. A throwaway schema also proves the migrations run on an
-	// empty database.
-	_, url := testdb.Schema(t, "core_round_trip")
+func TestMigrationAndCoreRoundTrip(t *testing.T) {
+	// Own leased database: the document keys are fixed, so a shared database
+	// would let a repeated or concurrent run overwrite the same rows and leave
+	// fixtures for other tests. A fresh lease also proves the migrations run on
+	// an empty database.
+	url := testDatabase(t)
 	s, err := store.Open(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)
@@ -68,10 +67,10 @@ func request(t *testing.T, c *http.Client, method, url, token string, body any) 
 }
 
 func TestHTTPPersistenceSearchAndRetention(t *testing.T) {
-	// Own schema: the document keys are fixed, so a shared schema would let a
-	// repeated or concurrent run overwrite the same rows and leave fixtures for
-	// other tests.
-	_, url := testdb.Schema(t, "http_persistence")
+	// Own leased database: the document keys are fixed, so a shared database
+	// would let a repeated or concurrent run overwrite the same rows and leave
+	// fixtures for other tests.
+	url := testDatabase(t)
 	s, err := store.Open(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)

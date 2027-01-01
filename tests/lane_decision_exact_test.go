@@ -36,7 +36,7 @@ func TestLaneDecisionClosesOnlyOnExactID(t *testing.T) {
 		return seedRelay(t, s, lane, "lane.event", "", "[decision-needed] "+text, "", "")
 	}
 	// Cleanup closes the questions the subtests intentionally leave open so the
-	// shared database does not leak cards into later tests' decision pages.
+	// leased database does not keep cards after this test.
 	var leftovers []store.RelayEvent
 	t.Cleanup(func() {
 		for index, q := range leftovers {

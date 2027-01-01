@@ -3,6 +3,7 @@ package tests
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,9 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // The batch parser's unexported product constant is intentionally asserted at
@@ -24,23 +23,16 @@ import (
 // cards accepted by one default-toolchain form request.
 const p4DecisionBatchRenderLimit = 1000
 
-// p4URLs maps each p4Store to its schema's database URL, for the fixtures
-// that write rows directly.
+// p4URLs maps each p4Store to its leased database URL, for the fixtures that
+// write rows directly.
 var p4URLs sync.Map
 
-// p4Store opens a store on a throwaway schema (hk 3294). These tests read
-// and submit the whole decision page, which lists every open decision in the
-// schema: on the shared one, rows other tests left open (tasks, escalations,
-// decision requests) render among the cards and take answer slots, and which
-// test fails then depends on test order and timing.
+// p4Store opens a store on a leased database (hk 3294). These tests read and
+// submit the whole decision page, which lists every open decision in the
+// database.
 func p4Store(t *testing.T) *store.Store {
 	t.Helper()
-	_, url := testdb.Schema(t, "ui_p4")
-	s, err := store.Open(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
+	s, url := testStoreAndDatabase(t)
 	p4URLs.Store(s, url)
 	t.Cleanup(func() { p4URLs.Delete(s) })
 	return s
@@ -81,7 +73,7 @@ func p4PostJSON(t *testing.T, h *httptest.Server, path string, input any) (int, 
 
 func p4Task(t *testing.T, h *httptest.Server, lane, title, kind string) int64 {
 	t.Helper()
-	// The fixtures share titles ("hidden ... backlog") in the shared schema,
+	// The fixtures share titles ("hidden ... backlog") in the database,
 	// so they answer the duplicate check with new.
 	status, body := p4PostJSON(t, h, "/v1/tasks", map[string]any{"lane": lane, "title": title, "kind": kind, "project": "experiment", "new": true})
 	if status != http.StatusCreated {
@@ -125,7 +117,7 @@ type p4OpenDecisionCounts struct {
 }
 
 type p4OwnedDecisionCounter struct {
-	db            *pgx.Conn
+	db            *sql.DB
 	taskIDs       []int64
 	escalationIDs []int64
 	laneIDs       []int64
@@ -133,23 +125,34 @@ type p4OwnedDecisionCounter struct {
 
 func (counter p4OwnedDecisionCounter) counts(t *testing.T) p4OpenDecisionCounts {
 	t.Helper()
-	counts := p4OpenDecisionCounts{}
-	err := counter.db.QueryRow(t.Context(), `SELECT
-		(SELECT COUNT(*) FROM tasks WHERE id = ANY($1) AND awaiting_decision),
-		(SELECT COUNT(*) FROM relay_events e WHERE e.id = ANY($2) AND e.kind='job.escalate' AND NOT EXISTS (
+	args := make([]any, 0, len(counter.taskIDs)+len(counter.escalationIDs)+len(counter.laneIDs))
+	for _, id := range counter.taskIDs {
+		args = append(args, id)
+	}
+	for _, id := range counter.escalationIDs {
+		args = append(args, id)
+	}
+	for _, id := range counter.laneIDs {
+		args = append(args, id)
+	}
+	query := `SELECT
+		(SELECT COUNT(*) FROM tasks WHERE id IN (` + questionMarks(len(counter.taskIDs)) + `) AND awaiting_decision),
+		(SELECT COUNT(*) FROM relay_events e WHERE e.id IN (` + questionMarks(len(counter.escalationIDs)) + `) AND e.kind='job.escalate' AND NOT EXISTS (
 			SELECT 1 FROM relay_events resolved WHERE resolved.job_id=e.job_id
 			AND resolved.kind IN ('job.joined','job.completed','job.lost','job.revoked') AND resolved.id>e.id
 		) AND NOT EXISTS (
 			SELECT 1 FROM relay_events resolved WHERE resolved.kind='lane.event'
 			AND resolved.owner_lane=e.owner_lane AND resolved.id>e.id
-			AND resolved.event_id LIKE '%decision-escalation-' || e.id::text || '-%'
+			AND resolved.event_id LIKE CONCAT('%decision-escalation-', CAST(e.id AS CHAR), '-%')
 		)),
-		(SELECT COUNT(*) FROM relay_events e WHERE e.id = ANY($3) AND e.kind='lane.event'
+		(SELECT COUNT(*) FROM relay_events e WHERE e.id IN (` + questionMarks(len(counter.laneIDs)) + `) AND e.kind='lane.event'
 		AND e.text LIKE '[decision-needed]%' AND NOT EXISTS (
 			SELECT 1 FROM relay_events resolved WHERE resolved.kind='lane.event'
 			AND resolved.owner_lane=e.owner_lane AND resolved.id>e.id
-			AND resolved.text LIKE '[decision-answered] #' || e.id::text || ':%'
-		))`, counter.taskIDs, counter.escalationIDs, counter.laneIDs).Scan(&counts.Tasks, &counts.Escalations, &counts.Lanes)
+			AND resolved.text LIKE CONCAT('[decision-answered] #', CAST(e.id AS CHAR), ':%')
+		))`
+	counts := p4OpenDecisionCounts{}
+	err := counter.db.QueryRowContext(t.Context(), query, args...).Scan(&counts.Tasks, &counts.Escalations, &counts.Lanes)
 	if err != nil {
 		t.Fatal(err)
 	}

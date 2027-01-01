@@ -185,7 +185,7 @@ func TestUIWriteNeverLeaksHubToken(t *testing.T) {
 
 func TestUIDocIngressBadgeAndApproval(t *testing.T) {
 	t.Setenv("HANDOFFKEEP_UI_LANES", "lane-a")
-	s, dbURL := schemaTestStore(t, "ui_doc_ingress")
+	s, dbURL := testStoreAndDatabase(t)
 	fixture := newUIJWTFixture(t)
 	hub := newFakeIngressHub(t)
 	h := newUITestServer(t, s, fixture, hub.server.URL, "hub-test-token", 0)

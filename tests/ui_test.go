@@ -15,11 +15,9 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 	"github.com/mgh3326/handoffkeep/internal/ui"
 )
 
@@ -151,13 +149,7 @@ func responseText(t *testing.T, response *http.Response) string {
 
 func uiStore(t *testing.T) *store.Store {
 	t.Helper()
-	url := testdb.URL(t)
-	s, err := store.Open(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	return s
+	return testStore(t)
 }
 
 func uiLane(t *testing.T, prefix string) string {
@@ -264,7 +256,7 @@ func mustOtherKey(t *testing.T) *rsa.PrivateKey {
 }
 
 func TestUIFailClosedAndMethodGuard(t *testing.T) {
-	s, dbURL := schemaTestStore(t, "ui_method_guard")
+	s, dbURL := testStoreAndDatabase(t)
 	bare := httptest.NewServer(api.Server{Service: api.Service{Store: s}, Tokens: api.Tokens{"node": "node-token"}}.Handler())
 	defer bare.Close()
 	for _, endpoint := range []string{"/ui", "/ui/queue", "/ui/timeline", "/ui/events", "/ui/static/htmx.min.js"} {
@@ -307,40 +299,31 @@ func TestUIFailClosedAndMethodGuard(t *testing.T) {
 type rowCounts struct{ Relay, Tasks, TaskEvents int64 }
 
 // uiLaneRowCounts counts only rows that belong to lane: its tasks, their
-// events and relay events owned by it. Tests in the shared schema must not
-// compare global counts (AGENTS.md): other packages write there concurrently.
+// events and relay events owned by it.
 func uiLaneRowCounts(t *testing.T, lane string) rowCounts {
 	t.Helper()
-	return uiLaneRowCountsAt(t, testdb.URL(t), lane)
+	return uiLaneRowCountsAt(t, testDatabase(t), lane)
 }
 
 // uiLaneRowCountsAt is uiLaneRowCounts in the database dbURL names.
 func uiLaneRowCountsAt(t *testing.T, dbURL, lane string) rowCounts {
 	t.Helper()
-	db, err := pgx.Connect(t.Context(), dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close(t.Context())
+	db := openTestDB(t, dbURL)
+	defer db.Close()
 	var counts rowCounts
-	if err := db.QueryRow(t.Context(), `SELECT (SELECT COUNT(*) FROM relay_events WHERE owner_lane=$1),(SELECT COUNT(*) FROM tasks WHERE lane=$1),(SELECT COUNT(*) FROM task_events e JOIN tasks x ON x.id=e.task_id WHERE x.lane=$1)`, lane).Scan(&counts.Relay, &counts.Tasks, &counts.TaskEvents); err != nil {
+	if err := db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM relay_events WHERE owner_lane=?),(SELECT COUNT(*) FROM tasks WHERE lane=?),(SELECT COUNT(*) FROM task_events e JOIN tasks x ON x.id=e.task_id WHERE x.lane=?)`, lane, lane, lane).Scan(&counts.Relay, &counts.Tasks, &counts.TaskEvents); err != nil {
 		t.Fatal(err)
 	}
 	return counts
 }
 
-// uiRowCountsAt counts whole tables in dbURL. Pass a throwaway schema
-// (schemaTestStore) — a global count in the shared schema moves whenever a
-// concurrently running package writes a row (AGENTS.md §Tests).
+// uiRowCountsAt counts whole tables in dbURL.
 func uiRowCountsAt(t *testing.T, dbURL string) rowCounts {
 	t.Helper()
-	db, err := pgx.Connect(t.Context(), dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close(t.Context())
+	db := openTestDB(t, dbURL)
+	defer db.Close()
 	var counts rowCounts
-	if err := db.QueryRow(t.Context(), `SELECT (SELECT COUNT(*) FROM relay_events),(SELECT COUNT(*) FROM tasks),(SELECT COUNT(*) FROM task_events)`).Scan(&counts.Relay, &counts.Tasks, &counts.TaskEvents); err != nil {
+	if err := db.QueryRowContext(t.Context(), `SELECT (SELECT COUNT(*) FROM relay_events),(SELECT COUNT(*) FROM tasks),(SELECT COUNT(*) FROM task_events)`).Scan(&counts.Relay, &counts.Tasks, &counts.TaskEvents); err != nil {
 		t.Fatal(err)
 	}
 	return counts

@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,12 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/remote"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // #769 (decision/2026-09-27/task-job-linkage item 2): a transition that lands
@@ -150,22 +148,20 @@ func TestTaskJobIDRefsPatchAloneCannotEnterActive(t *testing.T) {
 	}
 }
 
-func taskDB(t *testing.T) *pgxpool.Pool {
+func taskDB(t *testing.T) *sql.DB {
 	t.Helper()
-	db, err := pgxpool.New(t.Context(), testdb.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(db.Close)
-	return db
+	return openTestDB(t, testDatabase(t))
 }
 
 // insertLegacyTask writes a pre-guard row directly: active state, no
 // claimant, no job — the shape the decision forbids going forward.
-func insertLegacyTask(t *testing.T, db *pgxpool.Pool, lane, title, state string) store.Task {
+func insertLegacyTask(t *testing.T, db *sql.DB, lane, title, state string) store.Task {
 	t.Helper()
-	var id int64
-	err := db.QueryRow(t.Context(), `INSERT INTO tasks(lane,title,kind,state,refs,claimed_by,created_by,created_at,updated_at,last_activity_at) VALUES($1,$2,'implement',$3,'{}'::jsonb,'','legacy',now(),now(),now()) RETURNING id`, lane, title, state).Scan(&id)
+	res, err := db.ExecContext(t.Context(), `INSERT INTO tasks(lane,title,kind,state,refs,claimed_by,created_by,created_at,updated_at,last_activity_at) VALUES(?,?,'implement',?,'{}','','legacy',now(),now(),now())`, lane, title, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := res.LastInsertId()
 	if err != nil {
 		t.Fatal(err)
 	}

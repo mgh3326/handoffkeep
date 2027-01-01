@@ -93,7 +93,7 @@ func setHub(hub *fakeIngressHub, mode string, persist func(ingressRequest)) {
 }
 
 func TestUIDispositionSingleAnswerRecordsThenNotifies(t *testing.T) {
-	s, _ := schemaTestStore(t, "ui_disposition_single")
+	s := taskTestStore(t)
 	drainOpenDispositions(t, s)
 	t.Cleanup(func() { drainOpenDispositions(t, s) })
 	fixture := newUIJWTFixture(t)
@@ -138,7 +138,7 @@ func TestUIDispositionSingleAnswerRecordsThenNotifies(t *testing.T) {
 // ESC-5 / tester surface ④: record first; a failed emit is shown and can be
 // re-sent with the same event ID and text.
 func TestUIDispositionEmitFailureStaysRecordedAndRenotifies(t *testing.T) {
-	s, _ := schemaTestStore(t, "ui_disposition_emit")
+	s := taskTestStore(t)
 	drainOpenDispositions(t, s)
 	t.Cleanup(func() { drainOpenDispositions(t, s) })
 	fixture := newUIJWTFixture(t)
@@ -183,7 +183,7 @@ func TestUIDispositionEmitFailureStaysRecordedAndRenotifies(t *testing.T) {
 
 // AC ④ / AC+2: one POST answers exactly the rendered snapshot.
 func TestUIDispositionBatchIsOneActionOverTheSnapshot(t *testing.T) {
-	s, dbURL := schemaTestStore(t, "ui_disposition_batch")
+	s, dbURL := testStoreAndDatabase(t)
 	drainOpenDispositions(t, s)
 	t.Cleanup(func() { drainOpenDispositions(t, s) })
 	fixture := newUIJWTFixture(t)
@@ -247,7 +247,7 @@ func TestUIDispositionBatchIsOneActionOverTheSnapshot(t *testing.T) {
 
 // ESC-2 / C3: beyond 50 open items the header and the button name the next batch.
 func TestUIDispositionNextBatchIsShown(t *testing.T) {
-	s, _ := schemaTestStore(t, "ui_disposition_next_batch")
+	s := taskTestStore(t)
 	drainOpenDispositions(t, s)
 	t.Cleanup(func() { drainOpenDispositions(t, s) })
 	fixture := newUIJWTFixture(t)
@@ -271,7 +271,7 @@ func TestUIDispositionNextBatchIsShown(t *testing.T) {
 
 // AC+1 / C1 / C4 / tester surface ①: every non-operator path is refused and writes nothing.
 func TestUIDispositionRefusesNonOperatorPaths(t *testing.T) {
-	s, dbURL := schemaTestStore(t, "ui_disposition_refuse")
+	s, dbURL := testStoreAndDatabase(t)
 	drainOpenDispositions(t, s)
 	t.Cleanup(func() { drainOpenDispositions(t, s) })
 	lane := uiLane(t, "director")
@@ -363,7 +363,7 @@ func TestUIDispositionRefusesNonOperatorPaths(t *testing.T) {
 // Director ruling on SHOULD-3: glance reports open disposition items beside,
 // not inside, decisions_pending.
 func TestUIGlanceReportsDispositionsSeparately(t *testing.T) {
-	s, _ := schemaTestStore(t, "ui_glance_dispositions")
+	s := taskTestStore(t)
 	drainOpenDispositions(t, s)
 	t.Cleanup(func() { drainOpenDispositions(t, s) })
 	fixture := newUIJWTFixture(t)

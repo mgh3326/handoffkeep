@@ -2,7 +2,6 @@ package tests
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -12,9 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func relayPayload(lane, job string) map[string]any {
@@ -60,32 +57,29 @@ func postRelayEvent(t *testing.T, hURL, token string, body map[string]any) (int,
 // escalations exist; this query always reaches the target row.
 func relayEscalationOpen(t *testing.T, id int64) bool {
 	t.Helper()
-	return relayEscalationOpenAt(t, testdb.URL(t), id)
+	return relayEscalationOpenAt(t, testDatabase(t), id)
 }
 
 // relayEscalationOpenAt is relayEscalationOpen in the database dbURL names.
 func relayEscalationOpenAt(t *testing.T, dbURL string, id int64) bool {
 	t.Helper()
-	db, err := pgx.Connect(t.Context(), dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close(context.Background())
-	var open bool
-	err = db.QueryRow(t.Context(), `SELECT EXISTS(
-		SELECT 1 FROM relay_events e WHERE e.id=$1 AND e.kind='job.escalate'
+	db := openTestDB(t, dbURL)
+	defer db.Close()
+	var open int
+	err := db.QueryRowContext(t.Context(), `SELECT EXISTS(
+		SELECT 1 FROM relay_events e WHERE e.id=? AND e.kind='job.escalate'
 		AND NOT EXISTS (
 			SELECT 1 FROM relay_events resolved WHERE resolved.job_id=e.job_id
 			AND resolved.kind IN ('job.joined','job.completed','job.lost','job.revoked') AND resolved.id>e.id
 		) AND NOT EXISTS (
 			SELECT 1 FROM relay_events resolved WHERE resolved.kind='lane.event'
 			AND resolved.owner_lane=e.owner_lane AND resolved.id>e.id
-			AND resolved.event_id LIKE '%decision-escalation-' || e.id::text || '-%'
+			AND resolved.event_id LIKE CONCAT('%decision-escalation-', e.id, '-%')
 		))`, id).Scan(&open)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return open
+	return open != 0
 }
 
 func TestRelayEventsIdempotent(t *testing.T) {

@@ -11,14 +11,13 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // GET /v1/documents?id=<n> fetches one document by numeric id behind the
 // existing bearer auth; it is a read-only extension of the collection route
 // and never a write path (#551).
 func TestDocumentGetByIDRoute(t *testing.T) {
-	url := testdb.URL(t)
+	url := testDatabase(t)
 	s, err := store.Open(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)

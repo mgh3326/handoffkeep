@@ -8,7 +8,7 @@ package tests
 // values needed by each case are changed.
 
 import (
-	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,9 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 type deployRecordFixture struct {
@@ -112,36 +110,31 @@ func seedDeployDoc(t *testing.T, s *store.Store, key, body string) {
 // deployDB opens a direct connection for the two things the store API does
 // not expose on purpose: wiping deploy/ fixtures and inserting a merged
 // task_event at a controlled timestamp with a controlled refs snapshot.
-func deployDB(t *testing.T) *pgx.Conn { return deployDBAt(t, testdb.URL(t)) }
+func deployDB(t *testing.T) *sql.DB { return deployDBAt(t, testDatabase(t)) }
 
-func deployDBAt(t *testing.T, dbURL string) *pgx.Conn {
+func deployDBAt(t *testing.T, dbURL string) *sql.DB {
 	t.Helper()
-	db, err := pgx.Connect(t.Context(), dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close(context.Background()) })
-	return db
+	return openTestDB(t, dbURL)
 }
 
-func wipeDeployDocs(t *testing.T, db *pgx.Conn) {
+func wipeDeployDocs(t *testing.T, db *sql.DB) {
 	t.Helper()
-	if _, err := db.Exec(t.Context(), `DELETE FROM documents WHERE key LIKE 'deploy/%'`); err != nil {
+	if _, err := db.ExecContext(t.Context(), "DELETE FROM documents WHERE `key` LIKE 'deploy/%'"); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func seedMergedEvent(t *testing.T, db *pgx.Conn, s *store.Store, title, pr string, at time.Time) int64 {
+func seedMergedEvent(t *testing.T, db *sql.DB, s *store.Store, title, pr string, at time.Time) int64 {
 	t.Helper()
 	task := createUITask(t, s, uiLane(t, "deploy"), title)
 	refs, err := json.Marshal(map[string]string{"pr": pr})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec(t.Context(), `UPDATE tasks SET state='merged', refs=$2::jsonb, updated_at=$3 WHERE id=$1`, task.ID, string(refs), at); err != nil {
+	if _, err = db.ExecContext(t.Context(), `UPDATE tasks SET state='merged', refs=?, updated_at=? WHERE id=?`, string(refs), at, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec(t.Context(), `INSERT INTO task_events(task_id,"from","to","by",note,refs,at) VALUES($1,'join','merged','deploy-test','',$2::jsonb,$3)`, task.ID, string(refs), at); err != nil {
+	if _, err = db.ExecContext(t.Context(), "INSERT INTO task_events(task_id,`from`,`to`,`by`,note,refs,at) VALUES(?,'join','merged','deploy-test','',?,?)", task.ID, string(refs), at); err != nil {
 		t.Fatal(err)
 	}
 	return task.ID
@@ -149,16 +142,28 @@ func seedMergedEvent(t *testing.T, db *pgx.Conn, s *store.Store, title, pr strin
 
 // Each task contributes only its latest merge. Fill the bounded scan with
 // distinct merged tasks rather than repeated historical merges of one task.
-func seedMergedEventsBulk(t *testing.T, db *pgx.Conn, s *store.Store, n int, at time.Time) {
+func seedMergedEventsBulk(t *testing.T, db *sql.DB, s *store.Store, n int, at time.Time) {
 	t.Helper()
 	lane := uiLane(t, "deploy-bulk")
-	_, err := db.Exec(t.Context(), `WITH inserted AS (
- INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at)
- SELECT $1,'bulk merged','implement','merged','deploy-test',$2,$2,$2 FROM generate_series(1,$3)
- RETURNING id)
- INSERT INTO task_events(task_id,"from","to","by",note,refs,at)
- SELECT id,'join','merged','deploy-test','','{}'::jsonb,$2 FROM inserted`, lane, at, n)
+	tx, err := db.BeginTx(t.Context(), nil)
 	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for range n {
+		res, err := tx.ExecContext(t.Context(), `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES(?,'bulk merged','implement','merged','deploy-test',?,?,?)`, lane, at, at, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(t.Context(), "INSERT INTO task_events(task_id,`from`,`to`,`by`,note,refs,at) VALUES(?,'join','merged','deploy-test','','{}',?)", id, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -533,10 +538,10 @@ func TestUIDeployPendingDocsHardCap(t *testing.T) {
 
 // Regression (tester NICE): the merged-events scan fetches limit+1 rows, so a
 // fleet sitting exactly at the bound is NOT flagged truncated — only a row
-// left unscanned is. It runs in a throwaway schema: the case needs a known
-// whole-table count of merged events, which the shared schema cannot give.
+// left unscanned is. It runs on an isolated leased database: the case needs a
+// known whole-table count of merged events.
 func TestUIDeployPendingEventsCappedExactLimit(t *testing.T) {
-	s, dbURL := schemaTestStore(t, "ui_deploy_events")
+	s, dbURL := testStoreAndDatabase(t)
 	db := deployDBAt(t, dbURL)
 	wipeDeployDocs(t, db)
 	fixture := newUIJWTFixture(t)
@@ -545,16 +550,11 @@ func TestUIDeployPendingEventsCappedExactLimit(t *testing.T) {
 	assertion := fixture.token(t, "admin@example.com", "ui-audience", time.Now().Add(time.Hour), nil)
 
 	const limit = 1000 // must equal deployEventsLimit in internal/ui/deploys.go
-	if _, err := db.Exec(t.Context(), `SET session_replication_role='replica'`); err == nil {
-		if _, err := db.Exec(t.Context(), `DELETE FROM task_events WHERE "to"='merged'`); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := db.Exec(t.Context(), `SET session_replication_role='origin'`); err != nil {
-			t.Fatal(err)
-		}
+	if _, err := db.ExecContext(t.Context(), "DELETE FROM task_events WHERE `to`='merged'"); err != nil {
+		t.Fatal(err)
 	}
 	var total int
-	if err := db.QueryRow(t.Context(), `SELECT count(*) FROM task_events WHERE "to"='merged'`).Scan(&total); err != nil {
+	if err := db.QueryRowContext(t.Context(), "SELECT count(*) FROM task_events WHERE `to`='merged'").Scan(&total); err != nil {
 		t.Fatal(err)
 	}
 
@@ -570,15 +570,15 @@ func TestUIDeployPendingEventsCappedExactLimit(t *testing.T) {
 		}
 		wipeDeployDocs(t, db)
 	} else {
-		t.Fatalf("exact-limit case unrunnable: %d merged events survive in the throwaway schema", total)
+		t.Fatalf("exact-limit case unrunnable: %d merged events survive in the leased database", total)
 	}
 
 	// A row beyond the bound is real truncation: when the oldest scanned
 	// event is still after a service's boundary, the flag must fire.
 	seedMergedEventsBulk(t, db, s, 1, time.Now())
 	var oldest time.Time
-	if err := db.QueryRow(t.Context(),
-		`SELECT at FROM task_events WHERE "to"='merged' ORDER BY at DESC, id DESC OFFSET $1 LIMIT 1`, limit-1).Scan(&oldest); err != nil {
+	if err := db.QueryRowContext(t.Context(),
+		"SELECT at FROM task_events WHERE `to`='merged' ORDER BY at DESC, id DESC LIMIT 1 OFFSET ?", limit-1).Scan(&oldest); err != nil {
 		t.Fatal(err)
 	}
 	seedDeployDoc(t, s, "deploy/handoffkeep/20260923T060000Z",
@@ -722,7 +722,7 @@ func TestUIDeployPendingAuthBoundary(t *testing.T) {
 }
 
 func TestUIDeployRecentContract(t *testing.T) {
-	s, _ := attentionSchemaStore(t, "ui_deploy_recent")
+	s := taskTestStore(t)
 	for i := 1; i <= 12; i++ {
 		at := time.Date(2026, 9, 23, i, 0, 0, 0, time.UTC)
 		result := "success"
@@ -762,7 +762,7 @@ func TestUIDeployRecentContract(t *testing.T) {
 }
 
 func TestUIDeployRegisteredServicesAndAlias(t *testing.T) {
-	s, db := attentionSchemaStore(t, "ui_deploy_registry")
+	s, db := attentionSchemaStore(t)
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	seedDeployDoc(t, s, "deploy/panewire/20261107T010000Z", deployFixtureBody(t, "panewire", "success", "ref", at.Format(time.RFC3339), nil))
 	seedDeployDoc(t, s, "deploy/panewire/sha-bad", "bad")

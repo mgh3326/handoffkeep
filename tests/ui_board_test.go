@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 	"github.com/mgh3326/handoffkeep/internal/ui"
 )
 
@@ -470,7 +469,7 @@ func TestUIBoardTaskDetailRepsTruncated(t *testing.T) {
 // A closed pool makes every store call fail; the BFF must surface the
 // unavailable state as a bounded 500, not a partial payload.
 func TestUIBoardStoreFailure(t *testing.T) {
-	url := testdb.URL(t)
+	url := testDatabase(t)
 	s, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
