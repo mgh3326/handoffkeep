@@ -36,7 +36,11 @@ func (l *Links) serve(w http.ResponseWriter, r *http.Request, backend Backend) {
 	outcome := "internal_error"
 	shaLog := ""
 	defer func() {
-		log.Printf("file_link.read method=%s outcome=%s sha256=%s", r.Method, outcome, shaLog)
+		if outcome == "attachments_disabled" || outcome == "object_store_unavailable" || outcome == "internal_error" {
+			log.Printf("file_link.read_failed method=%s outcome=%s sha256=%s", r.Method, outcome, shaLog)
+		} else {
+			log.Printf("file_link.read method=%s outcome=%s sha256=%s", r.Method, outcome, shaLog)
+		}
 	}()
 
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
