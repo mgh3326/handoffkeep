@@ -693,9 +693,9 @@ for existing tasks; same document). Which side is canonical per kind is a
 database row, not a mode: `handoffkeep youtrack authority show|set`
 (`GET`/`POST /v1/yt/authority`; same document, §Authority). While comments are
 canonical in YouTrack, a comment the protocol cannot send is refused with 400
-`yt_comment_unsendable`. None of these modes turns
-on serve's YouTrack read-through, which has its own
-`HANDOFFKEEP_YT_READTHROUGH_MODE` (`docs/youtrack.md`).
+`yt_comment_unsendable`. The search and console sources are separate
+settings, `HANDOFFKEEP_SEARCH_BACKEND` and `HANDOFFKEEP_UI_TASKS_SOURCE`
+(`docs/youtrack.md`). To stop the copy, see `docs/youtrack.md` §Stop the copy.
 Parent, related and duplicate links between bound issues are projected by
 `HANDOFFKEEP_YT_LINKS_MODE` (default `off`, hk 4640). `handoffkeep youtrack
 links status [--task N]` (`GET /v1/yt/links/status`) reads the mode, the sweep,

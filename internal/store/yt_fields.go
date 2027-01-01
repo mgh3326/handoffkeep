@@ -64,6 +64,23 @@ func (s *Store) ytFieldsNow() (YTFieldsMode, string) {
 	return YTFieldsOn, g.tenant
 }
 
+// YTTaskFieldsCarried reports whether a change to task taskID reaches its
+// YouTrack issue in this process: the task-fields gate is on, and the task is
+// bound on the gate's tenant. That binding is the one the fields projection
+// reads (ytFieldsHandler, ytFieldsGateSQL), so a task with only a mirror row
+// (task_origins) is not carried.
+func (s *Store) YTTaskFieldsCarried(ctx context.Context, taskID int64) (bool, error) {
+	mode, tenant := s.ytFieldsNow()
+	if mode != YTFieldsOn {
+		return false, nil
+	}
+	b, found, err := readYTBinding(ctx, s.db(), taskID)
+	if err != nil || !found {
+		return false, err
+	}
+	return b.Tenant == tenant, nil
+}
+
 func init() {
 	registerYTKindGate(ytwrite.KindIssueFields, ytFieldsGateSQL)
 	registerYTFeedStoreConsumer(ytFieldsConsumer, []string{"task"}, ytFieldsHandler)

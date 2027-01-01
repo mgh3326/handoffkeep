@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"log"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/store"
+	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // Fake credentials: nothing here reaches a network, and the tests assert that
@@ -106,5 +109,100 @@ func TestYTCommentsCanaryStartsWithoutYouTrackSearch(t *testing.T) {
 	}
 	if yt.comments == nil {
 		t.Error("serve dropped the comment worker")
+	}
+}
+
+// The refusal line appears for authority youtrack with the comments mode off,
+// and for no other pair of authority and mode.
+func TestYTCommentsRefusedLine(t *testing.T) {
+	cases := []struct {
+		name      string
+		authority store.YTAuthoritySide
+		mode      store.YTCommentsMode
+		want      bool
+	}{
+		{"youtrack with mode off", store.YTAuthorityYouTrack, store.YTCommentsOff, true},
+		{"hk with mode off", store.YTAuthorityHK, store.YTCommentsOff, false},
+		{"youtrack with mode on", store.YTAuthorityYouTrack, store.YTCommentsOn, false},
+	}
+	for _, c := range cases {
+		line := ytCommentsRefusedLine(c.authority, c.mode)
+		if got := line != ""; got != c.want {
+			t.Errorf("%s: line %q, want a line %v", c.name, line, c.want)
+		}
+		if c.want && (!strings.HasPrefix(line, "yt.comments_refused ") || !strings.Contains(line, "HANDOFFKEEP_YT_COMMENTS_MODE") || !strings.Contains(line, "comments authority is youtrack")) {
+			t.Errorf("%s: line %q does not name the two settings", c.name, line)
+		}
+	}
+}
+
+// Without a store (serve's tests start with none) the check reads nothing and
+// logs nothing.
+func TestLogYTCommentsRefusedWithoutStore(t *testing.T) {
+	serveEnv(t, "", "", "")
+	buf := captureStdLog(t)
+	logYTCommentsRefused(nil)
+	if buf.Len() != 0 {
+		t.Errorf("logged %q with no store", buf.String())
+	}
+}
+
+// The authority read: with the comments mode off, the line is logged when the
+// comments authority is youtrack and not when it is hk. Needs PostgreSQL (CI).
+func TestLogYTCommentsRefusedReadsAuthority(t *testing.T) {
+	ctx := context.Background()
+	_, dbURL := testdb.Schema(t, "yt_comments_refused")
+	st, err := store.Open(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	serveEnv(t, "", "", "")
+	setAuthority := func(side string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `INSERT INTO yt_authority(kind, authority) VALUES ('comments', $1)
+			ON CONFLICT (kind) DO UPDATE SET authority = $1`, side); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const line = "yt.comments_refused authority=youtrack comments_mode=off"
+
+	setAuthority("youtrack")
+	buf := captureStdLog(t)
+	logYTCommentsRefused(st)
+	if n := strings.Count(buf.String(), line); n != 1 {
+		t.Errorf("youtrack authority: %d refusal lines, want 1: %q", n, buf.String())
+	}
+
+	setAuthority("hk")
+	buf = captureStdLog(t)
+	logYTCommentsRefused(st)
+	if buf.Len() != 0 {
+		t.Errorf("hk authority logged %q", buf.String())
+	}
+}
+
+// A failed authority read never stops serve: with the store closed the read
+// fails, and the line logged is yt.comments_refused_failed. Needs PostgreSQL (CI).
+func TestLogYTCommentsRefusedFailureDoesNotStopServe(t *testing.T) {
+	_, dbURL := testdb.Schema(t, "yt_comments_refused_failed")
+	st, err := store.Open(context.Background(), dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	serveEnv(t, "", "", "")
+	buf := captureStdLog(t)
+	logYTCommentsRefused(st)
+	if !strings.Contains(buf.String(), "yt.comments_refused_failed") {
+		t.Errorf("closed store: log %q, want yt.comments_refused_failed", buf.String())
+	}
+	if strings.Contains(buf.String(), "yt.comments_refused authority=") {
+		t.Errorf("closed store logged the refusal line: %q", buf.String())
 	}
 }

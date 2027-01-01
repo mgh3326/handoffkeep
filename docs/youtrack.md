@@ -67,6 +67,71 @@ root를 만들지 않는다). root는 같은 가족의 단일 article create가 
 스냅샷)이라 `--limit 1`로는 준비되지 않으니 `2` 이상을 쓴다. 남은 한도에 맞지 않는 task는 그
 실행에서 건너뛰고 뒤의 task로 계속하며, 건너뛴 수는 보고서의 `over_limit`에 나온다.
 
+## Stop the copy
+
+hk가 YouTrack으로 복사하는 것을 멈추는 순서다. 모드와 원천 설정은 서버 시작 때
+읽히므로, 바꾼 뒤에는 `serve`를 다시 시작해야 한다.
+
+1. 검색과 콘솔 원천을 hk로 돌린다. `HANDOFFKEEP_SEARCH_BACKEND`는 `postgres`(또는 비움),
+   `HANDOFFKEEP_UI_TASKS_SOURCE`는 `hk`(또는 비움)로 두고 재시작한다.
+2. 코멘트 정본을 hk로 바꾼다: `handoffkeep youtrack authority set comments hk --by NAME --note TEXT`.
+   hk로 바꾸는 것은 항상 성공한다. 순서가 중요하다. 정본이 `youtrack`인 채 코멘트 모드를
+   끄면 hk의 모든 코멘트가 `yt_comment_unsendable`(400)로 거절된다.
+3. 대기열을 비운다: `handoffkeep youtrack comments-drain --wait 10m`. 비우는 것은 실행 중인
+   `serve`의 워커이므로 `serve`가 도는 동안 실행한다. 이 명령은 자기 환경의 모드 변수
+   (`HANDOFFKEEP_YT_COMMENTS_MODE`, `HANDOFFKEEP_YT_FIELDS_MODE`, `HANDOFFKEEP_YT_MOVES_MODE`)를
+   읽으므로, `serve`와 같은 값으로 실행하고 `HANDOFFKEEP_DB_URL`과 `YOUTRACK_URL`(또는
+   `--tenant`)을 함께 준다. 다르게 실행하면 모든 op가 `held_mode`로 분류되어 `ready`가 0이 되고
+   종료 코드 `0`이 나오는데, 실제로는 보내지 않은 op가 남는다. 보고서의 `modes`와 `held_mode`
+   개수를 확인한다. 종료 코드 `0`은 댓글·필드·이동 op 중 보낼 준비가 된 것이 없다는 뜻이다.
+   `3`이면 대기 시간 안에 비지 않은 것이니 다시 실행한다. `4`이면 `remote_unknown` op가 있으니
+   `handoffkeep youtrack ops`로 확인해 정리한다.
+   이 명령이 비우는 것은 댓글·필드·이동뿐이다. 이슈 생성, 링크, 문서 댓글, 문서 글, 결정 op는
+   기다리지도 보고하지도 않는다. 4번 전에 `handoffkeep youtrack ops --state prepared`,
+   `--state dispatched`, `--state remote_unknown`으로 이 종류들의 미완료 op가 없는지 확인한다.
+   남아 있으면 그 종류의 모드를 끄기 전에 서버가 보내도록 둔다.
+4. 모든 모드를 한 번의 재시작으로 끈다. `HANDOFFKEEP_YT_COMMENTS_MODE`, `ISSUES_MODE`,
+   `FIELDS_MODE`, `LINKS_MODE`, `MOVES_MODE`, `DOC_COMMENTS_MODE`, `DECISIONS_MODE`,
+   `DOCS_MODE`, 그리고 `HANDOFFKEEP_YT_BIND`를 모두 `off`(또는 비움)로 둔다. `BIND`가 `on`으로
+   남아 있으면 코멘트 모드가 꺼진 채 시작하는 것이 실패하므로 같은 재시작에서 함께 끈다.
+
+**멈춘 동안 (모든 모드가 off인 서버):**
+
+- YouTrack으로 아무것도 보내지 않는다. 쓰기 워커가 돌지 않는다. 피드 소비자도 돌지 않는다
+  (`RunYTFeedConsumers`는 댓글 워커 안에서만 불린다). 그래서 피드 커서는 움직이지 않는다.
+  hk의 쓰기는 PG에만 남는다.
+- 이미 준비된 op는 지우지 않는다. 그 종류의 모드가 꺼져 있으면 `held_mode`로 남고, 복구 패스가
+  건드리지 않는다. 모드를 다시 켜면 그때 보낸다.
+- 정본이 hk인 코멘트는 op 없이 PG에만 남는다. 정본이 `youtrack`이면 거절된다(위 2번).
+- 멈춘 동안 만든 작업에는 이슈가 없다.
+- 멈춘 동안 바뀐 작업 필드, 결정, 문서는 커서가 멈춰 있으므로 다시 켤 때 피드가 다시 읽는다
+  (아래 "피드 재개").
+
+**다시 켤 때:**
+
+- 피드 재개(멈춤이 보존 기간 안일 때). 각 소비자는 커서 뒤의 변경을 다시 읽는다. 그 모드가
+  켜져 있으면 멈춘 동안 바뀐 작업 필드(현재 스냅샷)와 멈춘 동안 만든 결정·문서도 YouTrack으로
+  간다. 멈추기 전의 의도와 다를 수 있으니 켜기 전에 확인한다.
+- 피드 정지(멈춤이 보존 기간을 넘었을 때). 보존 기간(`HANDOFFKEEP_SYNC_RETENTION`, 기본 30일)
+  밖의 sync_log 행은 `PruneSync`가 커서와 무관하게 지운다. 그러면 커서가 정리된 범위 안에 있어
+  소비자는 아무것도 읽지 않고, `ytwrite.feed_pruned` 로그와 알림을 남긴다. 이 릴리스에는 커서를
+  옮기는 명령이 없다. 복구는 운영자가 DB에서 커서를 최신 sync_id로 맞추는 것이다:
+  `UPDATE yt_feed_cursors SET last_sync_id = (SELECT max_sync_id FROM sync_state WHERE singleton)`.
+  이렇게 하면 멈춘 동안의 변경은 피드로 가지 않는다. 작업 필드는 `fields-backfill`로 다시 준비한다.
+  결정과 문서는 이 릴리스의 백필로 다시 준비되지 않으니, 멈춘 동안 만든 것을 운영자가 확인해 처리한다.
+- 코멘트: `HANDOFFKEEP_YT_COMMENTS_MODE=on`으로 재시작하면 catch-up 패스
+  (`HANDOFFKEEP_YT_COMMENTS_CATCHUP`, 기본 `on`)가 바인딩된 작업의 코멘트 중 op가 없는 것을
+  오래된 순서로 한 패스에 200개씩 준비한다. 멈춘 동안 쓰인 코멘트도 여기에 든다. 바인딩이 없는
+  작업의 코멘트는 대상이 아니다.
+- 필드: `HANDOFFKEEP_YT_FIELDS_MODE=on`을 켠 뒤 `handoffkeep youtrack fields-backfill`로 작업의
+  현재 스냅샷을 준비한다. 마지막으로 보낸 것과 같은 스냅샷은 아무것도 준비하지 않는다. 이 백필은
+  모드가 꺼져 있으면 거절된다.
+- 멈춘 동안 만든 작업: `handoffkeep youtrack issues-backfill --dry-run`으로 수를 보고, 같은 명령을
+  `--dry-run` 없이 실행해 이슈 생성 op를 준비한다. 이 명령은 YouTrack을 부르지 않고, 보내는 것은
+  `HANDOFFKEEP_YT_ISSUES_MODE=on`인 서버의 워커다.
+- 정본은 hk로 남는다. 코멘트 정본을 다시 `youtrack`으로 옮기는 것은 별도 결정이며
+  `docs/youtrack-write-protocol.md`의 §Authority를 따른다.
+
 ## 스키마 (`youtrack schema`)
 
 YouTrack 쪽 필드·번들·프로젝트의 계약은 `internal/youtrack/schema.go`의 `Desired`
