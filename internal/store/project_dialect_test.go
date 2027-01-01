@@ -11,8 +11,8 @@ import (
 )
 
 // Dialect-neutral cases of the project owner and overview reads (hk 5074,
-// porter A5). They run on PostgreSQL in TestTasksAreaPostgres and on MySQL in
-// TestMySQLTasksArea and use only public store methods (and, for a due date,
+// porter A5). They run on PostgreSQL and on MySQL in the tasks-area
+// tests, and use only public store methods (and, for a due date,
 // the per-dialect fixture of task_threads_fixture_test.go).
 
 func init() {
