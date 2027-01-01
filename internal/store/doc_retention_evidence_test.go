@@ -155,13 +155,13 @@ func TestRetentionMergeLinkApplyHonoursLimitAndBatch(t *testing.T) {
 
 // TestDocPruneLogRecordsJobAndTask: every pruner writes the deleted
 // document's job and task_id on its doc_prune_log row: hk 3639
-// PruneDocuments, the hk 5057 review/mwr-* and screens/* legs, and the merge
-// leg. A document without a task logs a NULL task_id.
+// PruneDocuments, the hk 5057 screens/* leg, and the merge leg. A document
+// without a task logs a NULL task_id.
 func TestDocPruneLogRecordsJobAndTask(t *testing.T) {
 	forRetentionDialects(t, "doc_prune_log_evidence", func(t *testing.T, s *Store) {
 		w := newMLWorld(t, s)
 		ctx := t.Context()
-		tPrune, tReview, tScreen, tMerge := w.task("log-prune"), w.task("log-review"), w.task("log-screen"), w.task("log-merge")
+		tPrune, tScreen, tMerge := w.task("log-prune"), w.task("log-screen"), w.task("log-merge")
 
 		// hk 3639: review/mwr-* by age.
 		jobPrune := "mwr-780-0000000-p1-0"
@@ -186,12 +186,6 @@ func TestDocPruneLogRecordsJobAndTask(t *testing.T) {
 			t.Fatalf("PruneDocuments = %+v err=%v, want 2 deleted", pruned, err)
 		}
 
-		// hk 5057 review leg: the reviewer's job id.
-		jobReview := "mwr-781-1111111-p1-1"
-		cid := w.change("example/app", 781, "merged", w.daysAgo(40), sha40('1'))
-		w.exec(`INSERT INTO reviews(change_id, reviewed_head, round, pass, lens, recorded_at, reviewer_job_id) VALUES($1,$2,2,1,'correctness',$3,$4)`,
-			`INSERT INTO reviews(change_id, reviewed_head, round, pass, lens, recorded_at, reviewer_job_id) VALUES(?,?,2,1,'correctness',?,?)`, cid, sha40('1'), w.now, jobReview)
-		review := w.doc("review/"+jobReview, jobReview, &tReview)
 		// hk 5057 screens leg: the job ended.
 		screen := w.doc("screens/job-log-end/pane.txt", "job-log-end", &tScreen)
 		w.endJob("job-log-end", 40)
@@ -202,10 +196,10 @@ func TestDocPruneLogRecordsJobAndTask(t *testing.T) {
 
 		s.setRetentionMergeLinkApply(true)
 		res := w.run(true)
-		if res.ReviewDeleted != 1 || res.ScreensDeleted != 1 || res.MergeLinkDeleted != 1 {
+		if res.ScreensDeleted != 1 || res.MergeLinkDeleted != 1 {
 			t.Fatalf("retention apply = %+v, want one per leg", res)
 		}
-		w.assertKeys([]string{byAge.Key, noTask.Key, review.Key, screen.Key, brief.Key}, nil)
+		w.assertKeys([]string{byAge.Key, noTask.Key, screen.Key, brief.Key}, nil)
 
 		for _, c := range []struct {
 			key, job string
@@ -213,7 +207,6 @@ func TestDocPruneLogRecordsJobAndTask(t *testing.T) {
 		}{
 			{byAge.Key, jobPrune, &tPrune},
 			{noTask.Key, jobPrune, nil},
-			{review.Key, jobReview, &tReview},
 			{screen.Key, "job-log-end", &tScreen},
 			{brief.Key, jobMerge, &tMerge},
 		} {

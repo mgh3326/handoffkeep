@@ -11,18 +11,18 @@ import (
 
 // Document retention (hk 5057, hk 4899 A3, operator answer dr-5057-2 A).
 //
-// Which documents qualify: review/mwr-* whose change merged and screens/*
-// whose job ended, both at least DocRetentionDays ago, plus (when
-// DocRetentionMergeLinkApply is on) review/mwr-*, briefs/mwr-* and
-// screens/mwr-* whose review job's change merged that long ago through the
-// merge link (doc_retention_merge.go, hk 6280). reports/mwr-* is never
-// deleted. 'Merged or ended' is
-// read from the change row (state='merged' and merged_at) for review/mwr-*
-// through the reviewer's job id (documents.job = reviews.reviewer_job_id),
-// and from the job row (ended_at) for screens/* through documents.job or the
-// key's second segment (screens/<job>/...). A document with no linked merged
-// change or ended job is kept: only positive evidence of merge/end plus age
-// deletes.
+// Which documents qualify: screens/* whose job ended at least
+// DocRetentionDays ago, plus (when DocRetentionMergeLinkApply is on)
+// review/mwr-*, briefs/mwr-* and screens/mwr-* whose review job's change
+// merged that long ago through the merge link (doc_retention_merge.go,
+// hk 6280). reports/mwr-* is never deleted. 'Ended' is read from the job row
+// (ended_at) through documents.job or the key's second segment
+// (screens/<job>/...). A document with no linked ended job or merged change is
+// kept: only positive evidence of end/merge plus age deletes.
+//
+// hk 5057 also had a review/mwr-* leg that linked a document to its change
+// through the reviewer's job id on the review row. No production review row
+// carries that id, so the leg matched nothing and was removed (hk 12350).
 //
 // Nothing else is deleted: only the prefixes above, and never a document
 // a yt_article_bindings row still points to. attachment_refs rows filed
@@ -58,13 +58,15 @@ const (
 )
 
 // DocRetentionResult counts one retention run. Matched, SkippedBound,
-// KeptActive, the dry-run Bytes, ReviewDeleted and ScreensDeleted describe the
-// hk 5057 legs (review/mwr-* by reviewer job, screens/* by job end) exactly as
-// before the merge link: Matched is every document those legs make eligible
-// including bound ones; SkippedBound of them have a YouTrack article binding
-// and are kept. KeptActive is every document under review/mwr- or screens/
-// that those legs do not make eligible. Deleted is zero on a dry run, where
-// Bytes is the body size those legs would delete, capped by limit.
+// KeptActive, the dry-run Bytes and ScreensDeleted describe the screens/* leg
+// (by job end): Matched is every document it makes eligible including bound
+// ones; SkippedBound of them have a YouTrack article binding and are kept.
+// KeptActive is every document under review/mwr- or screens/ that the leg does
+// not make eligible. Deleted is zero on a dry run, where Bytes is the body size
+// that leg would delete, capped by limit. ReviewDeleted is always zero since
+// the reviewer-job leg was removed (hk 12350); the field stays for the JSON
+// shape, and review/mwr- documents the merge link deletes count in
+// MergeLinkDeleted.
 //
 // The merge link (hk 6280) is reported apart: MergeLinkApply says whether an
 // apply run deletes by it, MergeLink is its per-family classification (dry run
@@ -99,17 +101,6 @@ type DocRetentionResult struct {
 	mergeSkipped map[string]bool
 }
 
-// docRetentionReviewEligible is the merge predicate for a documents row
-// aliased d with the cutoff in $3: a merged change at or before the cutoff,
-// linked through the reviewer's job id (documents.job =
-// reviews.reviewer_job_id). Only the job leg is used: a task leg (ANY change
-// linked to d.task_id merged) would delete an open PR's prompt when its task
-// also implements an older merged PR, so it is kept, never deleted, without
-// its own merged change.
-const docRetentionReviewEligible = `AND EXISTS (SELECT 1 FROM reviews r JOIN changes c ON c.id = r.change_id
-  WHERE r.reviewer_job_id = d.job AND d.job <> ''
-  AND c.state = 'merged' AND c.merged_at IS NOT NULL AND c.merged_at <= $3)`
-
 // docRetentionScreensEligible is the job-end predicate for a documents row
 // aliased d with the cutoff in $3: an ended job at or before the cutoff,
 // linked through documents.job or the key's second segment.
@@ -125,8 +116,8 @@ AND NOT EXISTS (SELECT 1 FROM yt_article_bindings b WHERE b.document_id = d.id)
 %s
 ORDER BY d.id LIMIT $4`
 
-// PruneRetention deletes retention-eligible review/mwr-* and screens/*
-// documents whose change merged or whose job ended at or before cutoff. It
+// PruneRetention deletes screens/* documents whose job ended at or before
+// cutoff and, by the merge link, mwr- documents whose change merged by then. It
 // is a dry run unless apply is true. prunedBy names who runs it (the API
 // client id or "retention") and is recorded on every deleted document; it is
 // required even for a dry run so the caller is always identified.
@@ -154,15 +145,9 @@ func (s *Store) PruneRetention(ctx context.Context, cutoff time.Time, limit int,
 	mwrLo, mwrHi := keyPrefixBounds(DocRetentionMwrPrefix)
 	scrLo, scrHi := keyPrefixBounds(DocRetentionScreensPrefix)
 	countEligible := `SELECT count(*), count(b.document_id) FROM documents d LEFT JOIN yt_article_bindings b ON b.document_id = d.id WHERE d.key COLLATE "C" >= $1 AND d.key COLLATE "C" < $2 %s`
-	var mwrMatched, mwrBound, scrMatched, scrBound int64
-	if e := s.pool.QueryRow(ctx, fmt.Sprintf(countEligible, docRetentionReviewEligible), mwrLo, mwrHi, cutoff.UTC()).Scan(&mwrMatched, &mwrBound); e != nil {
+	if e := s.pool.QueryRow(ctx, fmt.Sprintf(countEligible, docRetentionScreensEligible), scrLo, scrHi, cutoff.UTC()).Scan(&res.Matched, &res.SkippedBound); e != nil {
 		return res, e
 	}
-	if e := s.pool.QueryRow(ctx, fmt.Sprintf(countEligible, docRetentionScreensEligible), scrLo, scrHi, cutoff.UTC()).Scan(&scrMatched, &scrBound); e != nil {
-		return res, e
-	}
-	res.Matched = mwrMatched + scrMatched
-	res.SkippedBound = mwrBound + scrBound
 	var mwrTotal, scrTotal int64
 	if e := s.pool.QueryRow(ctx, `SELECT count(*) FROM documents d WHERE d.key COLLATE "C" >= $1 AND d.key COLLATE "C" < $2`, mwrLo, mwrHi).Scan(&mwrTotal); e != nil {
 		return res, e
@@ -172,42 +157,26 @@ func (s *Store) PruneRetention(ctx context.Context, cutoff time.Time, limit int,
 	}
 	res.KeptActive = mwrTotal + scrTotal - res.Matched
 	if !apply {
-		// Bytes is the body size apply would delete: review/mwr-* rows first
-		// in id order, then screens/* rows, capped at limit — the same
-		// selection order as pruneRetentionBatch, so the preview and the
+		// Bytes is the body size apply would delete by the screens leg: the
+		// same id order and cap as pruneRetentionBatch, so the preview and the
 		// apply agree on the row set.
-		drySizes := func(lo, hi, eligible string, want int) (int, error) {
-			if want <= 0 {
-				return 0, nil
-			}
-			rows, e := s.pool.Query(ctx, fmt.Sprintf(`SELECT octet_length(d.body) FROM documents d
+		rows, e := s.pool.Query(ctx, fmt.Sprintf(`SELECT octet_length(d.body) FROM documents d
 WHERE d.key COLLATE "C" >= $1 AND d.key COLLATE "C" < $2
 AND NOT EXISTS (SELECT 1 FROM yt_article_bindings b WHERE b.document_id = d.id)
 %s
-ORDER BY d.id LIMIT $4`, eligible), lo, hi, cutoff.UTC(), want)
-			if e != nil {
-				return 0, e
-			}
-			defer rows.Close()
-			n := 0
-			for rows.Next() {
-				var size int64
-				if e = rows.Scan(&size); e != nil {
-					return 0, e
-				}
-				res.Bytes += size
-				n++
-			}
-			return n, rows.Err()
-		}
-		nReview, e := drySizes(mwrLo, mwrHi, docRetentionReviewEligible, limit)
+ORDER BY d.id LIMIT $4`, docRetentionScreensEligible), scrLo, scrHi, cutoff.UTC(), limit)
 		if e != nil {
 			return res, e
 		}
-		if _, e = drySizes(scrLo, scrHi, docRetentionScreensEligible, limit-nReview); e != nil {
-			return res, e
+		defer rows.Close()
+		for rows.Next() {
+			var size int64
+			if e = rows.Scan(&size); e != nil {
+				return res, e
+			}
+			res.Bytes += size
 		}
-		return res, nil
+		return res, rows.Err()
 	}
 	for res.Deleted < int64(limit) {
 		batch := min(DocRetentionBatch, limit-int(res.Deleted))
@@ -222,10 +191,10 @@ ORDER BY d.id LIMIT $4`, eligible), lo, hi, cutoff.UTC(), want)
 	return res, nil
 }
 
-// pruneRetentionBatch deletes up to batch retention-eligible documents (review
-// first, then screens, then the merge link when it is on) in one transaction, records each deletion in
-// doc_prune_log, and adds the counts to res. It returns how many documents it
-// deleted; zero means the candidates are exhausted.
+// pruneRetentionBatch deletes up to batch retention-eligible documents
+// (screens first, then the merge link when it is on) in one transaction,
+// records each deletion in doc_prune_log, and adds the counts to res. It
+// returns how many documents it deleted; zero means the candidates are exhausted.
 func (s *Store) pruneRetentionBatch(ctx context.Context, cutoff time.Time, batch int, prunedBy string, res *DocRetentionResult) (int, error) {
 	var n int
 	err := s.retryTx(ctx, func() error {
@@ -250,9 +219,7 @@ func (s *Store) pruneRetentionBatchOnce(ctx context.Context, cutoff time.Time, b
 		return 0, e
 	}
 	defer tx.Rollback(ctx)
-	mwrLo, mwrHi := keyPrefixBounds(DocRetentionMwrPrefix)
 	scrLo, scrHi := keyPrefixBounds(DocRetentionScreensPrefix)
-	var picked []retentionRow
 	scan := func(rows pgx.Rows) ([]retentionRow, error) {
 		defer rows.Close()
 		var out []retentionRow
@@ -265,28 +232,15 @@ func (s *Store) pruneRetentionBatchOnce(ctx context.Context, cutoff time.Time, b
 		}
 		return out, rows.Err()
 	}
-	collect := func(lo, hi, eligible string, want int) error {
-		if want <= 0 {
-			return nil
-		}
-		rows, e := tx.Query(ctx, fmt.Sprintf(docRetentionCandidatesPG+` FOR UPDATE OF d`, eligible), lo, hi, cutoff, want)
-		if e != nil {
-			return e
-		}
-		got, e := scan(rows)
-		picked = append(picked, got...)
-		return e
-	}
-	if e = collect(mwrLo, mwrHi, docRetentionReviewEligible, batch); e != nil {
+	rows, e := tx.Query(ctx, fmt.Sprintf(docRetentionCandidatesPG+` FOR UPDATE OF d`, docRetentionScreensEligible), scrLo, scrHi, cutoff, batch)
+	if e != nil {
 		return 0, e
 	}
-	nReview := len(picked)
-	if len(picked) < batch {
-		if e = collect(scrLo, scrHi, docRetentionScreensEligible, batch-len(picked)); e != nil {
-			return 0, e
-		}
+	picked, e := scan(rows)
+	if e != nil {
+		return 0, e
 	}
-	nScreens := len(picked) - nReview
+	nScreens := len(picked)
 	var admittedJobs, skippedJobs []string
 	if len(picked) < batch && len(merge.ids) > 0 {
 		// The merge leg (hk 6280): lock the picked rows, then classify them
@@ -314,7 +268,7 @@ func (s *Store) pruneRetentionBatchOnce(ctx context.Context, cutoff time.Time, b
 			picked = append(picked, admitted...)
 		}
 	}
-	nMerge := len(picked) - nReview - nScreens
+	nMerge := len(picked) - nScreens
 	if len(picked) == 0 {
 		res.noteMergeSkips(nil, skippedJobs)
 		return 0, nil
@@ -352,7 +306,6 @@ SELECT k, h, $3, $4, j, t FROM unnest($1::text[], $2::text[], $5::text[], $6::bi
 	}
 	res.Deleted += int64(len(ids))
 	res.Bytes += bytes
-	res.ReviewDeleted += int64(nReview)
 	res.ScreensDeleted += int64(nScreens)
 	res.MergeLinkDeleted += int64(nMerge)
 	res.noteMergeSkips(admittedJobs, skippedJobs)

@@ -13,8 +13,8 @@ const docPruneMaxDays = 36500
 
 // docPruneRequest is the body of POST /v1/documents/prune. Apply false is a
 // dry run; the store checks the prefix and the limit. Retention true selects
-// document retention (hk 5057): review/mwr-* by merged change and screens/*
-// by ended job, both DocRetentionDays old, and the merge link (hk 6280):
+// document retention (hk 5057): screens/* by ended job, DocRetentionDays old,
+// and the merge link (hk 6280):
 // review/mwr-*, briefs/mwr-* and screens/mwr-* by the review job's merged
 // change, deleted on apply only when store.DocRetentionMergeLinkApply is on
 // and classified per family in the dry run's merge_link either way
