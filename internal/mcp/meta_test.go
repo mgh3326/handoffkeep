@@ -2,34 +2,27 @@ package mcp
 
 import (
 	"context"
+	"database/sql"
 	"net/http/httptest"
 	"reflect"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func newMetaStore(t *testing.T) (*store.Store, *pgx.Conn) {
+func newMetaStore(t *testing.T) (*store.Store, *sql.DB) {
 	t.Helper()
-	_, url := testdb.Schema(t, "mcp_meta")
+	url := databases.Database(t)
 	ctx := context.Background()
 	st, err := store.Open(ctx, url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	conn, err := pgx.Connect(ctx, url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	return st, conn
+	return st, testMySQLDB(t, url)
 }
 
 func newMetaSession(t *testing.T, st *store.Store) *gmcp.ClientSession {
@@ -172,7 +165,7 @@ func TestProjectsListHealthCountsReasonsAndAssignees(t *testing.T) {
 	}
 	overdue := create("health overdue")
 	past := time.Date(2000, 1, 2, 0, 0, 0, 0, time.UTC)
-	if _, err := conn.Exec(ctx, `UPDATE tasks SET due_at=$2 WHERE id=$1`, overdue.ID, past); err != nil {
+	if _, err := conn.ExecContext(ctx, `UPDATE tasks SET due_at=? WHERE id=?`, past, overdue.ID); err != nil {
 		t.Fatal(err)
 	}
 

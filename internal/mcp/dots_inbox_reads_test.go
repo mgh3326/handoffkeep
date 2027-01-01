@@ -80,7 +80,7 @@ func TestDotsInboxErrorRecordsRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	key, _, _ := strings.Cut(task.BodyDoc, "#")
-	if _, err := pool.Exec(ctx, `DELETE FROM documents WHERE key=$1`, key); err != nil {
+	if _, err := pool.ExecContext(ctx, `DELETE FROM documents WHERE key=?`, key); err != nil {
 		t.Fatal(err)
 	}
 	o := operatorTools{service: api.Service{Store: st}, principal: principal{Actor: "operator:x@example.com", Channel: ChannelChatGPT, Access: true, Service: "dots"}}

@@ -29,7 +29,7 @@ func discussionTurnTask(t *testing.T, st *store.Store, project, ref string, disc
 }
 
 func TestDiscussionTurnCreatesOneCommentAndInboxClearsPerService(t *testing.T) {
-	st, pool := operatorStoreAndPool(t)
+	st, pool := newOperatorStoreWithPool(t)
 	ctx := context.Background()
 	project := "discussion-turn-e2e"
 	if _, err := st.AddTaskProject(ctx, project, "tester"); err != nil {
@@ -60,13 +60,13 @@ func TestDiscussionTurnCreatesOneCommentAndInboxClearsPerService(t *testing.T) {
 	countBefore := func(query string, args ...any) int {
 		t.Helper()
 		var count int
-		if err := pool.QueryRow(ctx, query, args...).Scan(&count); err != nil {
+		if err := pool.QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		return count
 	}
-	tasksBefore := countBefore(`SELECT count(*) FROM tasks WHERE project=$1`, project)
-	requestsBefore := countBefore(`SELECT count(*) FROM tasks WHERE project=$1 AND source='dots' AND source_ref LIKE 'hk-%'`, project)
+	tasksBefore := countBefore(`SELECT count(*) FROM tasks WHERE project=?`, project)
+	requestsBefore := countBefore(`SELECT count(*) FROM tasks WHERE project=? AND source='dots' AND source_ref LIKE 'hk-%'`, project)
 	issuesBefore := countBefore(`SELECT count(*) FROM yt_issue_intents`)
 	ytWritesBefore := countBefore(`SELECT count(*) FROM yt_write_ops`)
 	notesBefore := countBefore(`SELECT count(*) FROM notification_outbox WHERE event_id LIKE 'dots-comment-%'`)
@@ -83,10 +83,10 @@ func TestDiscussionTurnCreatesOneCommentAndInboxClearsPerService(t *testing.T) {
 	if want := "Discussion-Turn: round=1 participants=duet,muse,dots\nPlease review this turn."; comments[0].Body != want || comments[0].Author != store.MCPServiceDots {
 		t.Fatalf("comment body=%q author=%q, want header and authenticated moderator", comments[0].Body, comments[0].Author)
 	}
-	if tasks := countBefore(`SELECT count(*) FROM tasks WHERE project=$1`, project); tasks != tasksBefore {
+	if tasks := countBefore(`SELECT count(*) FROM tasks WHERE project=?`, project); tasks != tasksBefore {
 		t.Fatalf("task count changed from %d to %d", tasksBefore, tasks)
 	}
-	if requests := countBefore(`SELECT count(*) FROM tasks WHERE project=$1 AND source='dots' AND source_ref LIKE 'hk-%'`, project); requests != requestsBefore {
+	if requests := countBefore(`SELECT count(*) FROM tasks WHERE project=? AND source='dots' AND source_ref LIKE 'hk-%'`, project); requests != requestsBefore {
 		t.Fatalf("request count changed from %d to %d", requestsBefore, requests)
 	}
 	if issues := countBefore(`SELECT count(*) FROM yt_issue_intents`); issues != issuesBefore {
@@ -128,16 +128,16 @@ func TestDiscussionTurnCreatesOneCommentAndInboxClearsPerService(t *testing.T) {
 		}
 	}
 	var commentsCount, notesCount, requestsCount, intentsCount int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM task_comments WHERE task_id=$1`, task.ID).Scan(&commentsCount); err != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM task_comments WHERE task_id=?`, task.ID).Scan(&commentsCount); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id LIKE $1`, "dots-comment-%").Scan(&notesCount); err != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id LIKE ?`, "dots-comment-%").Scan(&notesCount); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE project=$1 AND source='dots' AND source_ref LIKE 'hk-%'`, project).Scan(&requestsCount); err != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM tasks WHERE project=? AND source='dots' AND source_ref LIKE 'hk-%'`, project).Scan(&requestsCount); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM yt_issue_intents WHERE task_id=$1`, task.ID).Scan(&intentsCount); err != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM yt_issue_intents WHERE task_id=?`, task.ID).Scan(&intentsCount); err != nil {
 		t.Fatal(err)
 	}
 	if commentsCount != 3 || notesCount != 0 || requestsCount != 0 || intentsCount != 0 {
@@ -152,7 +152,7 @@ type discussionTurnOut struct {
 }
 
 func TestDiscussionTurnRefusesInvalidContext(t *testing.T) {
-	st, pool := operatorStoreAndPool(t)
+	st, pool := newOperatorStoreWithPool(t)
 	project := "discussion-turn-refusals"
 	if _, err := st.AddTaskProject(context.Background(), project, "tester"); err != nil {
 		t.Fatal(err)
@@ -160,7 +160,7 @@ func TestDiscussionTurnRefusesInvalidContext(t *testing.T) {
 	discussion := discussionTurnTask(t, st, project, "discussion-turn-refusal-discussion", true)
 	ordinary := discussionTurnTask(t, st, project, "discussion-turn-refusal-ordinary", false)
 	closed := discussionTurnTask(t, st, project, "discussion-turn-refusal-closed", true)
-	if _, err := pool.Exec(context.Background(), `UPDATE tasks SET state='completed' WHERE id=$1`, closed.ID); err != nil {
+	if _, err := pool.ExecContext(context.Background(), `UPDATE tasks SET state='completed' WHERE id=?`, closed.ID); err != nil {
 		t.Fatal(err)
 	}
 	access := newAccessFixture(t)
@@ -203,7 +203,7 @@ func TestDiscussionTurnRefusesInvalidContext(t *testing.T) {
 }
 
 func TestDiscussionTurnCommitsWhenUnboundUnderYouTrackCommentAuthority(t *testing.T) {
-	st, pool := operatorStoreAndPool(t)
+	st, pool := newPostgresOperatorStoreWithPool(t)
 	ctx := context.Background()
 	project := "discussion-turn-youtrack-authority"
 	if _, err := st.AddTaskProject(ctx, project, "tester"); err != nil {

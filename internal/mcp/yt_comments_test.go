@@ -12,7 +12,7 @@ import (
 // with the same key returns the original comment and makes no second op. The
 // tool's answer keeps its envelope.
 func TestTaskCommentEnqueuesCanaryOp(t *testing.T) {
-	st := newOperatorStore(t)
+	st := newPostgresOperatorStore(t)
 	st.SetYTCommentsMode(store.YTCommentsCanary)
 	task := newOperatorTask(t, st, "yt canary over mcp")
 	id := strconv.FormatInt(task.ID, 10)

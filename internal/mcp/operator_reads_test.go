@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -10,10 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func newOperatorServer(t *testing.T, st *store.Store, tokens api.Tokens) *httptest.Server {
@@ -23,22 +22,18 @@ func newOperatorServer(t *testing.T, st *store.Store, tokens api.Tokens) *httpte
 	return srv
 }
 
-// newOperatorStoreWithPool is newOperatorStore plus a pool on the same
-// throwaway schema, for tests that must age or prune sync_log rows directly.
-func newOperatorStoreWithPool(t *testing.T) (*store.Store, *pgxpool.Pool) {
+// newOperatorStoreWithPool is newOperatorStore plus a direct handle on the
+// same leased database, for tests that age or prune sync_log rows or seed
+// rows directly.
+func newOperatorStoreWithPool(t *testing.T) (*store.Store, *sql.DB) {
 	t.Helper()
-	_, url := testdb.Schema(t, "mcp_operator_reset")
+	url := databases.Database(t)
 	st, err := store.Open(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	pool, err := pgxpool.New(context.Background(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	return st, pool
+	return st, testMySQLDB(t, url)
 }
 
 type taskGetOut struct {
@@ -675,7 +670,7 @@ func TestChangesSinceResetResumesAtOldestRetained(t *testing.T) {
 	ctx := context.Background()
 	newOperatorTask(t, st, "MCP reset pruned one")
 	newOperatorTask(t, st, "MCP reset pruned two")
-	if _, err := pool.Exec(ctx, `UPDATE sync_log SET at=now()-interval '31 days'`); err != nil {
+	if _, err := pool.ExecContext(ctx, `UPDATE sync_log SET at=DATE_SUB(NOW(), INTERVAL 31 DAY)`); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := st.PruneSync(ctx, 30*24*time.Hour); err != nil || n < 1 {

@@ -21,7 +21,7 @@ type agentSendOut struct {
 }
 
 func TestAgentSendRequiresService(t *testing.T) {
-	st, pool := operatorStoreAndPool(t)
+	st, pool := newOperatorStoreWithPool(t)
 	ctx := context.Background()
 	project := "agent-send-noservice"
 	if _, err := st.AddTaskProject(ctx, project, "tester"); err != nil {
@@ -38,7 +38,7 @@ func TestAgentSendRequiresService(t *testing.T) {
 		t.Fatalf("agent_send failed=%v text=%q, want service_required", failed, text)
 	}
 	var tasks int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=$1`, project).Scan(&tasks); err != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE project=?`, project).Scan(&tasks); err != nil {
 		t.Fatal(err)
 	}
 	if tasks != 0 {
@@ -50,7 +50,7 @@ func TestAgentSendRequiresService(t *testing.T) {
 }
 
 func TestAgentSendRefusesLongKeyBeforeWrite(t *testing.T) {
-	st, pool := operatorStoreAndPool(t)
+	st, pool := newOperatorStoreWithPool(t)
 	ctx := context.Background()
 	project := "agent-send-longkey"
 	if _, err := st.AddTaskProject(ctx, project, "tester"); err != nil {
@@ -70,7 +70,7 @@ func TestAgentSendRefusesLongKeyBeforeWrite(t *testing.T) {
 		t.Fatalf("agent_send failed=%v text=%q, want invalid_mcp_write", failed, text)
 	}
 	var tasks int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=$1`, project).Scan(&tasks); err != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE project=?`, project).Scan(&tasks); err != nil {
 		t.Fatal(err)
 	}
 	if tasks != 0 {
@@ -82,7 +82,7 @@ func TestAgentSendRefusesLongKeyBeforeWrite(t *testing.T) {
 }
 
 func TestAgentSendSameKeyAcrossServices(t *testing.T) {
-	st, pool := operatorStoreAndPool(t)
+	st, pool := newOperatorStoreWithPool(t)
 	ctx := context.Background()
 	project, design := "agent-send-sharedkey", "agent-send-sharedkey-design"
 	if _, err := st.AddTaskProject(ctx, project, "tester"); err != nil {
@@ -112,7 +112,7 @@ func TestAgentSendSameKeyAcrossServices(t *testing.T) {
 	if fromDots.TaskID == fromDuet.TaskID || fromDots.RequesterService != store.MCPServiceDots || fromDuet.RequesterService != store.MCPServiceDuet {
 		t.Fatalf("same raw key across services: dots=%+v duet=%+v, want two tasks with their own requester service", fromDots, fromDuet)
 	}
-	rows, err := pool.Query(ctx, `SELECT author, idempotency_key FROM mcp_write_audit WHERE tool='agent_send' AND actor='operator:operator@example.com' ORDER BY id`)
+	rows, err := pool.QueryContext(ctx, `SELECT author, idempotency_key FROM mcp_write_audit WHERE tool='agent_send' AND actor='operator:operator@example.com' ORDER BY id`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestAgentSendSameKeyAcrossServices(t *testing.T) {
 }
 
 func TestAgentSendFilesRequestForTargetService(t *testing.T) {
-	st, pool := operatorStoreAndPool(t)
+	st, pool := newOperatorStoreWithPool(t)
 	ctx := context.Background()
 	project, design := "agent-send-proj", "agent-send-design"
 	if _, err := st.AddTaskProject(ctx, project, "tester"); err != nil {

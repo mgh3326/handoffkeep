@@ -10,10 +10,8 @@ import (
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 	"github.com/mgh3326/handoffkeep/internal/youtrack"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -76,7 +74,7 @@ func callTool[T any](t *testing.T, session *gmcp.ClientSession, name string, arg
 
 func newOperatorStore(t *testing.T) *store.Store {
 	t.Helper()
-	_, url := testdb.Schema(t, "mcp_operator")
+	url := databases.Database(t)
 	st, err := store.Open(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)
@@ -103,20 +101,10 @@ func newOperatorTask(t *testing.T, st *store.Store, title string) store.Task {
 }
 
 func TestDuplicateCandidatesUseYouTrackBindingSearch(t *testing.T) {
-	_, dbURL := testdb.Schema(t, "mcp_duplicate_binding")
-	st, err := store.Open(context.Background(), dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
-	pool, err := pgxpool.New(context.Background(), dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	st, pool := newOperatorStoreWithPool(t)
 	task := newOperatorTask(t, st, "Binding backed duplicate candidate")
 	issueID := "3-" + fmt.Sprint(task.ID)
-	if _, err := pool.Exec(context.Background(), `INSERT INTO yt_task_bindings(task_id,tenant,issue_id,project_id,bound_by,bound_at) VALUES($1,'tenant',$2,'0-99','test',now())`, task.ID, issueID); err != nil {
+	if _, err := pool.ExecContext(context.Background(), `INSERT INTO yt_task_bindings(task_id,tenant,issue_id,project_id,bound_by,bound_at) VALUES(?,'tenant',?,'0-99','test',now())`, task.ID, issueID); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.PutYouTrackProject(context.Background(), store.YouTrackProject{HKProject: "mcp-project", ShortName: "HK"}); err != nil {

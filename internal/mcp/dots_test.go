@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -12,7 +13,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -115,7 +115,7 @@ func TestDotsInboxAvailableWhenWritesOff(t *testing.T) {
 
 func TestDotsReplyExplainsMissingYouTrackIssue(t *testing.T) {
 	t.Setenv("HANDOFFKEEP_DOTS_REPLY_WRITES", "on")
-	st := newOperatorStore(t)
+	st := newPostgresOperatorStore(t)
 	task, err := st.CreateDotsRequest(context.Background(), "caller", store.DotsRequestInput{Title: "Research", Body: "Investigate"})
 	if err != nil {
 		t.Fatal(err)
@@ -237,13 +237,13 @@ func decodeDotsInbox(t *testing.T, text string) dotsInboxOut {
 
 // dotsAttachment inserts one attachment bound to a task ref at a fixed time,
 // so ordering does not depend on when the test runs.
-func dotsAttachment(t *testing.T, pool *pgxpool.Pool, n int, taskID int64, createdAt time.Time, name string) store.Attachment {
+func dotsAttachment(t *testing.T, pool *sql.DB, n int, taskID int64, createdAt time.Time, name string) store.Attachment {
 	t.Helper()
 	sha := fmt.Sprintf("%064x", n)
-	if _, err := pool.Exec(t.Context(), `INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at) VALUES($1,$2,'image/png',$3,'desktop',$4)`, sha, n, name, createdAt); err != nil {
+	if _, err := pool.ExecContext(t.Context(), `INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at) VALUES(?,?,'image/png',?,'desktop',?)`, sha, n, name, createdAt); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(t.Context(), `INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES($1,'task',$2)`, sha, strconv.FormatInt(taskID, 10)); err != nil {
+	if _, err := pool.ExecContext(t.Context(), `INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES(?,'task',?)`, sha, strconv.FormatInt(taskID, 10)); err != nil {
 		t.Fatal(err)
 	}
 	return store.Attachment{SHA256: sha, SizeBytes: int64(n), MIME: "image/png", OriginalName: name, CreatedBy: "desktop", CreatedAt: createdAt}
