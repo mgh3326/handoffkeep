@@ -253,7 +253,7 @@ path, query, fragment or user part. A bad value stops `serve` at startup with
 an error naming the variable.
 
 With the setting on, `attachment_get_url` returns a short link like
-`https://hk-files.example.com/f/0123456789abcdef`, valid for ten minutes.
+`https://hk-files.example.com/f/0123456789abcdeq`, valid for ten minutes.
 The link needs no credential: the random token is the credential. `GET`
 redirects to a fresh object-store download URL; `HEAD` answers the file's
 content type and length without a redirect or an object-store call. At most

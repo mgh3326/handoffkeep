@@ -1900,7 +1900,13 @@ func serverHandler(server api.Server, monitor *telemetry.Monitor, mcpAccess *cfa
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", hkmcp.HTTPHandler(server.Service, server.Tokens, mcpAccess, mcpAccessServices, discord...))
 	if server.Service.FileLinks != nil {
-		mux.Handle("/f/{token}", server.Service.FileLinks.Handler(server.Service.Attachments))
+		// A nil *Manager would otherwise become a non-nil Backend interface and
+		// panic on its first row read; the handler answers its fixed 500 instead.
+		var attachmentsBackend filelink.Backend
+		if server.Service.Attachments != nil {
+			attachmentsBackend = server.Service.Attachments
+		}
+		mux.Handle("/f/{token}", server.Service.FileLinks.Handler(attachmentsBackend))
 	}
 	mux.Handle("/", server.Handler())
 	return monitor.Handler(mux)
