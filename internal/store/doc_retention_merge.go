@@ -10,10 +10,9 @@ import (
 // Document retention: the merge link (hk 6280, parent hk 6278, operator
 // decision 493 A).
 //
-// The hk 5057 review/mwr-* leg links a document to its change through
-// reviews.reviewer_job_id, which no production review row carries, so it
-// matches nothing. The merge link reads the change from the mergewake job id
-// instead. A review job (mwr-<pr>-<sha7>-p<n>-<unix>, or the compact
+// No production review row carries a reviewer job id, so the change is read
+// from the mergewake job id instead (the hk 5057 review/mwr-* leg that used
+// that id matched nothing and was removed, hk 12350). A review job (mwr-<pr>-<sha7>-p<n>-<unix>, or the compact
 // mwr-<pr>-<sha7>p<n><suffix> current mergewake writes) files
 // review/mwr-<job>, briefs/mwr-<job>, screens/mwr-<job>/... and
 // reports/mwr-<job>, all with documents.job = <job>. A document under one of
@@ -27,7 +26,7 @@ import (
 //     doc_prune_log rows of deleted documents with job = J under the same
 //     four families, carry exactly one distinct non-NULL task_id T (none:
 //     unlinked; two or more: ambiguous). The log rows (hk 6289) keep the
-//     evidence of a document another leg deleted first (the hk 5057 legs or
+//     evidence of a document another leg deleted first (the screens/* leg or
 //     hk 3639 PruneDocuments): a deleted witness still links its siblings,
 //     and a deleted document with a second task still makes the job
 //     ambiguous. Rows logged before 20261125-doc-prune-log-evidence have NULL
@@ -43,18 +42,18 @@ import (
 // reports/mwr- (DocRetentionKeptPrefix) is never a family: the operator kept
 // the reports, so no merge-link query selects one for deletion.
 //
-// The leg is an extra OR reason beside the hk 5057 legs, which are unchanged.
+// The leg is an extra OR reason beside the hk 5057 screens/* leg.
 // A dry run always reports its per-family classification (merge_link); an
 // apply run deletes by it only when the switch is on (mergeLinkApplyOn).
 //
 // Apply (switch on) picks whole jobs, so one job's eligible documents are
 // never split across batches: before the batch transaction it lists the
-// eligible ids of the first jobs (mergeLinkPickSQL); inside it, after the hk
-// 5057 legs, it locks those rows by id and only then re-runs the whole
+// eligible ids of the first jobs (mergeLinkPickSQL); inside it, after the
+// screens/* leg, it locks those rows by id and only then re-runs the whole
 // classification restricted to them (mergeLinkRecheckSQL), keeping only the
 // rows still eligible. It then admits a job's rows only when all of them fit
-// the room left (admitMergeJobs, hk 6290): the batch size less the ids the hk
-// 5057 legs chose, where the batch size is already DocRetentionBatch capped
+// the room left (admitMergeJobs, hk 6290): the batch size less the ids the
+// screens/* leg chose, where the batch size is already DocRetentionBatch capped
 // at the run's limit less its deletions. A job that does not fit is never
 // split; it waits for a later batch or run, and the result counts it in
 // merge_link_pick_skipped_jobs. When no remaining job fits (a limit below the
@@ -94,7 +93,7 @@ var docRetentionMergeLinkFamilies = [3]string{DocRetentionMwrPrefix, DocRetentio
 // DocRetentionFamily classifies every document under one merge-link family.
 // EligibleRows+Bound+Fresh+Unmerged+Unlinked+Ambiguous = Total. EligibleBytes
 // is the body size of the eligible rows. Eligible counts the merge link only:
-// a row the hk 5057 legs also match is counted here too.
+// a row the screens/* leg also matches is counted here too.
 type DocRetentionFamily struct {
 	EligibleRows  int64 `json:"eligible_rows"`
 	EligibleBytes int64 `json:"eligible_bytes"`
