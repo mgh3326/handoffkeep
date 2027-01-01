@@ -13,7 +13,7 @@ import (
 
 // ledgerAPIServer is a server on a leased database, with a raw connection for
 // moving the feed's reset boundary.
-func ledgerAPIServer(t *testing.T) (*httptest.Server, *store.Store, *sql.DB) {
+func ledgerAPIServer(t *testing.T) (*httptest.Server, *store.Store, *sql.Conn) {
 	t.Helper()
 	ctx := context.Background()
 	dbURL := databases.Database(t)

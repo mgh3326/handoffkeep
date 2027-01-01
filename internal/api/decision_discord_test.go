@@ -97,7 +97,7 @@ func (f *fakeDiscord) take() []discordCall {
 
 // notifyStoreFixture is a real store on a leased database, plus a raw
 // connection for what no store method writes (expires_at, created_at).
-func notifyStoreFixture(t *testing.T) (*store.Store, *sql.DB) {
+func notifyStoreFixture(t *testing.T) (*store.Store, *sql.Conn) {
 	t.Helper()
 	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)

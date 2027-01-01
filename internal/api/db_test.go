@@ -24,9 +24,11 @@ var databases = testdb.NewMySQLPool(func(ctx context.Context, url string) error 
 
 func TestMain(m *testing.M) { os.Exit(databases.Run(m)) }
 
-// apiSQL opens a raw MySQL connection to url for the tests that write what no
-// store method writes. It is closed at cleanup, before the lease returns.
-func apiSQL(t *testing.T, url string) *sql.DB {
+// apiSQL opens one raw MySQL connection to url for the tests that write setup
+// SQL no store method writes. @hk_bulk_load keeps the sync triggers from
+// recording those writes without a sync_id. It is closed at cleanup, before
+// the lease returns.
+func apiSQL(t *testing.T, url string) *sql.Conn {
 	t.Helper()
 	cfg, err := mysqlurl.Parse(url)
 	if err != nil {
@@ -37,5 +39,13 @@ func apiSQL(t *testing.T, url string) *sql.DB {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	return db
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if _, err := conn.ExecContext(t.Context(), `SET @hk_bulk_load=1`); err != nil {
+		t.Fatal(err)
+	}
+	return conn
 }
