@@ -164,7 +164,7 @@ func attachmentGetURLDescription(shortLinks bool) string {
 }
 
 func attachmentGetURLNote() string {
-	return "Open it with GET and follow the redirect (curl -L); copy it exactly; a server restart ends it."
+	return "Open it with GET and follow the redirect (curl -L); copy it exactly; a server restart ends it; on a 403 with \"error code: 1010\" use curl -L or send your own User-Agent."
 }
 
 func toolAgentLabel(ctx context.Context) string {

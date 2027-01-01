@@ -94,7 +94,7 @@ func TestAttachmentGetURLOnReturnsAShortLinkAndLogsNoLink(t *testing.T) {
 		t.Fatalf("expires_in_seconds=%v", answer["expires_in_seconds"])
 	}
 	note, _ := answer["note"].(string)
-	for _, want := range []string{"GET", "follow the redirect", "curl -L", "copy it exactly", "server restart"} {
+	for _, want := range []string{"GET", "follow the redirect", "curl -L", "copy it exactly", "server restart", "on a 403 with \"error code: 1010\" use curl -L or send your own User-Agent"} {
 		if !strings.Contains(note, want) {
 			t.Errorf("note %q omits %q", note, want)
 		}
