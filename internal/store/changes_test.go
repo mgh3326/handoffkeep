@@ -113,9 +113,6 @@ func TestChangesMigration(t *testing.T) {
 	if _, err := s.db().Exec(ctx, insertChange, now, now, now); err == nil {
 		t.Fatal("(repo, pr_number) is not unique")
 	}
-	if _, err := s.db().Exec(ctx, `UPDATE changes SET depends_on_change_id=id, depends_on_state='merged' WHERE id=?`, id); err == nil {
-		t.Fatal("a self-dependency was accepted")
-	}
 	if _, err := s.db().Exec(ctx, `UPDATE changes SET depends_on_state='merged' WHERE id=?`, id); err == nil {
 		t.Fatal("a dependency state without a target was accepted")
 	}
@@ -125,6 +122,21 @@ func TestChangesMigration(t *testing.T) {
 	}
 	if _, err := s.db().Exec(ctx, insert, id, testSHA1, now); err == nil {
 		t.Fatal("(change_id, reviewed_head, lens, round, pass) is not unique")
+	}
+}
+
+// PostgreSQL only, removed with slice 8 of hk 12353: MySQL's changes table has
+// no constraint against a self-dependency (hk 12502).
+func TestChangesSelfDependencyRefused(t *testing.T) {
+	s := schemaStore(t, "changes_mig")
+	ctx := t.Context()
+	now := time.Now().UTC()
+	var id int64
+	if err := s.pool.QueryRow(ctx, `INSERT INTO changes(repo,pr_number,opened_at,created_at,updated_at) VALUES('example/mig',1,$1,$1,$1) RETURNING id`, now).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `UPDATE changes SET depends_on_change_id=id, depends_on_state='merged' WHERE id=$1`, id); err == nil {
+		t.Fatal("a self-dependency was accepted")
 	}
 }
 
