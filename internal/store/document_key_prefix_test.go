@@ -283,14 +283,22 @@ func maxScanRows(t *testing.T, plan string) int {
 // page is an ordered index scan of one page instead of a sort of the whole
 // prefix range. Six hundred records under one prefix make the two plans differ
 // by the rows they touch.
+//
+// MySQL needs the shape production has to choose between them: with only the
+// prefix's own rows in documents and an empty projection it scans both tables.
 func TestLastSuccessPageReadsOnePage(t *testing.T) {
 	s, counter := mysqlCountingStore(t)
 	ctx := t.Context()
 	for i := range 600 {
 		seedDeployRecord(t, s, "hk", "failed", time.Date(2026, 9, 1, 0, 0, i, 0, time.UTC))
 	}
+	// Every deploy record put also writes its projection row.
+	mysqlSetupExec(t, s, "INSERT INTO deploy_record_projection(`key`,sha256,record,decoded) "+
+		"SELECT `key`,sha256,JSON_OBJECT('schema','deploy-record/v0','service','hk','result','failed'),TRUE FROM documents")
+	// The rest of documents, so the prefix is a small part of the table.
+	seedProductionDocuments(t, s)
 	// Statistics for the planner.
-	mysqlSetupExec(t, s, `ANALYZE TABLE documents`)
+	mysqlSetupExec(t, s, `ANALYZE TABLE deploy_record_projection`)
 	tx, err := s.db().Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
