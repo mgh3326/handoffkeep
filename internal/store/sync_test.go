@@ -39,10 +39,7 @@ func TestSyncMutationJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// MySQL journals a task update before the decision projection it drives:
-	// the task's emit trigger was created first (PostgreSQL fires the
-	// projection trigger first).
-	want := []string{"task:I", "task_comment:I", "document:I", "document:U", "task:U", "decision:I", "task:U", "decision:U", "task:U", "decision:D", "decision:I", "document:D"}
+	want := []string{"task:I", "task_comment:I", "document:I", "document:U", "decision:I", "task:U", "decision:U", "task:U", "decision:D", "decision:I", "task:U", "document:D"}
 	if len(changes) != len(want) {
 		t.Fatalf("changes=%+v want=%v", changes, want)
 	}
@@ -208,6 +205,7 @@ func TestSyncDecisionDeleteAndTaskRetention(t *testing.T) {
 	}
 	id := task.ID
 	restWrite(t, s, `UPDATE tasks SET refs='{"decision_request":{"id":"delete-request","status":"open"}}' WHERE id=?`, id)
+	restWrite(t, s, "INSERT INTO task_events(task_id,`from`,`to`,`by`,at) VALUES(?,'backlog','backlog','test',UTC_TIMESTAMP(6))", id)
 	_, before, err := s.SyncDelta(ctx, 0, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -224,10 +222,12 @@ func TestSyncDecisionDeleteAndTaskRetention(t *testing.T) {
 	if err = tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Task history is append-only: the task delete must fail and roll back
-	// both source and journal changes. MySQL refuses it with a RESTRICT foreign
-	// key (a cascade would skip the append-only trigger). Production closes
-	// tasks with terminal transitions rather than hard deletion.
+	// Task history is append-only: deleting a task that has history must fail
+	// and roll back both source and journal changes. MySQL refuses it with a
+	// RESTRICT foreign key (a cascade would skip the append-only trigger), so
+	// the task needs a history row; PostgreSQL's per-statement trigger also
+	// refused a task without one. Production closes tasks with terminal
+	// transitions rather than hard deletion.
 	if _, err = s.db().Exec(ctx, `DELETE FROM tasks WHERE id=?`, id); !errors.Is(mapDriverError(err), errForeignKeyViolation) {
 		t.Fatalf("task delete err=%v, want a foreign key refusal", err)
 	}
@@ -391,7 +391,7 @@ func TestSyncDecisionOwnershipMovesBetweenTasks(t *testing.T) {
 	}
 	restWrite(t, s, `UPDATE tasks SET refs='{}' WHERE id=?`, second.ID)
 	changes, _, err = s.SyncDelta(ctx, after.LastSyncID, 100)
-	if err != nil || len(changes) != 2 || changes[0].Model != "task" || changes[0].Action != "U" || changes[1].Model != "decision" || changes[1].ModelID != "shared/request" || changes[1].Action != "D" {
+	if err != nil || len(changes) != 2 || changes[0].Model != "decision" || changes[0].ModelID != "shared/request" || changes[0].Action != "D" || changes[1].Model != "task" || changes[1].Action != "U" {
 		t.Fatalf("new owner removal changes=%v err=%v", changes, err)
 	}
 }
