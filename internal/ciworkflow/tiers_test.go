@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -377,7 +378,7 @@ func mainTierProblems(wf tierWorkflow) []string {
 	}
 	sort.Strings(mainJobs)
 	wantMain := []string{
-		"main-migration", "main-packages", "main-quota-mutants",
+		"main-migration", "main-migration-mysql", "main-packages", "main-quota-mutants",
 		"main-release-dryrun", "main-reopen-mutants", "main-store-1", "main-store-2",
 	}
 	if !slices.Equal(mainJobs, wantMain) {
@@ -396,8 +397,12 @@ func mainTierProblems(wf tierWorkflow) []string {
 			add("job %s runs-on %q must read HANDOFFKEEP_POST_LINUX_RUNNER on a main push only, with a hosted fallback", name, ro)
 		}
 		if name != "main-release-dryrun" {
-			if _, ok := j.Services["postgres"]; !ok {
-				add("job %s needs a postgres service (hk 3478)", name)
+			engine := "postgres"
+			if name == "main-migration-mysql" {
+				engine = "mysql"
+			}
+			if _, ok := j.Services[engine]; !ok {
+				add("job %s needs a %s service (hk 3478, hk 12356)", name, engine)
 			}
 			if fmt.Sprint(j.Env["HANDOFFKEEP_TEST_DB_URL"]) == "" {
 				add("job %s must set HANDOFFKEEP_TEST_DB_URL", name)
@@ -414,6 +419,7 @@ func mainTierProblems(wf tierWorkflow) []string {
 		{"main-store-2", "scripts/store-test-shard.sh 2", "store shard 2 script"},
 		{"main-packages", "scripts/ci-db-non-store.sh", "non-store DB packages script"},
 		{"main-migration", "scripts/test-task-expected-migration.sh", "migration and startup smoke"},
+		{"main-migration-mysql", "scripts/test-task-expected-migration.sh", "migration and startup smoke on MySQL"},
 		{"main-reopen-mutants", "scripts/task-reopen-mutants.py", "reopen mutants"},
 		{"main-quota-mutants", "scripts/quota-mutants.py", "quota mutants"},
 		{"main-release-dryrun", "scripts/test-build-release.sh", "release-build dry run"},
@@ -421,6 +427,107 @@ func mainTierProblems(wf tierWorkflow) []string {
 		j := wf.Jobs[check.job]
 		if !strings.Contains(stepRuns(j), check.needle) {
 			add("job %s must run %s (%s)", check.job, check.needle, check.what)
+		}
+	}
+	return append(out, mysqlSmokeProblems(wf)...)
+}
+
+// mysqlService is the MySQL service every job shares: mysql-store-shard's.
+func mysqlService(wf tierWorkflow) map[string]any {
+	svc, _ := wf.Jobs["mysql-store-shard"].Services["mysql"].(map[string]any)
+	return svc
+}
+
+// mysqlSmokeProblems checks main-migration-mysql (hk 12356): the migration
+// smoke on a MySQL server set up as mysql-store-shard's, run from the workflow
+// revision's scripts so a dispatch on an older ref still has a MySQL path.
+func mysqlSmokeProblems(wf tierWorkflow) []string {
+	var out []string
+	add := func(f string, a ...any) { out = append(out, fmt.Sprintf("main-migration-mysql: "+f, a...)) }
+	j := wf.Jobs["main-migration-mysql"]
+	if !reflect.DeepEqual(j.Services["mysql"], any(mysqlService(wf))) {
+		add("the mysql service must be mysql-store-shard's")
+	}
+	if url := fmt.Sprint(j.Env["HANDOFFKEEP_TEST_DB_URL"]); !strings.HasPrefix(url, "mysql://") {
+		add("HANDOFFKEEP_TEST_DB_URL is %q, want a mysql:// address", url)
+	}
+	scripts := false
+	for _, s := range j.Steps {
+		sparse := fmt.Sprint(s.With["sparse-checkout"])
+		if hasAction(s.Uses, "actions/checkout") && s.With["path"] == "smoke-scripts" {
+			scripts = s.With["ref"] == "${{ github.workflow_sha }}" &&
+				strings.Contains(sparse, "scripts/test-task-expected-migration.sh") && strings.Contains(sparse, "scripts/smoke-db.sh")
+		}
+		if s.If != "" {
+			add("step %q must not be conditional", s.Name)
+		}
+	}
+	if !scripts {
+		add("must check out the smoke script and scripts/smoke-db.sh at github.workflow_sha into smoke-scripts")
+	}
+	if !strings.Contains(stepRuns(j), "bash smoke-scripts/scripts/test-task-expected-migration.sh") {
+		add("must run the workflow revision's smoke script")
+	}
+	return out
+}
+
+// schemaCompatProblems checks a schema-compat job, in deploy.yml or
+// ci-any-ref.yml (hk 12356): one leg per engine, side by side, each starting
+// only its own database, the MySQL one set up as mysql-store-shard's. The job
+// keeps one id, so needs.schema-compat.result covers both legs.
+func schemaCompatProblems(file string, job tierJob, ci tierWorkflow) []string {
+	var out []string
+	add := func(f string, a ...any) { out = append(out, fmt.Sprintf(file+": schema-compat: "+f, a...)) }
+	if fmt.Sprint(job.Strategy["fail-fast"]) != "false" {
+		add("strategy.fail-fast must be false, so one engine's failure does not cancel the other")
+	}
+	matrix, _ := job.Strategy["matrix"].(map[string]any)
+	include, _ := matrix["include"].([]any)
+	if len(matrix) != 1 || len(include) != 2 {
+		add("the matrix must be exactly two included legs, got %v", matrix)
+	}
+	shard := mysqlService(ci)
+	images := map[string]any{"postgres": "postgres:17", "mysql": shard["image"]}
+	seen := map[string]bool{}
+	for _, item := range include {
+		leg, _ := item.(map[string]any)
+		engine := fmt.Sprint(leg["engine"])
+		if images[engine] == nil || seen[engine] {
+			add("leg engine %q: want one postgres and one mysql leg", engine)
+			continue
+		}
+		seen[engine] = true
+		if url := fmt.Sprint(leg["url"]); !strings.HasPrefix(url, engine+"://") {
+			add("the %s leg's url is %q", engine, url)
+		}
+		for name, image := range images {
+			want := any("")
+			if name == engine {
+				want = image
+			}
+			if leg[name+"_image"] != want {
+				add("the %s leg's %s_image is %v, want %q", engine, name, leg[name+"_image"], want)
+			}
+		}
+	}
+	for name := range images {
+		svc, _ := job.Services[name].(map[string]any)
+		if want := "${{ matrix." + name + "_image }}"; svc["image"] != want {
+			add("services.%s.image is %v, want %q", name, svc["image"], want)
+		}
+	}
+	mysql, _ := job.Services["mysql"].(map[string]any)
+	for _, key := range []string{"env", "ports", "options"} {
+		if !reflect.DeepEqual(mysql[key], shard[key]) {
+			add("services.mysql.%s differs from mysql-store-shard's", key)
+		}
+	}
+	if got := fmt.Sprint(job.Env["HANDOFFKEEP_TEST_DB_URL"]); got != "${{ matrix.url }}" {
+		add("HANDOFFKEEP_TEST_DB_URL is %q, want the leg's ${{ matrix.url }}", got)
+	}
+	for _, s := range job.Steps {
+		if s.If != "" {
+			add("step %q must not be conditional: both legs run the same steps", s.Name)
 		}
 	}
 	return out
@@ -763,6 +870,10 @@ func tierProblems(ci, anyRef, deploy, policy []byte) []string {
 	out = append(out, mainTierProblems(wf)...)
 	out = append(out, deployTierProblems(wf)...)
 	out = append(out, deployWorkflowProblems(deploy)...)
+	var dep tierWorkflow
+	if err := yaml.Unmarshal(deploy, &dep); err == nil {
+		out = append(out, schemaCompatProblems("deploy.yml", dep.Jobs["schema-compat"], wf)...)
+	}
 
 	for name, j := range wf.Jobs {
 		if tierOf(name, j) != "pr" {
@@ -823,6 +934,7 @@ func tierProblems(ci, anyRef, deploy, policy []byte) []string {
 	if !strings.Contains(string(anyRef), "\n          - deploy\n") {
 		add("ci-any-ref.yml suite options must include deploy")
 	}
+	out = append(out, schemaCompatProblems("ci-any-ref.yml", ar.Jobs["schema-compat"], wf)...)
 	out = append(out, packageProblems(wf, ar)...)
 	return out
 }
@@ -907,7 +1019,7 @@ func TestCITierMatrix(t *testing.T) {
 	light := []string{"auto-tag-test", "build", "mysql-store", "mysql-store-shard", "pr-store-db", "test", "vitest"}
 	// suite=test drops the vitest and build jobs (their own suite selectors).
 	testOnly := []string{"auto-tag-test", "mysql-store", "mysql-store-shard", "pr-store-db", "test"}
-	mainJobsList := []string{"main-migration", "main-packages", "main-quota-mutants", "main-release-dryrun", "main-reopen-mutants", "main-store-1", "main-store-2"}
+	mainJobsList := []string{"main-migration", "main-migration-mysql", "main-packages", "main-quota-mutants", "main-release-dryrun", "main-reopen-mutants", "main-store-1", "main-store-2"}
 	mainTier := append(append([]string{}, light...), mainJobsList...)
 	mainTest := append(append([]string{}, testOnly...), mainJobsList...)
 	deploy := []string{"deploy-linux", "deploy-release"}
@@ -1128,7 +1240,7 @@ func TestCITierJobInventory(t *testing.T) {
 		file string
 		want []string
 	}{
-		{"ci.yml", []string{"auto-tag-test", "build", "ci-ok", "deploy-linux", "deploy-release", "main-migration", "main-packages", "main-quota-mutants", "main-release-dryrun", "main-reopen-mutants", "main-store-1", "main-store-2", "mysql-store", "mysql-store-shard", "pr-store-db", "test", "vitest"}},
+		{"ci.yml", []string{"auto-tag-test", "build", "ci-ok", "deploy-linux", "deploy-release", "main-migration", "main-migration-mysql", "main-packages", "main-quota-mutants", "main-release-dryrun", "main-reopen-mutants", "main-store-1", "main-store-2", "mysql-store", "mysql-store-shard", "pr-store-db", "test", "vitest"}},
 		{"deploy.yml", []string{"ci", "promote", "schema-compat", "status", "target"}},
 	} {
 		var wf tierWorkflow
@@ -1195,6 +1307,11 @@ func TestCITierMutantsTurnRed(t *testing.T) {
 		// distinct anchors: ci.yml has it in both main-release-dryrun and deploy-release.
 		{"main-release-dropped", "      - name: Release build dry run\n        run: bash scripts/test-build-release.sh\n", "      - name: Release build dry run\n        run: true\n"},
 		{"main-migration-dropped", "        run: bash scripts/test-task-expected-migration.sh", "        run: true"},
+		{"main-migration-mysql-dropped", "        run: bash smoke-scripts/scripts/test-task-expected-migration.sh", "        run: true"},
+		{"main-migration-mysql-ref-script", "        run: bash smoke-scripts/scripts/test-task-expected-migration.sh", "        run: bash scripts/test-task-expected-migration.sh"},
+		{"main-migration-mysql-on-postgres", "      HANDOFFKEEP_TEST_DB_URL: mysql://root:handoffkeep@localhost:3306/handoffkeep\n    services:", "      HANDOFFKEEP_TEST_DB_URL: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep\n    services:"},
+		{"main-migration-mysql-helper-not-checked-out", "            scripts/smoke-db.sh\n", ""},
+		{"main-migration-mysql-not-in-ci-ok", "main-migration, main-migration-mysql, main-reopen-mutants,", "main-migration, main-reopen-mutants,"},
 		{"main-reopen-mutants-dropped", "        run: python3 scripts/task-reopen-mutants.py", "        run: true"},
 		{"ci-ok-always", "if: ${{ " + ciOkIf + " }}", "if: ${{ always() }}"},
 		{"ci-ok-ignores-abandoned", "if: ${{ " + ciOkIf + " }}", "if: ${{ " + ciOkIfCancelledOnly + " }}"},
@@ -1244,6 +1361,7 @@ func TestCITierMutantsTurnRed(t *testing.T) {
 		{"packages-default-nonempty", "        default: ''\n        type: string\n# Three tiers", "        default: './internal/store'\n        type: string\n# Three tiers", true},
 		{"deploy-ok-from-any-ref", `-f context="$CONTEXT"`, `-f context="$CONTEXT" -f context=deploy-ok`, false},
 		{"deploy-suite-not-an-option", "\n          - deploy\n", "\n", false},
+		{"any-ref-schema-compat-postgres-only", "          - engine: mysql\n", "          - engine: postgres\n", false},
 	} {
 		t.Run(m.name, func(t *testing.T) {
 			a, b := ci, string(anyRef)
@@ -1278,7 +1396,13 @@ func TestCITierMutantsTurnRed(t *testing.T) {
 		{"deploy-call-without-suite", "      suite: deploy", "      suite: all"},
 		{"deploy-schema-compat-dropped", "            bash scripts/test-previous-release-schema.sh \"$BASE\"\n          else\n            bash scripts/test-previous-release-schema.sh\n", "            true\n          else\n            true\n"},
 		{"deploy-schema-compat-not-in-status", "needs: [target, ci, schema-compat]", "needs: [target, ci]"},
-		{"deploy-schema-compat-no-db", "      HANDOFFKEEP_TEST_DB_URL: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep?sslmode=disable\n    steps:\n      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0\n        with:", "    steps:\n      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0\n        with:"},
+		{"deploy-schema-compat-no-db", "      HANDOFFKEEP_TEST_DB_URL: ${{ matrix.url }}\n", ""},
+		{"deploy-schema-compat-one-db-for-both", "      HANDOFFKEEP_TEST_DB_URL: ${{ matrix.url }}\n", "      HANDOFFKEEP_TEST_DB_URL: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep\n"},
+		{"deploy-schema-compat-no-mysql-leg", "          - engine: mysql\n            suffix: ' (mysql)'\n            url: mysql://root:handoffkeep@localhost:3306/handoffkeep\n            postgres_image: ''\n            mysql_image: mysql:26.10.0@sha256:3819b2b23835c4a73c8b022fafc33c8095c0f81c929a8b7a84613d2fba6c52f5\n", ""},
+		{"deploy-schema-compat-mysql-other-image", "            mysql_image: mysql:26.10.0@sha256:3819b2b23835c4a73c8b022fafc33c8095c0f81c929a8b7a84613d2fba6c52f5\n", "            mysql_image: mysql:8\n"},
+		{"deploy-schema-compat-mysql-other-settings", "          --tmpfs /var/lib/mysql\n", ""},
+		{"deploy-schema-compat-fail-fast", "      fail-fast: false\n", ""},
+		{"deploy-schema-compat-leg-skips-the-check", "      - name: Previous release on the target schema\n", "      - name: Previous release on the target schema\n        if: ${{ matrix.engine == 'postgres' }}\n"},
 		{"deploy-schema-compat-pins-target-ref", "          ref: ${{ github.workflow_sha }}", "          ref: ${{ needs.target.outputs.sha }}"},
 		{"deploy-schema-compat-unpinned", "          ref: ${{ github.workflow_sha }}\n", ""},
 		{"deploy-schema-compat-no-target-sha", "          # v* tag before the target.\n          TARGET_SHA: ${{ needs.target.outputs.sha }}\n", "          # v* tag before the target.\n"},

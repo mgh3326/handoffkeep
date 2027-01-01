@@ -38,7 +38,8 @@ CI has three tiers (`.github/workflows/ci.yml` plus `deploy.yml`). A pull
 request runs the light jobs only: no `-race`, hosted runners, and a database in
 two jobs only (below). The main tier is every other non-PR event: the
 light jobs plus the parallel main jobs (`main-store-1`,
-`main-store-2`, `main-packages`, `main-migration`, `main-reopen-mutants`,
+`main-store-2`, `main-packages`, `main-migration`, `main-migration-mysql`,
+`main-reopen-mutants`,
 `main-quota-mutants`, `main-release-dryrun`), which run the Go suite against
 PostgreSQL **without** `-race`, the migration/startup smoke, the reopen/quota
 mutants and bundle freshness, targeting 10 minutes; its aggregate is `ci-ok`.

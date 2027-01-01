@@ -130,12 +130,31 @@ jobs:
     # list/show/create, comment create and list, decision list). The previous
     # release is the newest v* tag before the target, or the dispatch's base
     # input. This job is part of the deploy tier: a failure fails deploy-ok.
+    # It runs once per engine, in parallel (hk 12356): production runs on MySQL.
+    # needs.schema-compat.result is success only when both legs succeeded.
+    name: schema-compat${{ matrix.suffix }}
     needs: target
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - engine: postgres
+            suffix: ''
+            url: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep?sslmode=disable
+            postgres_image: postgres:17
+            mysql_image: ''
+          - engine: mysql
+            suffix: ' (mysql)'
+            url: mysql://root:handoffkeep@localhost:3306/handoffkeep
+            postgres_image: ''
+            mysql_image: mysql:26.10.0@sha256:3819b2b23835c4a73c8b022fafc33c8095c0f81c929a8b7a84613d2fba6c52f5
+    # A service whose image is empty does not start, so each leg has only its
+    # own database. The MySQL image and settings are mysql-store-shard's.
     services:
       postgres:
-        image: postgres:17
+        image: ${{ matrix.postgres_image }}
         env:
           POSTGRES_USER: handoffkeep
           POSTGRES_PASSWORD: handoffkeep
@@ -143,8 +162,18 @@ jobs:
         ports: ["127.0.0.1:5432:5432"]
         options: >-
           --health-cmd "pg_isready -U handoffkeep" --health-interval 10s --health-timeout 5s --health-retries 5
+      mysql:
+        image: ${{ matrix.mysql_image }}
+        env:
+          MYSQL_ROOT_PASSWORD: handoffkeep
+          MYSQL_ROOT_HOST: "%"
+          MYSQL_DATABASE: handoffkeep
+        ports: ["127.0.0.1:3306:3306"]
+        options: >-
+          --tmpfs /var/lib/mysql
+          --health-cmd "mysqladmin ping -h localhost -u root -phandoffkeep" --health-interval 10s --health-timeout 5s --health-retries 12
     env:
-      HANDOFFKEEP_TEST_DB_URL: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep?sslmode=disable
+      HANDOFFKEEP_TEST_DB_URL: ${{ matrix.url }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:

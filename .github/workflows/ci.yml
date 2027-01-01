@@ -639,6 +639,52 @@ jobs:
           PUSH_BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: bash scripts/test-task-expected-migration.sh
 
+  main-migration-mysql:
+    # The same smoke on MySQL, the engine production runs on (hk 12356): an
+    # empty database is migrated, the binary opens it again without DDL, and the
+    # previous binary's schema upgrades with a legacy task on it.
+    if: ${{ github.event_name != 'pull_request' && contains(fromJSON('["all","test"]'), inputs.suite || 'all') }}
+    name: 'main: migration smoke (mysql)'
+    runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.HANDOFFKEEP_POST_LINUX_RUNNER) || 'ubuntu-latest' }}
+    timeout-minutes: 15
+    env:
+      HANDOFFKEEP_TEST_DB_URL: mysql://root:handoffkeep@localhost:3306/handoffkeep
+    services:
+      mysql:
+        image: mysql:26.10.0@sha256:3819b2b23835c4a73c8b022fafc33c8095c0f81c929a8b7a84613d2fba6c52f5
+        env:
+          MYSQL_ROOT_PASSWORD: handoffkeep
+          MYSQL_ROOT_HOST: "%"
+          MYSQL_DATABASE: handoffkeep
+        ports: ["127.0.0.1:3306:3306"]
+        options: >-
+          --tmpfs /var/lib/mysql
+          --health-cmd "mysqladmin ping -h localhost -u root -phandoffkeep" --health-interval 10s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: workflow
+          sparse-checkout: .github/actions/setup-go-cached
+      - uses: ./workflow/.github/actions/setup-go-cached
+      # The scripts come from the workflow revision, not the ref under test: a
+      # ci-any-ref dispatch can name a commit whose copy knows only PostgreSQL.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: smoke-scripts
+          sparse-checkout: |
+            scripts/test-task-expected-migration.sh
+            scripts/smoke-db.sh
+      - name: Migration and server startup on MySQL
+        env:
+          PUSH_BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: bash smoke-scripts/scripts/test-task-expected-migration.sh
+
   main-reopen-mutants:
     if: ${{ github.event_name != 'pull_request' && contains(fromJSON('["all","test"]'), inputs.suite || 'all') }}
     name: 'main: reopen mutants'
@@ -833,7 +879,7 @@ jobs:
     # the needs context although the jobs API says cancelled (run
     # 42061203904: a deploy job abandoned, hk 3155).
     name: ${{ inputs.packages != '' && 'ci-ok (test, packages)' || ((inputs.suite || 'all') == 'all' && 'ci-ok' || format('ci-ok ({0})', inputs.suite)) }}
-    needs: [test, pr-store-db, mysql-store-shard, vitest, build, auto-tag-test, main-store-1, main-store-2, main-packages, main-migration, main-reopen-mutants, main-quota-mutants, main-release-dryrun, deploy-linux, deploy-release]
+    needs: [test, pr-store-db, mysql-store-shard, vitest, build, auto-tag-test, main-store-1, main-store-2, main-packages, main-migration, main-migration-mysql, main-reopen-mutants, main-quota-mutants, main-release-dryrun, deploy-linux, deploy-release]
     if: ${{ always() && (contains(needs.*.result, 'failure') || !(contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'abandoned'))) }}
     runs-on: ubuntu-latest
     steps:
@@ -852,6 +898,7 @@ jobs:
           MAIN_STORE_2: ${{ needs.main-store-2.result }}
           MAIN_PACKAGES: ${{ needs.main-packages.result }}
           MAIN_MIGRATION: ${{ needs.main-migration.result }}
+          MAIN_MIGRATION_MYSQL: ${{ needs.main-migration-mysql.result }}
           MAIN_REOPEN_MUTANTS: ${{ needs.main-reopen-mutants.result }}
           MAIN_QUOTA_MUTANTS: ${{ needs.main-quota-mutants.result }}
           MAIN_RELEASE_DRYRUN: ${{ needs.main-release-dryrun.result }}
@@ -891,6 +938,7 @@ jobs:
           require "$main_test" main-store-2 "$MAIN_STORE_2"
           require "$main_test" main-packages "$MAIN_PACKAGES"
           require "$main_test" main-migration "$MAIN_MIGRATION"
+          require "$main_test" main-migration-mysql "$MAIN_MIGRATION_MYSQL"
           require "$main_test" main-reopen-mutants "$MAIN_REOPEN_MUTANTS"
           require "$main_test" main-quota-mutants "$MAIN_QUOTA_MUTANTS"
           require "$main_test" main-release-dryrun "$MAIN_RELEASE_DRYRUN"
