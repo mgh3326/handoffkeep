@@ -129,7 +129,7 @@ func TestSingletonServeWorkers(t *testing.T) {
 			if err := <-errs; err != nil {
 				t.Fatal(err)
 			}
-			// Both workers have attempted the real Postgres lock while the winner runs.
+			// Both workers have attempted the real MySQL lock while the winner runs.
 			for acquired, refused := false, false; !acquired || !refused; {
 				select {
 				case held := <-locker.attempts:
