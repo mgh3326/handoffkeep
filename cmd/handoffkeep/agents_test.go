@@ -233,6 +233,16 @@ func TestAgentsUsageSaysOutsideAgent(t *testing.T) {
 	}
 }
 
+// The screen exception for a CREATE_ASSET made from source material is named in
+// the usage, so a sender does not take the draw's screen rule for every asset.
+func TestAgentsUsageNamesCreateAssetException(t *testing.T) {
+	for _, want := range []string{"except a --type CREATE_ASSET draw", "[입력]", "needs no screen"} {
+		if !strings.Contains(agentsUsage, want) {
+			t.Fatalf("agentsUsage lacks %q", want)
+		}
+	}
+}
+
 func TestTopLevelUsageListsAgents(t *testing.T) {
 	err := run([]string{"nope"}, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "dots|agents|services") {
