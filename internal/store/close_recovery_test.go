@@ -7,7 +7,7 @@ import (
 )
 
 // The pure tests below run without a database. The tests after them reach
-// Postgres through searchTestStore and run in CI.
+// MySQL through mysqlSchemaStore and run in CI.
 
 // TestSubTaskRollupCloseTarget (hk 4172): a parent's close target from its
 // sub-tasks. A completed sub-task never deploys, so it does not hold the
