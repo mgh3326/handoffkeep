@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-// ledgerStore runs each ledger test in a throwaway schema: the ledger reads
+// ledgerStore runs each ledger test in a database of its own: the ledger reads
 // every task, decision and feed row, so its sections are exact there.
-func ledgerStore(t *testing.T) *Store { return schemaStore(t, "ledger") }
+func ledgerStore(t *testing.T) *Store { return mysqlSchemaStore(t) }
 
 func ledgerIDs(xs []LedgerStartedTask) []int64 {
 	out := []int64{}
@@ -168,22 +168,20 @@ func TestLedgerSeedOneTaskPerCase(t *testing.T) {
 	s := ledgerStore(t)
 	ctx := t.Context()
 	s.SetStartedStalledHours(24)
-	pool := s.pool
-
-	fresh := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	stalled := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	ageTask(t, s, stalled.ID, time.Now().UTC().Add(-72*time.Hour))
-	flagged := flowTask(t, s, pool, "implement", StateReviewing, true)
+	fresh := restFlowTask(t, s, "implement", StateDeveloping, true)
+	stalled := restFlowTask(t, s, "implement", StateDeveloping, true)
+	restAgeTask(t, s, stalled.ID, time.Now().UTC().Add(-72*time.Hour))
+	flagged := restFlowTask(t, s, "implement", StateReviewing, true)
 	if _, err := s.TransitionTask(ctx, flagged.ID, "needs_decision", "asker", "ship it?", nil, ""); err != nil {
 		t.Fatal(err)
 	}
-	triage := flowTask(t, s, pool, "implement", StateTriage, false)
-	settled := flowTask(t, s, pool, "implement", StateMerged, true)
-	canceled := flowTask(t, s, pool, "implement", StateDropped, true)
+	triage := restFlowTask(t, s, "implement", StateTriage, false)
+	settled := restFlowTask(t, s, "implement", StateMerged, true)
+	canceled := restFlowTask(t, s, "implement", StateDropped, true)
 	if res := send(t, s, mergeEvent(canceled.ID, testPR(4101))); res.Applied {
 		t.Fatalf("merge on a dropped task applied: %+v", res)
 	}
-	oldCanceled := flowTask(t, s, pool, "implement", StateDropped, true)
+	oldCanceled := restFlowTask(t, s, "implement", StateDropped, true)
 	old := time.Now().UTC().Add(-LedgerEventWindow - time.Hour)
 	ev := mergeEvent(oldCanceled.ID, testPR(4102))
 	ev.At = &old
@@ -242,7 +240,7 @@ func TestLedgerSeedOneTaskPerCase(t *testing.T) {
 func cursorOf(t *testing.T, s *Store, consumer string) (int64, bool) {
 	t.Helper()
 	var id int64
-	err := s.pool.QueryRow(t.Context(), `SELECT acked_sync_id FROM ledger_cursors WHERE consumer=$1`, consumer).Scan(&id)
+	err := s.db().QueryRow(t.Context(), `SELECT acked_sync_id FROM ledger_cursors WHERE consumer=?`, consumer).Scan(&id)
 	if err != nil {
 		return 0, false
 	}
@@ -252,7 +250,7 @@ func cursorOf(t *testing.T, s *Store, consumer string) (int64, bool) {
 func maxSyncID(t *testing.T, s *Store) int64 {
 	t.Helper()
 	var id int64
-	if err := s.pool.QueryRow(t.Context(), `SELECT max_sync_id FROM sync_state WHERE singleton`).Scan(&id); err != nil {
+	if err := s.db().QueryRow(t.Context(), `SELECT max_sync_id FROM sync_state WHERE singleton`).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -262,7 +260,7 @@ func TestLedgerCursor(t *testing.T) {
 	s := ledgerStore(t)
 	ctx := t.Context()
 	const consumer = "desk-cursor-test"
-	flowTask(t, s, s.pool, "implement", StateBacklog, false)
+	restFlowTask(t, s, "implement", StateBacklog, false)
 
 	// Before any ack: no cursor, empty delta.
 	l, err := s.Ledger(ctx, consumer, time.Now().UTC())
@@ -285,7 +283,7 @@ func TestLedgerCursor(t *testing.T) {
 	}
 
 	// Reads do not move it, and the delta has only later rows.
-	x := flowTask(t, s, s.pool, "implement", StateBacklog, false)
+	x := restFlowTask(t, s, "implement", StateBacklog, false)
 	for i := 0; i < 2; i++ {
 		l, err = s.Ledger(ctx, consumer, time.Now().UTC())
 		if err != nil {
@@ -322,7 +320,7 @@ func TestLedgerCursor(t *testing.T) {
 	if c, err = s.AckLedger(ctx, consumer, mid, "tester", time.Now().UTC()); err != nil || c.AckedSyncID != mid {
 		t.Fatalf("forward ack %+v err=%v", c, err)
 	}
-	y := flowTask(t, s, s.pool, "implement", StateBacklog, false)
+	y := restFlowTask(t, s, "implement", StateBacklog, false)
 	l, err = s.Ledger(ctx, consumer, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
@@ -358,14 +356,14 @@ func TestLedgerCursor(t *testing.T) {
 	// A cursor older than the reset boundary answers like the feed: reset
 	// with the oldest retained id.
 	top := maxSyncID(t, s)
-	if _, err = s.pool.Exec(ctx, `DELETE FROM sync_log WHERE sync_id<=$1`, mid+1); err != nil {
+	if _, err = s.db().Exec(ctx, `DELETE FROM sync_log WHERE sync_id<=?`, mid+1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.pool.Exec(ctx, `UPDATE sync_state SET pruned_through=$1 WHERE singleton`, mid+1); err != nil {
+	if _, err = s.db().Exec(ctx, `UPDATE sync_state SET pruned_through=? WHERE singleton`, mid+1); err != nil {
 		t.Fatal(err)
 	}
 	var wantMin int64
-	if err = s.pool.QueryRow(ctx, `SELECT COALESCE(min(sync_id),$1) FROM sync_log`, top+1).Scan(&wantMin); err != nil {
+	if err = s.db().QueryRow(ctx, `SELECT COALESCE(min(sync_id),?) FROM sync_log`, top+1).Scan(&wantMin); err != nil {
 		t.Fatal(err)
 	}
 	_, err = s.Ledger(ctx, consumer, time.Now().UTC())
@@ -400,10 +398,8 @@ func itoa(id int64) string { return strconv.FormatInt(id, 10) }
 // created at created and expiring at expires (nil for never).
 func ledgerRequest(t *testing.T, s *Store, ref string, task *int64, created time.Time, expires *time.Time) {
 	t.Helper()
-	if _, err := s.pool.Exec(t.Context(), `INSERT INTO decision_requests(source,source_ref,task_id,question,expires_at,created_at,updated_at)
-		VALUES ('linear',$1,$2,'q '||$1::text,$3,$4,$4)`, ref, task, expires, created); err != nil {
-		t.Fatal(err)
-	}
+	restWrite(t, s, `INSERT INTO decision_requests(source,source_ref,task_id,question,expires_at,created_at,updated_at)
+		VALUES ('linear',?,?,CONCAT('q ',?),?,?,?)`, ref, task, ref, expires, created, created)
 }
 
 // onlySection fails unless task id is in exactly the section want.
@@ -420,12 +416,11 @@ func onlySection(t *testing.T, l Ledger, id int64, want string) {
 func TestLedgerExpiredRequestDoesNotHideTask(t *testing.T) {
 	s := ledgerStore(t)
 	s.SetStartedStalledHours(24)
-	pool := s.pool
 	now := time.Now().UTC()
 
-	fresh := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	old := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	ageTask(t, s, old.ID, now.Add(-72*time.Hour))
+	fresh := restFlowTask(t, s, "implement", StateDeveloping, true)
+	old := restFlowTask(t, s, "implement", StateDeveloping, true)
+	restAgeTask(t, s, old.ID, now.Add(-72*time.Hour))
 	expired := now.Add(-time.Minute)
 	ledgerRequest(t, s, "expired-fresh", &fresh.ID, now.Add(-time.Hour), &expired)
 	ledgerRequest(t, s, "expired-old", &old.ID, now.Add(-time.Hour), &expired)
@@ -446,12 +441,12 @@ func TestLedgerWaitingPastListCap(t *testing.T) {
 	s := ledgerStore(t)
 	ctx := t.Context()
 	now := time.Now().UTC()
-	if _, err := s.pool.Exec(ctx, `INSERT INTO decision_requests(source,source_ref,question,created_at,updated_at)
-		SELECT 'linear','bulk-'||g,'q',$1::timestamptz+g*interval '1 second',$1::timestamptz+g*interval '1 second'
-		FROM generate_series(1,1000) g`, now.Add(-2*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
-	task := flowTask(t, s, s.pool, "implement", StateDeveloping, true)
+	base := now.Add(-2 * time.Hour)
+	restWrite(t, s, `INSERT INTO decision_requests(source,source_ref,question,created_at,updated_at)
+		WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM g WHERE n<1000)
+		SELECT 'linear',CONCAT('bulk-',n),'q',DATE_ADD(CAST(? AS DATETIME(6)),INTERVAL n SECOND),DATE_ADD(CAST(? AS DATETIME(6)),INTERVAL n SECOND)
+		FROM g`, base, base)
+	task := restFlowTask(t, s, "implement", StateDeveloping, true)
 	ledgerRequest(t, s, "last", &task.ID, now.Add(-time.Minute), nil)
 
 	capped, err := s.ListDecisionRecords(ctx, DecisionRecordFilter{}, now)

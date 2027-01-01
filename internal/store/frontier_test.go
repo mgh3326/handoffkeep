@@ -8,7 +8,7 @@ import (
 )
 
 func TestProjectFrontierClasses(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project := fmt.Sprintf("frontier-%d", time.Now().UnixNano())
 	if _, err := s.AddTaskProject(ctx, project, "tester"); err != nil {
@@ -38,28 +38,22 @@ func TestProjectFrontierClasses(t *testing.T) {
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: repoPR(repo, 4), TaskID: xs[3].ID, HeadSHA: testSHA2})
 	review(5, xs[4], nil)
 	review(6, xs[5], &zero)
-	held := mustChange(t, s, repo, 2).ID
+	held := restMustChange(t, s, repo, 2).ID
 	if _, err := s.SetChangeMergeFlow(ctx, held, ChangeMergeFlow{HoldReason: "held"}); err != nil {
 		t.Fatal(err)
 	}
-	dep := mustChange(t, s, repo, 1).ID
-	if _, err := s.SetChangeMergeFlow(ctx, mustChange(t, s, repo, 6).ID, ChangeMergeFlow{DependsOnChange: &dep, DependsOnState: "merged"}); err != nil {
+	dep := restMustChange(t, s, repo, 1).ID
+	if _, err := s.SetChangeMergeFlow(ctx, restMustChange(t, s, repo, 6).ID, ChangeMergeFlow{DependsOnChange: &dep, DependsOnState: "merged"}); err != nil {
 		t.Fatal(err)
 	}
 	send(t, s, TaskSourceEvent{Source: SourceMergewakeMerge, SourceRef: repoPR(repo, 7), TaskID: xs[6].ID})
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET state='merged' WHERE id=$1`, xs[6].ID); err != nil {
-		t.Fatal(err)
-	}
+	restWrite(t, s, `UPDATE tasks SET state='merged' WHERE id=?`, xs[6].ID)
 	// Closed and deployed changes are excluded; another project's change is isolated.
 	closedTask, deployedTask := task(), task()
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: repoPR(repo, 8), TaskID: closedTask.ID})
 	send(t, s, TaskSourceEvent{Source: SourceMergewakeMerge, SourceRef: repoPR(repo, 9), TaskID: deployedTask.ID})
-	if _, err := s.pool.Exec(ctx, `UPDATE changes SET state='closed' WHERE repo=$1 AND pr_number=8`, repo); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET state='deployed' WHERE id=$1`, deployedTask.ID); err != nil {
-		t.Fatal(err)
-	}
+	restWrite(t, s, `UPDATE changes SET state='closed' WHERE repo=? AND pr_number=8`, repo)
+	restWrite(t, s, `UPDATE tasks SET state='deployed' WHERE id=?`, deployedTask.ID)
 	other := project + "-other"
 	if _, err := s.AddTaskProject(ctx, other, "tester"); err != nil {
 		t.Fatal(err)
@@ -90,7 +84,7 @@ func TestProjectFrontierClasses(t *testing.T) {
 }
 
 func TestProjectFrontierSharedAndTruncated(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	p := fmt.Sprintf("frontier-%d", time.Now().UnixNano())
 	other := p + "-other"
@@ -136,7 +130,7 @@ func TestProjectFrontierSharedAndTruncated(t *testing.T) {
 }
 
 func TestProjectFrontierReviewSince(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	p := fmt.Sprintf("frontier-%d", time.Now().UnixNano())
 	if _, err := s.AddTaskProject(ctx, p, "tester"); err != nil {
@@ -164,7 +158,7 @@ func TestProjectFrontierReviewSince(t *testing.T) {
 }
 
 func TestProjectFrontierDecisionGates(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	p := fmt.Sprintf("frontier-%d", time.Now().UnixNano())
 	if _, err := s.AddTaskProject(ctx, p, "tester"); err != nil {
@@ -179,7 +173,7 @@ func TestProjectFrontierDecisionGates(t *testing.T) {
 			t.Fatal(err)
 		}
 		if i == 1 {
-			rows := decisionRowsWhere(t, s, `task_id=$1`, x.ID)
+			rows := restDecisionRowsWhere(t, s, `task_id=?`, x.ID)
 			if len(rows) != 1 {
 				t.Fatalf("rows: %v", rows)
 			}
