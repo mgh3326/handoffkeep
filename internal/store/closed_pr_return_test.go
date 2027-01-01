@@ -39,12 +39,12 @@ func returnTransitions(x Task) []TaskEvent {
 // implements change that never merged does not keep an implement task from
 // completing with closure evidence.
 func TestImplementCompletesWithOnlyClosedChange(t *testing.T) {
-	s := schemaStore(t, "closed_complete")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	x := flowTask(t, s, s.pool, "implement", StateDeveloping, true)
+	x := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	prn := 9101
 	linkPRToTask(t, s, x.ID, prn)
-	if _, err := s.pool.Exec(ctx, `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=$1`, prn); err != nil {
+	if _, err := s.db().Exec(ctx, `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=?`, prn); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.TransitionTaskWith(ctx, x.ID, TransitionInput{To: StateCompleted, By: "tester", Evidence: "closed PR never merged"})
@@ -59,9 +59,9 @@ func TestImplementCompletesWithOnlyClosedChange(t *testing.T) {
 // TestImplementCompletionBlockedByOpenChange (hk 9490 acceptance 3): an open
 // implements change still refuses completion and the refusal names the PR.
 func TestImplementCompletionBlockedByOpenChange(t *testing.T) {
-	s := schemaStore(t, "closed_open_block")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	x := flowTask(t, s, s.pool, "implement", StateDeveloping, true)
+	x := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	prn := 9102
 	linkPRToTask(t, s, x.ID, prn)
 	_, err := s.TransitionTaskWith(ctx, x.ID, TransitionInput{To: StateCompleted, By: "tester", Evidence: "done"})
@@ -80,16 +80,14 @@ func TestImplementCompletionBlockedByOpenChange(t *testing.T) {
 // write that moves a PR to closed returns its reviewing implementing task to
 // unstarted, clearing the claim fields while keeping the change link.
 func TestClosedPRStateWriteReturnsReviewingTask(t *testing.T) {
-	s := schemaStore(t, "closed_pr_return")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	prn := 9103
 	linkPRToTask(t, s, x.ID, prn)
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET refs=refs||'{"head_sha":"abc123","report_path":"report.md"}'::jsonb WHERE id=$1`, x.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(refs,'$.head_sha','abc123','$.report_path','report.md') WHERE id=?`, x.ID)
 	before := stateOf(t, s, x.ID)
-	if before.ClaimedBy == "" || before.Refs.JobID == "" || before.Refs.PR != testPR(prn) {
+	if before.State != StateReviewing || before.ClaimedBy == "" || before.Refs.JobID == "" || before.Refs.PR != testPR(prn) {
 		t.Fatalf("setup: task has no claim or PR link: %+v", before)
 	}
 	res := applyClosedState(t, s, prn, time.Now().UTC())
@@ -124,8 +122,8 @@ func TestClosedPRStateWriteReturnsReviewingTask(t *testing.T) {
 // 4): one open implements change keeps the task in reviewing when another
 // implements change closes.
 func TestClosedPRStateWriteLeavesTaskWithOpenChangeReviewing(t *testing.T) {
-	s := schemaStore(t, "closed_pr_two_changes")
-	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	closedPR, openPR := 9104, 9105
 	linkPRToTask(t, s, x.ID, closedPR)
 	linkPRToTask(t, s, x.ID, openPR)
@@ -141,10 +139,10 @@ func TestClosedPRStateWriteLeavesTaskWithOpenChangeReviewing(t *testing.T) {
 // 5): replaying the closed write leaves the returned task unchanged, and an
 // older closed write changes nothing.
 func TestClosedPRStateWriteReturnIsIdempotentAndStaleIgnored(t *testing.T) {
-	s := schemaStore(t, "closed_pr_replay")
+	s := mysqlSchemaStore(t)
 	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 
-	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	prn := 9106
 	linkPRToTask(t, s, x.ID, prn)
 	applyClosedState(t, s, prn, base.Add(10*time.Minute))
@@ -163,7 +161,7 @@ func TestClosedPRStateWriteReturnIsIdempotentAndStaleIgnored(t *testing.T) {
 		t.Fatalf("newer replay changed the task: state=%s updated %v -> %v returns=%d", replayed.State, first.UpdatedAt, replayed.UpdatedAt, len(returnTransitions(replayed)))
 	}
 
-	y := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	y := changesFlowTask(t, s, "implement", StateReviewing, true)
 	prn2 := 9107
 	linkPRToTask(t, s, y.ID, prn2)
 	open, err := s.ApplyChangeState(t.Context(), ChangeRef{Repo: "example/app", PR: prn2}, ChangeStateWrite{
@@ -186,10 +184,9 @@ func TestClosedPRStateWriteReturnIsIdempotentAndStaleIgnored(t *testing.T) {
 // TestClosedPRStateWriteLeavesNonReviewingTasks (hk 9490 acceptance 6): a task
 // in developing or merged is not moved when its implements change closes.
 func TestClosedPRStateWriteLeavesNonReviewingTasks(t *testing.T) {
-	s := schemaStore(t, "closed_pr_other_states")
-	ctx := t.Context()
+	s := mysqlSchemaStore(t)
 
-	merged := flowTask(t, s, s.pool, "implement", StateMerged, true)
+	merged := changesFlowTask(t, s, "implement", StateMerged, true)
 	mergedPR := 9108
 	linkPRToTask(t, s, merged.ID, mergedPR)
 	if got := stateOf(t, s, merged.ID); got.State != StateMerged {
@@ -202,12 +199,10 @@ func TestClosedPRStateWriteLeavesNonReviewingTasks(t *testing.T) {
 		t.Fatalf("closed write moved merged task: state=%s events %d -> %d", got.State, mergedEvents, len(got.Events))
 	}
 
-	developing := flowTask(t, s, s.pool, "implement", StateDeveloping, true)
+	developing := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	devPR := 9109
 	linkPRToTask(t, s, developing.ID, devPR)
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET state='developing' WHERE id=$1`, developing.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state='developing' WHERE id=?`, developing.ID)
 	before := stateOf(t, s, developing.ID)
 	if before.State != StateDeveloping || before.Refs.PR != testPR(devPR) {
 		t.Fatalf("setup: developing task state=%s pr=%q", before.State, before.Refs.PR)
@@ -224,13 +219,13 @@ func TestClosedPRStateWriteLeavesNonReviewingTasks(t *testing.T) {
 // changes, changed=false when it still has an open implements change, and
 // changed=false when called again.
 func TestReturnTaskFromClosedChangesRule(t *testing.T) {
-	s := schemaStore(t, "closed_pr_manual")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 
-	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	prn := 9110
 	linkPRToTask(t, s, x.ID, prn)
-	if _, err := s.pool.Exec(ctx, `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=$1`, prn); err != nil {
+	if _, err := s.db().Exec(ctx, `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=?`, prn); err != nil {
 		t.Fatal(err)
 	}
 	got, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator", "")
@@ -247,7 +242,7 @@ func TestReturnTaskFromClosedChangesRule(t *testing.T) {
 		t.Fatalf("second manual return: state=%s changed=%t err=%v returns=%d", again.State, changed, err, len(returnTransitions(stateOf(t, s, x.ID))))
 	}
 
-	y := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	y := changesFlowTask(t, s, "implement", StateReviewing, true)
 	openPR := 9111
 	linkPRToTask(t, s, y.ID, openPR)
 	before := stateOf(t, s, y.ID)
@@ -266,9 +261,9 @@ func TestReturnTaskFromClosedChangesRule(t *testing.T) {
 // open request and its decision_requests row stay, no transition event is
 // added, and the manual return reports changed=false.
 func TestClosedPRStateWriteLeavesTaskAwaitingDecisionReviewing(t *testing.T) {
-	s := schemaStore(t, "closed_pr_decision")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	prn := 9112
 	linkPRToTask(t, s, x.ID, prn)
 	in := decisionInput()
@@ -278,7 +273,7 @@ func TestClosedPRStateWriteLeavesTaskAwaitingDecisionReviewing(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := stateOf(t, s, x.ID)
-	if !before.AwaitingDecision || before.Refs.DecisionRequest == nil || before.Refs.DecisionRequest.ID != req.Request.ID || before.Refs.DecisionRequest.Status != DecisionRequestOpen {
+	if before.State != StateReviewing || !before.AwaitingDecision || before.Refs.DecisionRequest == nil || before.Refs.DecisionRequest.ID != req.Request.ID || before.Refs.DecisionRequest.Status != DecisionRequestOpen {
 		t.Fatalf("setup: awaiting=%t request=%+v", before.AwaitingDecision, before.Refs.DecisionRequest)
 	}
 	res := applyClosedState(t, s, prn, time.Now().UTC())
@@ -296,7 +291,7 @@ func TestClosedPRStateWriteLeavesTaskAwaitingDecisionReviewing(t *testing.T) {
 		t.Fatalf("closed write added events: %d -> %d returns=%d", len(before.Events), len(got.Events), len(returnTransitions(got)))
 	}
 	var status string
-	if err := s.pool.QueryRow(ctx, `SELECT status FROM decision_requests WHERE task_id=$1 AND source=$2 AND source_ref=$3`, x.ID, DecisionSourceTaskRequest, req.Request.ID).Scan(&status); err != nil || status != DecisionStatusOpen {
+	if err := s.db().QueryRow(ctx, `SELECT status FROM decision_requests WHERE task_id=? AND source=? AND source_ref=?`, x.ID, DecisionSourceTaskRequest, req.Request.ID).Scan(&status); err != nil || status != DecisionStatusOpen {
 		t.Fatalf("decision_requests row status=%q err=%v, want open", status, err)
 	}
 	again, changed, err := s.ReturnTaskFromClosedChanges(ctx, x.ID, "operator", "")
@@ -312,12 +307,12 @@ func TestClosedPRStateWriteLeavesTaskAwaitingDecisionReviewing(t *testing.T) {
 // an open structured decision request keeps a reviewing task in reviewing even
 // when its awaiting flag is clear; changed is false and nothing changes.
 func TestReturnTaskFromClosedChangesLeavesOpenDecisionRequestReviewing(t *testing.T) {
-	s := schemaStore(t, "closed_pr_open_request")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	prn := 9113
 	linkPRToTask(t, s, x.ID, prn)
-	if _, err := s.pool.Exec(ctx, `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=$1`, prn); err != nil {
+	if _, err := s.db().Exec(ctx, `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=?`, prn); err != nil {
 		t.Fatal(err)
 	}
 	req, err := s.RecordDecisionRequest(ctx, x.ID, "director-1", decisionInput())
@@ -341,12 +336,12 @@ func TestReturnTaskFromClosedChangesLeavesOpenDecisionRequestReviewing(t *testin
 // awaiting_decision flag without a structured request also keeps a reviewing
 // task in reviewing when its only implements change is closed.
 func TestReturnTaskFromClosedChangesLeavesFlaggedTaskReviewing(t *testing.T) {
-	s := schemaStore(t, "closed_pr_flag_only")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	prn := 9114
 	linkPRToTask(t, s, x.ID, prn)
-	if _, err := s.pool.Exec(ctx, `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=$1`, prn); err != nil {
+	if _, err := s.db().Exec(ctx, `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=?`, prn); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.TransitionTask(ctx, x.ID, "needs_decision", "operator", "which way?", nil, ""); err != nil {

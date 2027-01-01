@@ -145,7 +145,7 @@ func TestCheckRunWire(t *testing.T) {
 	}
 }
 
-func TestCheckRuns(t *testing.T) { exerciseCheckRuns(t, schemaStore(t, "checkruns")) }
+func TestCheckRuns(t *testing.T) { exerciseCheckRuns(t, mysqlSchemaStore(t)) }
 
 func exerciseCheckRuns(t *testing.T, s *Store) {
 	ctx := t.Context()

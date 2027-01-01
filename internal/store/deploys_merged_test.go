@@ -7,10 +7,10 @@ import (
 )
 
 // ListMergedTaskEvents returns one row per merged task (its latest merge),
-// newest first, and leaves out tasks that are not merged. Both dialects run
-// it; the read drives from merged tasks and their per-task latest merge.
+// newest first, and leaves out tasks that are not merged. The read drives from
+// merged tasks and their per-task latest merge.
 func TestListMergedTaskEventsLatestMergeFirst(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	lane := relaneLane(t, "merged-events")
 	merge := func(x Task, job string) {
@@ -53,10 +53,9 @@ func TestListMergedTaskEventsLatestMergeFirst(t *testing.T) {
 	// Add same-time latest merges to both tasks. The id tie-break means the
 	// second inserted merge leads, while each task still appears only once.
 	tiedAt := time.Now().UTC().Add(time.Hour)
-	insertMerge := `INSERT INTO task_events(task_id, "from", "to", "by", at) VALUES($1,'join','merged','tester',$2)`
-	insertMergeMySQL := "INSERT INTO task_events(task_id, `from`, `to`, `by`, at) VALUES(?, 'join','merged','tester',?)"
+	insertMerge := "INSERT INTO task_events(task_id, `from`, `to`, `by`, at) VALUES(?, 'join','merged','tester',?)"
 	for _, id := range []int64{first.ID, second.ID} {
-		if _, err := s.db().Exec(ctx, s.q(insertMerge, insertMergeMySQL), id, tiedAt); err != nil {
+		if _, err := s.db().Exec(ctx, insertMerge, id, tiedAt); err != nil {
 			t.Fatal(err)
 		}
 	}

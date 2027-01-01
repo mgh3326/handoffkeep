@@ -16,8 +16,8 @@ func prEventAt(taskID int64, pr string, at time.Time) TaskSourceEvent {
 // (a) a backlog-side task that the PR-opened event moves to reviewing names
 // the PR.
 func TestPREventLinksPRWhenItMoves(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	pr := testPR(7588)
 	res := send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: pr, TaskID: x.ID})
 	got := stateOf(t, s, x.ID)
@@ -29,8 +29,8 @@ func TestPREventLinksPRWhenItMoves(t *testing.T) {
 // (b) a reviewing task with no PR named: the move does not apply, but the
 // task names the PR and the recorded row is not applied.
 func TestPREventNamesPRWhenMoveDoesNotApply(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	pr := testPR(7589)
 	res := send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: pr, TaskID: x.ID})
 	got := stateOf(t, s, x.ID)
@@ -46,9 +46,9 @@ func TestPREventNamesPRWhenMoveDoesNotApply(t *testing.T) {
 // (c) a later PR replaces the one a reviewing task names (hk 7494: #81
 // replaces #75).
 func TestLaterPREventReplacesNamedPR(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
-	setRefsPR(t, s, x.ID, testPR(7575))
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
+	changesSetRefsPR(t, s, x.ID, testPR(7575))
 	later := testPR(7581)
 	res := send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: later, TaskID: x.ID})
 	got := stateOf(t, s, x.ID)
@@ -60,8 +60,8 @@ func TestLaterPREventReplacesNamedPR(t *testing.T) {
 // A delayed PR-opened event is recorded, but cannot replace a link established
 // by a later event.
 func TestOlderPREventDoesNotReplaceNewerLink(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	base := time.Date(2026, 11, 30, 1, 0, 0, 0, time.UTC)
 	a, b := testPR(7597), testPR(7598)
 	send(t, s, prEventAt(x.ID, b, base.Add(2*time.Minute)))
@@ -79,8 +79,8 @@ func TestOlderPREventDoesNotReplaceNewerLink(t *testing.T) {
 
 // A PR-opened event cannot relink a task to a PR with a held merge row.
 func TestMergedPREventDoesNotReplaceCurrentLink(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	base := time.Date(2026, 11, 30, 2, 0, 0, 0, time.UTC)
 	a, b := testPR(7599), testPR(7600)
 	send(t, s, prEventAt(x.ID, b, base.Add(2*time.Minute)))
@@ -109,8 +109,8 @@ func TestMergedPREventDoesNotReplaceCurrentLink(t *testing.T) {
 // A later PR-opened event may still replace a current link when its event
 // timestamp is newer.
 func TestNewerPREventReplacesCurrentLink(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	base := time.Date(2026, 11, 30, 3, 0, 0, 0, time.UTC)
 	a, b := testPR(7601), testPR(7602)
 	send(t, s, prEventAt(x.ID, a, base.Add(time.Minute)))
@@ -123,10 +123,10 @@ func TestNewerPREventReplacesCurrentLink(t *testing.T) {
 
 // (d) a settled task keeps its refs.pr when a PR-opened event names another PR.
 func TestPREventLeavesSettledTaskPRAlone(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateMerged, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateMerged, true)
 	kept := testPR(7590)
-	setRefsPR(t, s, x.ID, kept)
+	changesSetRefsPR(t, s, x.ID, kept)
 	before := stateOf(t, s, x.ID)
 	res := send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: testPR(7591), TaskID: x.ID})
 	got := stateOf(t, s, x.ID)
@@ -141,8 +141,8 @@ func TestPREventLeavesSettledTaskPRAlone(t *testing.T) {
 // (e) the same PR-opened event delivered twice is a redelivery and changes
 // nothing the second time.
 func TestPREventRedeliveryChangesNothing(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	ev := TaskSourceEvent{Source: SourceMergewakePR, SourceRef: testPR(7592), TaskID: x.ID}
 	first := send(t, s, ev)
 	before := stateOf(t, s, x.ID)
@@ -164,8 +164,8 @@ func TestPREventRedeliveryChangesNothing(t *testing.T) {
 // (a) refs.pr set by a manual transition: a PR event dated before the
 // transition's event row keeps the manual link.
 func TestOlderPREventKeepsManualPRLink(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	p1, p2 := testPR(7618), testPR(7619)
 	if _, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateReviewing, By: "tester", Refs: &TaskRefs{PR: p2}}); err != nil {
 		t.Fatal(err)
@@ -189,8 +189,8 @@ func TestOlderPREventKeepsManualPRLink(t *testing.T) {
 
 // (b) the same manual link yields to a PR event dated after its set time.
 func TestNewerPREventReplacesManualPRLink(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	p1, p2 := testPR(7620), testPR(7621)
 	if _, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateReviewing, By: "tester", Refs: &TaskRefs{PR: p2}}); err != nil {
 		t.Fatal(err)
@@ -208,7 +208,7 @@ func TestNewerPREventReplacesManualPRLink(t *testing.T) {
 // task's created_at, so a PR event older than that keeps it. The event's
 // state move still applies.
 func TestOlderPREventKeepsCreatedPRLink(t *testing.T) {
-	s := schemaStore(t, "pr_created_link")
+	s := mysqlSchemaStore(t)
 	p1, p2 := testPR(7622), testPR(7623)
 	x, err := s.CreateTask(t.Context(), Task{Lane: relaneLane(t, "flow"), Title: "created with pr", Kind: "implement", Priority: 5, CreatedBy: "tester", Project: projectPtr(testProjectName), Refs: TaskRefs{PR: p2}})
 	if err != nil {
@@ -233,15 +233,12 @@ func TestOlderPREventKeepsCreatedPRLink(t *testing.T) {
 // leaves them, at a chosen time; "" clears both keys, as a reopen does.
 func setRefsPRAt(t *testing.T, s *Store, id int64, pr string, at time.Time) {
 	t.Helper()
-	var err error
 	if pr == "" {
-		_, err = s.pool.Exec(t.Context(), `UPDATE tasks SET refs=refs-'pr'-'pr_linked_at' WHERE id=$1`, id)
-	} else {
-		_, err = s.pool.Exec(t.Context(), `UPDATE tasks SET refs=refs||jsonb_build_object('pr',$2::text,'pr_linked_at',$3::timestamptz) WHERE id=$1`, id, pr, at)
+		mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_REMOVE(refs,'$.pr','$.pr_linked_at') WHERE id=?`, id)
+		return
 	}
-	if err != nil {
-		t.Fatal(err)
-	}
+	stamp := at.UTC().Round(time.Microsecond).Format(time.RFC3339Nano)
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(refs,'$.pr',?,'$.pr_linked_at',?) WHERE id=?`, pr, stamp, id)
 }
 
 // prRunRow records an event row at a chosen time whose refs snapshot names
@@ -251,16 +248,17 @@ func setRefsPRAt(t *testing.T, s *Store, id int64, pr string, at time.Time) {
 func prRunRow(t *testing.T, s *Store, id int64, pr string, at time.Time) {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := s.pool.Begin(ctx)
+	tx, release, err := s.begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	defer tx.Rollback(ctx)
 	refs := TaskRefs{}
 	if pr != "" {
 		refs.PR = pr
 	}
-	if _, _, err = insertEvent(ctx, pgTransaction{tx}, taskEventInput{
+	if _, _, err = insertEvent(ctx, tx, taskEventInput{
 		TaskID: id, Kind: "metadata", From: StateReviewing, To: StateReviewing,
 		By: "tester", Refs: refs, At: at,
 	}); err != nil {
@@ -277,12 +275,13 @@ func prRunRow(t *testing.T, s *Store, id int64, pr string, at time.Time) {
 func prNoRefsRow(t *testing.T, s *Store, id int64, kind, source, sourceRef string, at time.Time) {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := s.pool.Begin(ctx)
+	tx, release, err := s.begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	defer tx.Rollback(ctx)
-	if _, _, err = insertEvent(ctx, pgTransaction{tx}, taskEventInput{
+	if _, _, err = insertEvent(ctx, tx, taskEventInput{
 		TaskID: id, Kind: kind, From: StateReviewing, To: StateReviewing,
 		By: "tester", Refs: TaskRefs{}, At: at, Source: source, SourceRef: sourceRef,
 	}); err != nil {
@@ -297,8 +296,8 @@ func prNoRefsRow(t *testing.T, s *Store, id int64, kind, source, sourceRef strin
 // delayed mergewake.pr for P1 at t6 (t5<t6<t8) is newer than the stamp and
 // replaces the link, restamping it at t6.
 func TestDelayedPREventInsideLinkRunReplacesHandSetPR(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	p1, p2 := testPR(7631), testPR(7632)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	setRefsPRAt(t, s, x.ID, p2, base.Add(5*time.Minute))
@@ -318,8 +317,8 @@ func TestDelayedPREventInsideLinkRunReplacesHandSetPR(t *testing.T) {
 
 // (b) The same stamped link keeps a delayed event older than the stamp.
 func TestDelayedPREventBeforeLinkRunKeepsHandSetPR(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	p1, p2 := testPR(7633), testPR(7646)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	setRefsPRAt(t, s, x.ID, p2, base.Add(5*time.Minute))
@@ -339,8 +338,8 @@ func TestDelayedPREventBeforeLinkRunKeepsHandSetPR(t *testing.T) {
 // stamped refs at its backdated at; it does not move the stamp, so the next
 // delayed event cannot slip inside the real link.
 func TestHandSetPRLinkRunStartsAtLatestLink(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	p1, p2, p3, p4, p5 := testPR(7635), testPR(7636), testPR(7637), testPR(7638), testPR(7639)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	setRefsPRAt(t, s, x.ID, p1, base.Add(time.Minute))
@@ -369,14 +368,12 @@ func TestHandSetPRLinkRunStartsAtLatestLink(t *testing.T) {
 // stamp, so an event older than the stamp is still refused even with the
 // task's created_at backdated.
 func TestNoSnapshotRowAfterLinkRunKeepsSetTime(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	p1, p2 := testPR(7640), testPR(7641)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	setRefsPRAt(t, s, x.ID, p2, base.Add(5*time.Minute))
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET created_at=$1 WHERE id=$2`, base, x.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, base, x.ID)
 	prRunRow(t, s, x.ID, p2, base.Add(7*time.Minute))
 	prNoRefsRow(t, s, x.ID, TaskEventRelation, "", "", base.Add(9*time.Minute))
 
@@ -390,8 +387,8 @@ func TestNoSnapshotRowAfterLinkRunKeepsSetTime(t *testing.T) {
 // (e) A dots source event stores no refs snapshot either: an event newer
 // than the stamp replaces the link whatever rows sit between.
 func TestNoSnapshotRowInsideLinkRunKeepsFirstRow(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	p1, p2 := testPR(7642), testPR(7643)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	setRefsPRAt(t, s, x.ID, p2, base.Add(5*time.Minute))
@@ -409,8 +406,8 @@ func TestNoSnapshotRowInsideLinkRunKeepsFirstRow(t *testing.T) {
 // not move the second link's stamp either: a delayed event between them is
 // still refused.
 func TestEmptyRefsRowStillBoundsLinkRun(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	p1, p2 := testPR(7644), testPR(7645)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	setRefsPRAt(t, s, x.ID, p1, base.Add(time.Minute))
@@ -429,8 +426,8 @@ func TestEmptyRefsRowStillBoundsLinkRun(t *testing.T) {
 
 // (a) A mergewake.pr link stamps pr_linked_at with the event's at.
 func TestPREventLinkStampsLinkedAt(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	pr := testPR(7650)
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	send(t, s, prEventAt(x.ID, pr, at))
@@ -443,8 +440,8 @@ func TestPREventLinkStampsLinkedAt(t *testing.T) {
 // (b) A hand-set link — a transition naming pr — stamps pr_linked_at with
 // the write's now, the at of its own transition row.
 func TestTransitionPRLinkStampsLinkedAt(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	pr := testPR(7651)
 	if _, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateReviewing, By: "tester", Refs: &TaskRefs{PR: pr}}); err != nil {
 		t.Fatal(err)
@@ -455,7 +452,7 @@ func TestTransitionPRLinkStampsLinkedAt(t *testing.T) {
 	}
 	at := got.Events[0].At
 	// The stamp is the write's now marshalled into refs JSON at nanosecond
-	// precision; the transition row's at went through timestamptz, so the two
+	// precision; the transition row's at went through DATETIME(6), so the two
 	// agree to the microsecond.
 	if got.Refs.PR != pr || got.Refs.PRLinkedAt == nil || got.Refs.PRLinkedAt.Sub(at).Abs() > time.Microsecond {
 		t.Fatalf("refs %+v, want pr %s stamped at the transition's %s", got.Refs, pr, at)
@@ -465,8 +462,8 @@ func TestTransitionPRLinkStampsLinkedAt(t *testing.T) {
 // (c) A delayed mergewake.pr older than pr_linked_at leaves the link and its
 // stamp alone; the event is still recorded.
 func TestOlderPREventKeepsStampedLink(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	p1, p2 := testPR(7652), testPR(7653)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	setRefsPRAt(t, s, x.ID, p2, base.Add(2*time.Minute))
@@ -485,8 +482,8 @@ func TestOlderPREventKeepsStampedLink(t *testing.T) {
 // (d) A delayed mergewake.pr newer than pr_linked_at replaces the link and
 // restamps it at the event's at.
 func TestNewerPREventRestampsLink(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	p1, p2 := testPR(7654), testPR(7655)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	setRefsPRAt(t, s, x.ID, p1, base.Add(time.Minute))
@@ -504,8 +501,8 @@ func TestNewerPREventRestampsLink(t *testing.T) {
 // Reviewing has no same-state transition edge, so the hand re-link lands the
 // way a stamped hand link sits in refs: written directly at t3.
 func TestDelayedPREventBetweenLinksKeepsHandSetPR(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	other, p1, p2 := testPR(7656), testPR(7657), testPR(7658)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	t0, t3 := base, base.Add(5*time.Minute)
@@ -527,16 +524,14 @@ func TestDelayedPREventBetweenLinksKeepsHandSetPR(t *testing.T) {
 // names is dated by that row's at, and a link no such row names is dated by
 // its applied rows' snapshots, then created_at.
 func TestLegacyRefsKeepEventRowComparison(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	p1, p2, p3 := testPR(7659), testPR(7660), testPR(7661)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	// A mergewake.pr row names p1 at t1; stripping the stamp leaves refs as
 	// they were stored before pr_linked_at existed.
 	send(t, s, prEventAt(x.ID, p1, base.Add(time.Minute)))
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET refs=refs-'pr_linked_at' WHERE id=$1`, x.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_REMOVE(refs,'$.pr_linked_at') WHERE id=?`, x.ID)
 	res := send(t, s, prEventAt(x.ID, p2, base))
 	got := stateOf(t, s, x.ID)
 	if res.Applied || got.Refs.PR != p1 {
@@ -554,10 +549,10 @@ func TestLegacyRefsKeepEventRowComparison(t *testing.T) {
 // row naming it after the latest differing row. An event older than that is
 // refused, a newer one applies.
 func TestLegacyUnstampedLinkDatesByRows(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	p1, p2, p3, p4 := testPR(7662), testPR(7663), testPR(7665), testPR(7666)
-	setRefsPR(t, s, x.ID, p2)
+	changesSetRefsPR(t, s, x.ID, p2)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	prRunRow(t, s, x.ID, p1, base.Add(time.Minute))
 	prRunRow(t, s, x.ID, p2, base.Add(5*time.Minute))
@@ -578,14 +573,12 @@ func TestLegacyUnstampedLinkDatesByRows(t *testing.T) {
 // refs.pr before the stamp — falls back to created_at: a delayed event older
 // than the task's creation is refused, a newer one applies.
 func TestLegacyUnstampedLinkFallsBackToCreatedAt(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	p1, p2, p3 := testPR(7667), testPR(7668), testPR(7669)
-	setRefsPR(t, s, x.ID, p2)
+	changesSetRefsPR(t, s, x.ID, p2)
 	base := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET created_at=$1 WHERE id=$2`, base.Add(5*time.Minute), x.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, base.Add(5*time.Minute), x.ID)
 
 	res := send(t, s, prEventAt(x.ID, p1, base.Add(4*time.Minute)))
 	got := stateOf(t, s, x.ID)
@@ -603,8 +596,8 @@ func TestLegacyUnstampedLinkFallsBackToCreatedAt(t *testing.T) {
 // the transition's now instead, and one carrying pr_linked_at alone leaves
 // the link untouched.
 func TestRefsPatchCannotSetPRLinkedAt(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	p1 := testPR(7664)
 	past := time.Now().UTC().Add(-24 * time.Hour).Truncate(time.Second)
 	if _, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateReviewing, By: "tester", Refs: &TaskRefs{PR: p1, PRLinkedAt: &past}}); err != nil {
@@ -618,7 +611,7 @@ func TestRefsPatchCannotSetPRLinkedAt(t *testing.T) {
 		t.Fatalf("pr_linked_at %s, want the transition row's %s", got.Refs.PRLinkedAt, at)
 	}
 
-	y := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	y := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	if _, err := s.TransitionTaskWith(t.Context(), y.ID, TransitionInput{To: StateReviewing, By: "tester", Refs: &TaskRefs{PRLinkedAt: &past}}); err != nil {
 		t.Fatal(err)
 	}
