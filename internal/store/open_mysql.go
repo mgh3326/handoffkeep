@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/mgh3326/handoffkeep/internal/mysqlurl"
+	"github.com/mgh3326/handoffkeep/internal/telemetry"
 )
 
 // The limits of every MySQL pool (hk 9696). The production server accepts 200
@@ -68,7 +70,7 @@ func openMySQLPoolDSN(ctx context.Context, rawURL string, session map[string]str
 		cfg.Params[k] = v
 	}
 	dsn := cfg.FormatDSN()
-	db, err := sql.Open("mysql", dsn)
+	db, err := openMySQLDB(dsn)
 	if err != nil {
 		return nil, "", fmt.Errorf("open mysql pool: %w", err)
 	}
@@ -80,4 +82,15 @@ func openMySQLPoolDSN(ctx context.Context, rawURL string, session map[string]str
 		return nil, "", fmt.Errorf("ping mysql: %w", err)
 	}
 	return db, dsn, nil
+}
+
+// openMySQLDB is sql.Open("mysql", dsn) with the statement hook on every
+// connection, so that no statement of the store runs outside its count and
+// trace, as newPoolFloored's tracer does on PostgreSQL.
+func openMySQLDB(dsn string) (*sql.DB, error) {
+	connector, err := mysql.MySQLDriver{}.OpenConnector(dsn)
+	if err != nil {
+		return nil, err
+	}
+	return sql.OpenDB(telemetry.TraceMySQL(connector)), nil
 }

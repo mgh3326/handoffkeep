@@ -140,7 +140,7 @@ func TestShapeLabel(t *testing.T) {
 		// A quoted name that carries more than an identifier yields no table.
 		{`SELECT x FROM "secret-name"`, "select"},
 	} {
-		if got := shapeLabel(tc.sql); got != tc.want {
+		if got := shapeLabel(tc.sql, firstRelation); got != tc.want {
 			t.Fatalf("shapeLabel(%q)=%q, want %q", tc.sql, got, tc.want)
 		}
 	}
@@ -149,7 +149,7 @@ func TestShapeLabel(t *testing.T) {
 func TestLabelRejectsInvalidNames(t *testing.T) {
 	for _, name := range []string{"", "Upper", "has space", "secret value", strings.Repeat("a", 65)} {
 		ctx := Label(context.Background(), name)
-		if got := queryLabel(ctx, "SELECT 1 FROM tasks"); got != "select tasks" {
+		if got := queryLabel(ctx, postgresSQL, "SELECT 1 FROM tasks"); got != "select tasks" {
 			t.Fatalf("Label(%q) changed the label to %q", name, got)
 		}
 	}
