@@ -36,7 +36,7 @@ git archive "$base" | tar -x -C "$tmp/base"
 go build -o "$tmp/new" ./cmd/handoffkeep
 export HANDOFFKEEP_AUTH_FILE="$tmp/auth"
 export HANDOFFKEEP_DB_URL="$HANDOFFKEEP_TEST_DB_URL"
-MIGRATION_TEST_LISTEN=$(python3 -c 'import socket,sys,urllib.parse; print(socket.gethostbyname(urllib.parse.urlsplit(sys.argv[1]).hostname)+":18802")' "$HANDOFFKEEP_TEST_DB_URL")
+MIGRATION_TEST_LISTEN=$(smoke_db_host):18802
 # The CI service gives this step its own empty database. A server start runs
 # migrations before opening the health endpoint.
 start() {

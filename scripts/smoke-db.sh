@@ -19,16 +19,24 @@ smoke_db_use() {
 	esac
 }
 
+# The address reaches python3 through its environment: any user on the host can
+# read a process's arguments, not its environment.
+
 # smoke_db_url NAME: the maintenance address with NAME as its database.
 smoke_db_url() {
-	python3 -c 'import sys, urllib.parse; u = urllib.parse.urlsplit(sys.argv[1]); print(urllib.parse.urlunsplit((u.scheme, u.netloc, "/" + sys.argv[2], u.query, u.fragment)))' "$smoke_db_admin" "$1"
+	SMOKE_DB_URL=$smoke_db_admin python3 -c 'import os, sys, urllib.parse; u = urllib.parse.urlsplit(os.environ["SMOKE_DB_URL"]); print(urllib.parse.urlunsplit((u.scheme, u.netloc, "/" + sys.argv[1], u.query, u.fragment)))' "$1"
+}
+
+# smoke_db_host: the maintenance server's IPv4 address.
+smoke_db_host() {
+	SMOKE_DB_URL=$smoke_db_admin python3 -c 'import os, socket, urllib.parse; print(socket.gethostbyname(urllib.parse.urlsplit(os.environ["SMOKE_DB_URL"]).hostname))'
 }
 
 # smoke_mysql ARGS...: the mysql client on the MySQL maintenance server. The
 # password goes through the environment, not the command line.
 smoke_mysql() {
 	local parts host port user password
-	parts=$(python3 -c 'import sys, urllib.parse; u = urllib.parse.urlsplit(sys.argv[1]); print(u.hostname); print(u.port or 3306); print(urllib.parse.unquote(u.username or "")); print(urllib.parse.unquote(u.password or ""))' "$smoke_db_admin") || return 1
+	parts=$(SMOKE_DB_URL=$smoke_db_admin python3 -c 'import os, urllib.parse; u = urllib.parse.urlsplit(os.environ["SMOKE_DB_URL"]); print(u.hostname); print(u.port or 3306); print(urllib.parse.unquote(u.username or "")); print(urllib.parse.unquote(u.password or ""))') || return 1
 	{
 		IFS= read -r host
 		IFS= read -r port
