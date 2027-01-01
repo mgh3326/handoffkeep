@@ -122,11 +122,15 @@ func TestUIWorkRecords(t *testing.T) {
 			t.Fatal("missing skills")
 		}
 	}
-	if _, err := pool.ExecContext(t.Context(), `ALTER TABLE task_origins DROP CHECK task_origins_provider_check`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.ExecContext(t.Context(), `ALTER TABLE task_origins RENAME COLUMN provider TO invalid_provider`); err != nil {
-		t.Fatal(err)
+	for _, statement := range []string{
+		`ALTER TABLE task_origins DROP CHECK task_origins_provider_check`,
+		`ALTER TABLE task_origins DROP INDEX task_origins_youtrack_task`,
+		`ALTER TABLE task_origins DROP INDEX task_origins_youtrack_external`,
+		`ALTER TABLE task_origins RENAME COLUMN provider TO invalid_provider`,
+	} {
+		if _, err := pool.ExecContext(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
 	}
 	res := uiRequest(t, h.Client(), http.MethodGet, path, assertion, "")
 	defer res.Body.Close()
