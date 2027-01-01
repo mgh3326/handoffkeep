@@ -19,6 +19,7 @@ import (
 type fileRouteObjects struct {
 	disposition string
 	location    string
+	ttl         time.Duration
 }
 
 func (*fileRouteObjects) Stat(context.Context, string) error                          { return nil }
@@ -29,8 +30,9 @@ func (*fileRouteObjects) Get(context.Context, string) (io.ReadCloser, error) {
 func (*fileRouteObjects) Presign(context.Context, string, time.Duration) (string, error) {
 	return "https://objects.example/file", nil
 }
-func (o *fileRouteObjects) PresignDownload(_ context.Context, _ string, _ time.Duration, disposition string) (string, error) {
+func (o *fileRouteObjects) PresignDownload(_ context.Context, _ string, ttl time.Duration, disposition string) (string, error) {
 	o.disposition = disposition
+	o.ttl = ttl
 	return o.location, nil
 }
 func (*fileRouteObjects) PresignPut(context.Context, string, time.Duration, int64) (string, error) {
@@ -182,6 +184,9 @@ func TestUIFileDownload(t *testing.T) {
 	}
 	if !strings.Contains(objects.disposition, "attachment") || !strings.Contains(objects.disposition, "filename") || !strings.Contains(objects.disposition, "file.txt") {
 		t.Fatalf("download disposition %q", objects.disposition)
+	}
+	if objects.ttl != 10*time.Minute {
+		t.Fatalf("console download signed ttl=%s, want ten minutes", objects.ttl)
 	}
 	if w := call(shaPNG, "?inline=1"); w.Code != http.StatusFound || !strings.HasPrefix(objects.disposition, "inline;") || !strings.Contains(objects.disposition, "card.png") {
 		t.Fatalf("inline image: %d %q", w.Code, objects.disposition)

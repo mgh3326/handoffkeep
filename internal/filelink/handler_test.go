@@ -22,6 +22,7 @@ type fakeLinkBackend struct {
 	signCalls       int
 	signedSHA       string
 	disposition     string
+	ttl             time.Duration
 }
 
 func (f *fakeLinkBackend) Attachment(_ context.Context, sha string) (store.Attachment, error) {
@@ -35,10 +36,11 @@ func (f *fakeLinkBackend) Attachment(_ context.Context, sha string) (store.Attac
 	return f.attachment, nil
 }
 
-func (f *fakeLinkBackend) PresignDownload(_ context.Context, sha, disposition string) (string, error) {
+func (f *fakeLinkBackend) PresignDownload(_ context.Context, sha, disposition string, ttl time.Duration) (string, error) {
 	f.signCalls++
 	f.signedSHA = sha
 	f.disposition = disposition
+	f.ttl = ttl
 	if f.archived {
 		return "", &attachments.ArchivedError{SHA256: sha, Location: "archive/example"}
 	}
@@ -103,6 +105,9 @@ func TestMadeLinkWorksThroughTheRealHandler(t *testing.T) {
 	}
 	if want := attachments.FormatDisposition("attachment", backend.attachment.OriginalName); backend.disposition != want {
 		t.Fatalf("disposition=%q, want %q", backend.disposition, want)
+	}
+	if backend.ttl != 10*time.Minute {
+		t.Fatalf("first GET signed ttl=%s, want the full ten minutes", backend.ttl)
 	}
 	assertLinkHeaders(t, get)
 
@@ -208,5 +213,55 @@ func TestArchivedAfterLinkIsRefusedWithoutSigning(t *testing.T) {
 	}
 	if backend.signCalls != signsBefore {
 		t.Fatalf("archived attachment was signed: signCalls=%d", backend.signCalls)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("archived body is not JSON: %v", err)
+	}
+	if len(body) != 1 || body["error"] != "attachment_archived" {
+		t.Fatalf("archived /f body=%q, want only the error code", rec.Body.String())
+	}
+}
+
+func TestGetSignsOnlyForTheSecondsLeftOnTheShortLink(t *testing.T) {
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	links := New("https://files.example.com", func() time.Time { return now })
+	backend := &fakeLinkBackend{attachment: testAttachment(), signURL: "https://objects.example.test/signed/report?signature=secret-query"}
+	short, ok, err := links.Create(backend.attachment.SHA256)
+	if err != nil || !ok {
+		t.Fatalf("create: ok=%v err=%v", ok, err)
+	}
+	token := tokenFromURL(t, short)
+	mux := http.NewServeMux()
+	mux.Handle("/f/{token}", links.Handler(backend))
+
+	for _, tc := range []struct {
+		after time.Duration
+		want  time.Duration
+	}{
+		{after: time.Second, want: 599 * time.Second},
+		{after: 5 * time.Minute, want: 300 * time.Second},
+		{after: 9*time.Minute + 59*time.Second, want: time.Second},
+	} {
+		now = start.Add(tc.after)
+		before := backend.signCalls
+		rec := requestLink(t, mux, http.MethodGet, token)
+		if rec.Code != http.StatusFound {
+			t.Fatalf("GET after %s status=%d body=%q, want 302", tc.after, rec.Code, rec.Body.String())
+		}
+		if backend.signCalls != before+1 || backend.ttl != tc.want {
+			t.Fatalf("GET after %s signed calls=%d ttl=%s, want one call for %s", tc.after, backend.signCalls, backend.ttl, tc.want)
+		}
+	}
+
+	now = start.Add(9*time.Minute + 59*time.Second + 500*time.Millisecond)
+	before := backend.signCalls
+	rec := requestLink(t, mux, http.MethodGet, token)
+	if rec.Code != http.StatusNotFound || linkErrorCode(t, rec) != "file_link_expired" {
+		t.Fatalf("under one second left status=%d error=%q body=%q, want file_link_expired", rec.Code, linkErrorCode(t, rec), rec.Body.String())
+	}
+	if backend.signCalls != before {
+		t.Fatalf("under one second left signed the object store: signCalls=%d", backend.signCalls)
 	}
 }

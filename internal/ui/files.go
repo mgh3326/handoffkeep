@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/attachments"
 	"github.com/mgh3326/handoffkeep/internal/store"
@@ -100,7 +101,7 @@ func (h *Handler) fileDownload(w http.ResponseWriter, r *http.Request, email, sh
 		return
 	}
 	disposition := attachmentDisposition(r, attachment)
-	location, err := h.attachments.PresignDownload(r.Context(), sha, disposition)
+	location, err := h.attachments.PresignDownload(r.Context(), sha, disposition, 10*time.Minute)
 	if err != nil {
 		failure = err.Error()
 		http.Error(w, "file unavailable", http.StatusInternalServerError)

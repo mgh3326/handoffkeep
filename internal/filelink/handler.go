@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/attachments"
 	"github.com/mgh3326/handoffkeep/internal/store"
@@ -16,7 +17,7 @@ import (
 // row; GET reads the row again through the signing call before redirecting.
 type Backend interface {
 	Attachment(context.Context, string) (store.Attachment, error)
-	PresignDownload(context.Context, string, string) (string, error)
+	PresignDownload(context.Context, string, string, time.Duration) (string, error)
 }
 
 // Handler serves /f/{token} without a credential. The token itself is the
@@ -44,7 +45,7 @@ func (l *Links) serve(w http.ResponseWriter, r *http.Request, backend Backend) {
 		return
 	}
 
-	sha, result := l.Lookup(r.PathValue("token"))
+	hit, result := l.Lookup(r.PathValue("token"))
 	if result == LookupChanged {
 		outcome = "changed"
 		writeLinkJSON(w, http.StatusNotFound, map[string]any{
@@ -55,12 +56,15 @@ func (l *Links) serve(w http.ResponseWriter, r *http.Request, backend Backend) {
 	}
 	if result == LookupExpired {
 		outcome = "expired"
-		writeLinkJSON(w, http.StatusNotFound, map[string]any{
-			"error":   "file_link_expired",
-			"message": "Call attachment_get_url again.",
-		})
+		writeLinkExpired(w)
 		return
 	}
+	if _, live := signingTTL(hit.Expires, l.clock()); !live {
+		outcome = "expired"
+		writeLinkExpired(w)
+		return
+	}
+	sha := hit.SHA256
 	shaLog = shortSHA(sha)
 	if backend == nil {
 		writeLinkJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal_error"})
@@ -81,8 +85,14 @@ func (l *Links) serve(w http.ResponseWriter, r *http.Request, backend Backend) {
 		return
 	}
 
+	ttl, live := signingTTL(hit.Expires, l.clock())
+	if !live {
+		outcome = "expired"
+		writeLinkExpired(w)
+		return
+	}
 	disposition := attachments.FormatDisposition("attachment", attachment.OriginalName)
-	location, err := backend.PresignDownload(r.Context(), sha, disposition)
+	location, err := backend.PresignDownload(r.Context(), sha, disposition, ttl)
 	if err != nil {
 		outcome = writeAttachmentFailure(w, err)
 		return
@@ -104,11 +114,9 @@ func writeAttachmentFailure(w http.ResponseWriter, err error) string {
 	}
 	var archived *attachments.ArchivedError
 	if errors.As(err, &archived) {
-		body := map[string]any{"error": "attachment_archived", "sha256": archived.SHA256, "location": archived.Location}
-		if archived.DriveURL != "" {
-			body["drive_url"] = archived.DriveURL
-		}
-		writeLinkJSON(w, http.StatusGone, body)
+		// The reader has no credential, so /f/ names only the refusal code:
+		// even the archive location and sha256 stay out of this answer.
+		writeLinkJSON(w, http.StatusGone, map[string]any{"error": "attachment_archived"})
 		return "archived"
 	}
 	if errors.Is(err, attachments.ErrDisabled) {
@@ -121,6 +129,28 @@ func writeAttachmentFailure(w http.ResponseWriter, err error) string {
 	}
 	writeLinkJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal_error"})
 	return "internal_error"
+}
+
+// signingTTL is the object-store URL lifetime left on the short link, in
+// whole seconds rounded down. Less than one second is already expired for a
+// download because no positive whole-second TTL remains. The cap keeps a
+// backward clock jump from signing past ten minutes.
+func signingTTL(expires, now time.Time) (time.Duration, bool) {
+	seconds := int64(expires.Sub(now) / time.Second)
+	if seconds < 1 {
+		return 0, false
+	}
+	if seconds > 600 {
+		seconds = 600
+	}
+	return time.Duration(seconds) * time.Second, true
+}
+
+func writeLinkExpired(w http.ResponseWriter) {
+	writeLinkJSON(w, http.StatusNotFound, map[string]any{
+		"error":   "file_link_expired",
+		"message": "Call attachment_get_url again.",
+	})
 }
 
 func writeLinkJSON(w http.ResponseWriter, status int, body map[string]any) {

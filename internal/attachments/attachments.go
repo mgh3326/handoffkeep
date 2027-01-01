@@ -760,7 +760,10 @@ func (m *Manager) Attachment(ctx context.Context, sha string) (store.Attachment,
 }
 
 // PresignDownload signs a hot object URL with the browser's download filename.
-func (m *Manager) PresignDownload(ctx context.Context, sha, disposition string) (string, error) {
+// ttl is the object-store URL's own lifetime; callers choose it because a
+// short /f/ link must not sign past its remaining seconds while the console
+// keeps ten minutes.
+func (m *Manager) PresignDownload(ctx context.Context, sha, disposition string, ttl time.Duration) (string, error) {
 	if !m.Enabled {
 		return "", ErrDisabled
 	}
@@ -779,7 +782,7 @@ func (m *Manager) PresignDownload(ctx context.Context, sha, disposition string) 
 	if !ok {
 		return "", errors.New("object store does not support response disposition")
 	}
-	u, err := objects.PresignDownload(ctx, key(sha), 10*time.Minute, disposition)
+	u, err := objects.PresignDownload(ctx, key(sha), ttl, disposition)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrObjectStore, err)
 	}

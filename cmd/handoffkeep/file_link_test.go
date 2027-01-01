@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,12 +102,30 @@ func (db *fileLinkAttachmentDB) GetAttachment(_ context.Context, sha string) (st
 type fileLinkObjectStore struct {
 	attachments.ObjectStore
 	url       string
-	signCalls int
+	signCalls atomic.Int64
 }
 
 func (objects *fileLinkObjectStore) PresignDownload(_ context.Context, key string, _ time.Duration, disposition string) (string, error) {
-	objects.signCalls++
+	objects.signCalls.Add(1)
 	return objects.url, nil
+}
+
+func TestFileLinkObjectStoreConcurrentPresignDownload(t *testing.T) {
+	objects := &fileLinkObjectStore{url: "https://objects.example.test/signed"}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				if _, err := objects.PresignDownload(context.Background(), "key", time.Second, "attachment"); err != nil {
+					t.Errorf("PresignDownload: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func TestFileLinkDoesNotLeakTokenOrStoreURL(t *testing.T) {
@@ -138,8 +158,9 @@ func TestFileLinkDoesNotLeakTokenOrStoreURL(t *testing.T) {
 	row := store.Attachment{SHA256: sha, SizeBytes: 123, MIME: "text/plain", OriginalName: "report.txt"}
 	objects := &fileLinkObjectStore{url: storeURL}
 	manager := &attachments.Manager{Store: &fileLinkAttachmentDB{row: row}, Objects: objects, Enabled: true}
-	now := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
-	links := filelink.New("https://files.example.com", func() time.Time { return now })
+	var nowUnixNano atomic.Int64
+	nowUnixNano.Store(time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC).UnixNano())
+	links := filelink.New("https://files.example.com", func() time.Time { return time.Unix(0, nowUnixNano.Load()).UTC() })
 	service := api.Service{Probe: fileLinkOKProber{}, Attachments: manager, FileLinks: links}
 	handler := serverHandler(api.Server{Service: service, Tokens: api.Tokens{"client": "secret"}}, monitor, nil, nil)
 	server := httptest.NewServer(handler)
@@ -179,10 +200,10 @@ func TestFileLinkDoesNotLeakTokenOrStoreURL(t *testing.T) {
 	if good.StatusCode != http.StatusFound || good.Header.Get("Location") != storeURL {
 		t.Fatalf("good GET status=%d location=%q", good.StatusCode, good.Header.Get("Location"))
 	}
-	signsAfterGET := objects.signCalls
+	signsAfterGET := objects.signCalls.Load()
 	head := request(http.MethodHead, token)
-	if head.StatusCode != http.StatusOK || objects.signCalls != signsAfterGET {
-		t.Fatalf("good HEAD status=%d signCalls=%d want %d", head.StatusCode, objects.signCalls, signsAfterGET)
+	if head.StatusCode != http.StatusOK || objects.signCalls.Load() != signsAfterGET {
+		t.Fatalf("good HEAD status=%d signCalls=%d want %d", head.StatusCode, objects.signCalls.Load(), signsAfterGET)
 	}
 	changedToken := "0" + token[1:]
 	if token[0] == '0' {
@@ -192,7 +213,7 @@ func TestFileLinkDoesNotLeakTokenOrStoreURL(t *testing.T) {
 	if changed.StatusCode != http.StatusNotFound {
 		t.Fatalf("changed GET status=%d", changed.StatusCode)
 	}
-	now = now.Add(filelink.TTL)
+	nowUnixNano.Add(int64(filelink.TTL))
 	expired := request(http.MethodGet, token)
 	if expired.StatusCode != http.StatusNotFound {
 		t.Fatalf("expired GET status=%d", expired.StatusCode)

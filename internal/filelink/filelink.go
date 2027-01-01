@@ -113,21 +113,28 @@ const (
 	LookupExpired
 )
 
+// LookupHit is one live token's row. Expires lets the download route bound
+// the object-store URL it signs by the short link's own end.
+type LookupHit struct {
+	SHA256  string
+	Expires time.Time
+}
+
 // Lookup reads a token. ASCII upper case is accepted as its lower-case form;
 // the stored table is lower-case only.
-func (l *Links) Lookup(token string) (string, LookupResult) {
+func (l *Links) Lookup(token string) (LookupHit, LookupResult) {
 	normalized, ok := parseToken(token)
 	if !ok {
-		return "", LookupChanged
+		return LookupHit{}, LookupChanged
 	}
 	l.mu.Lock()
 	x, found := l.links[normalized]
 	if !found || !x.expires.After(l.clock()) {
 		l.mu.Unlock()
-		return "", LookupExpired
+		return LookupHit{}, LookupExpired
 	}
 	l.mu.Unlock()
-	return x.sha256, LookupOK
+	return LookupHit{SHA256: x.sha256, Expires: x.expires}, LookupOK
 }
 
 // mintToken returns fifteen random alphabet characters plus their check

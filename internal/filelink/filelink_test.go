@@ -110,8 +110,8 @@ func TestConcurrentCreateAndLookup(t *testing.T) {
 					return
 				}
 				token := strings.TrimPrefix(short, "https://files.example.com/f/")
-				if got, result := links.Lookup(token); result != LookupOK || got != sha {
-					t.Errorf("lookup sha=%q result=%d, want %q ok", got, result, sha)
+				if got, result := links.Lookup(token); result != LookupOK || got.SHA256 != sha {
+					t.Errorf("lookup sha=%q result=%d, want %q ok", got.SHA256, result, sha)
 					return
 				}
 			}

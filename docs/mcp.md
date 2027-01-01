@@ -256,15 +256,18 @@ With the setting on, `attachment_get_url` returns a short link like
 `https://hk-files.example.com/f/0123456789abcdeq`, valid for ten minutes.
 The link needs no credential: the random token is the credential. `GET`
 redirects to a fresh object-store download URL; `HEAD` answers the file's
-content type and length without a redirect or an object-store call. At most
-10,000 live links are held; when that table is full the tool falls back to the
-ordinary object-store URL.
+content type and length without a redirect or an object-store call. The
+object-store URL behind a `GET` is signed only for the whole seconds left on
+the short link, never past ten minutes; the console's own downloads keep ten
+minutes. At most 10,000 live links are held; when that table is full the tool
+falls back to the ordinary object-store URL.
 
 A malformed or altered token answers 404 `file_link_changed`; copy the link
 again exactly. An unknown or expired token answers 404 `file_link_expired`;
-call `attachment_get_url` again. Links live only in the serve process's
-memory, so restarting hk ends every short link it has issued; links issued
-after the restart are unaffected.
+call `attachment_get_url` again. An archived attachment answers only the
+error code because the reader has no credential. Links live only in the serve
+process's memory, so restarting hk ends every short link it has issued; links
+issued after the restart are unaffected.
 
 With the setting empty, `attachment_get_url` keeps returning the object-store
 URL and `/f/` is not a route.
