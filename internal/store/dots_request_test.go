@@ -9,7 +9,7 @@ import (
 )
 
 func TestCreateDotsRequest(t *testing.T) {
-	s := schemaStore(t, "dots_request")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	first, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Please investigate", RequesterLane: "requester"})
 	if err != nil {
@@ -34,9 +34,7 @@ func TestCreateDotsRequest(t *testing.T) {
 	if err != nil || len(page) != 1 || page[0].ID != second.ID {
 		t.Fatalf("second page=%+v err=%v", page, err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane='other' WHERE id=$1`, first.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET lane='other' WHERE id=?`, first.ID)
 	page, err = s.DotsInbox(ctx, "dots", first.ID, 1)
 	if err != nil || len(page) != 1 || page[0].ID != second.ID {
 		t.Fatalf("page after cursor relane=%+v err=%v", page, err)
@@ -51,7 +49,7 @@ func TestCreateDotsRequest(t *testing.T) {
 }
 
 func TestCreateDotsRequestIdempotency(t *testing.T) {
-	s := schemaStore(t, "dots_request_retry")
+	s := mysqlSchemaStore(t)
 	in := DotsRequestInput{Title: "Research", Body: "Investigate", IdempotencyKey: "request-1"}
 	first, err := s.CreateDotsRequest(t.Context(), "caller", in)
 	if err != nil {
@@ -71,7 +69,7 @@ func TestCreateDotsRequestIdempotency(t *testing.T) {
 // caller can fix wraps ErrDotsRequestInvalid with a store-authored reason that
 // names the failed rule, and never echoes the value it refused.
 func TestCreateDotsRequestRefusalsNameTheReason(t *testing.T) {
-	s := schemaStore(t, "dots_request_reason")
+	s := mysqlSchemaStore(t)
 	template := "[목적] 홈 화면\n[유지할 것] 색상\n[범위] 1화면\n[제약] 없음\n[산출물] PNG\n[완료 기준] 채택\n[입력] 커밋 9f14c82, 캡처 환경: 로컬 빌드"
 	for _, tc := range []struct {
 		name        string
@@ -114,7 +112,7 @@ func TestCreateDotsRequestRefusalsNameTheReason(t *testing.T) {
 // CreateDotsRequest refuses a creator that carries it before writing anything,
 // and an ordinary creator still succeeds.
 func TestCreateDotsRequestReservedAgentCreator(t *testing.T) {
-	s := schemaStore(t, "dots_request_agent_prefix")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	_, err := s.CreateDotsRequest(ctx, "agent:pickle", DotsRequestInput{Title: "Research", Body: "Investigate"})
 	if !errors.Is(err, ErrDotsRequestInvalid) {

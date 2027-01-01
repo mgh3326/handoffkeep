@@ -7,14 +7,12 @@ import (
 )
 
 func TestDotsInboxReadsRecordListAndPrune(t *testing.T) {
-	s := schemaStore(t, "dots_inbox_reads")
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 
 	// A row older than the retention window is removed by the next write.
 	old := time.Now().UTC().Add(-DotsInboxReadRetention - time.Hour)
-	if _, err := s.pool.Exec(ctx, `INSERT INTO dots_inbox_reads(principal,listed,result,read_at) VALUES('old',1,'ok',$1)`, old); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO dots_inbox_reads(principal,listed,result,read_at) VALUES('old',1,'ok',?)`, old)
 	if err := s.RecordDotsInboxRead(ctx, "operator:a@example.com", 3, "ok"); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +49,7 @@ func TestDotsInboxReadsRecordListAndPrune(t *testing.T) {
 }
 
 func TestDotsInboxReadsRefusesInvalid(t *testing.T) {
-	s := schemaStore(t, "dots_inbox_reads_bad")
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	for _, tc := range []struct {
 		principal string
