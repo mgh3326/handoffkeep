@@ -627,6 +627,37 @@ func TestDecisionNoticeSettlesAfterCancel(t *testing.T) {
 	}
 }
 
+// The digest's settle survives a cancel inside its send, as the notice's does:
+// the post is recorded, and a drain the same day does not post it again.
+func TestDecisionDigestSettlesAfterCancel(t *testing.T) {
+	st, conn := notifyStoreFixture(t)
+	x := chatDecision(t, st, "Q-20261105-97", "digest cancel after send")
+	at := time.Now().UTC().Truncate(24 * time.Hour).Add(48*time.Hour + time.Hour)
+	if _, err := conn.ExecContext(t.Context(), `UPDATE decision_requests SET created_at=? WHERE id=?`, at.Add(-72*time.Hour), x.ID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	found, sendErr, err := st.ProcessDecisionDigest(ctx, at, func(context.Context, store.DecisionDigest) (string, error) {
+		cancel()
+		return "123456789012345678", nil
+	})
+	if !found || sendErr != nil || err != nil {
+		t.Fatalf("found=%v sendErr=%v err=%v", found, sendErr, err)
+	}
+	if digest, _, err := st.GetDecisionDigest(t.Context(), at); err != nil || digest.State != "sent" || digest.MessageID != "123456789012345678" {
+		t.Fatalf("digest not settled after cancel: %+v %v", digest, err)
+	}
+	sentAgain := false
+	found, _, err = st.ProcessDecisionDigest(t.Context(), at, func(context.Context, store.DecisionDigest) (string, error) {
+		sentAgain = true
+		return "", nil
+	})
+	if found || sentAgain || err != nil {
+		t.Fatalf("second digest the same day: found=%v sent=%v err=%v", found, sentAgain, err)
+	}
+}
+
 // testOperatorID is a Discord user id built at run time, so no id-shaped
 // literal sits in the source.
 func testOperatorID() string { return "1234567890" + "12345678" }
