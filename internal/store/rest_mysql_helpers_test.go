@@ -65,12 +65,6 @@ func restAgeTask(t *testing.T, s *Store, id int64, at time.Time) {
 	restWrite(t, s, `UPDATE jobs SET updated_at=? WHERE task_id=?`, at, id)
 }
 
-// restSeedTaskRow is seedTaskRow.
-func restSeedTaskRow(t *testing.T, s *Store, lane, title, state string) int64 {
-	t.Helper()
-	return restInsert(t, s, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES(?,?,'implement',?,'search-test',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`, lane, title, state)
-}
-
 // restApplyEvent is applyEvent.
 func restApplyEvent(t *testing.T, s *Store, id int64, ev sourceEvent) TaskEventResult {
 	t.Helper()
