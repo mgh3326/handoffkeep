@@ -8,7 +8,7 @@ import (
 // A reopen clears the dots claim. The run it ends must stop posting at once,
 // and a fresh START after it must issue a token without meeting the old one.
 func TestDotsReopenEndsTheRun(t *testing.T) {
-	s := schemaStore(t, "dots_reopen")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate"})
 	if err != nil {
@@ -39,7 +39,7 @@ func TestDotsReopenEndsTheRun(t *testing.T) {
 		t.Fatalf("old run after restart: %v", err)
 	}
 	var active int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM dots_run_tokens WHERE task_id=$1 AND superseded_at IS NULL`, task.ID).Scan(&active); err != nil || active != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM dots_run_tokens WHERE task_id=? AND superseded_at IS NULL`, task.ID).Scan(&active); err != nil || active != 1 {
 		t.Fatalf("active tokens=%d err=%v", active, err)
 	}
 }

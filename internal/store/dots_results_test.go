@@ -8,17 +8,19 @@ import (
 )
 
 func TestDotsMigration(t *testing.T) {
-	s := schemaStore(t, "dots_mig")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	var version int
-	if err := s.pool.QueryRow(ctx, `SELECT max(version) FROM schema_version`).Scan(&version); err != nil || version != SchemaVersion {
-		t.Fatalf("max(version)=%d err=%v, want %d", version, err, SchemaVersion)
+	if current, err := mysqlMigrationsCurrent(ctx, s.mysqlPool, mysqlMigrations); err != nil || !current {
+		t.Fatalf("migrations current=%v err=%v, want every registered migration applied", current, err)
 	}
-	insert := `INSERT INTO dots_results(document_key,comment_id,issue_uuid,issue_identifier,kind,artefact_sha256,routed_lane,created_at,updated_at,adoption_state,superseded_by) VALUES($1,$2,'u','ZZZ-1',$3,$4,'lane',now(),now(),$5,$6) RETURNING id, adoption_state`
+	insert := `INSERT INTO dots_results(document_key,comment_id,issue_uuid,issue_identifier,kind,artefact_sha256,routed_lane,created_at,updated_at,adoption_state,superseded_by) VALUES(?,?,'u','ZZZ-1',?,?,'lane',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),?,?)`
 	sum := hex.EncodeToString(make([]byte, 32))
 	var id int64
 	var state string
-	if err := s.pool.QueryRow(ctx, `INSERT INTO dots_results(document_key,comment_id,issue_uuid,issue_identifier,kind,artefact_sha256,routed_lane,created_at,updated_at) VALUES('k1','c1','u','ZZZ-1','RESULT',$1,'lane',now(),now()) RETURNING id, adoption_state`, sum).Scan(&id, &state); err != nil || state != DotsAdoptionPending {
+	if _, err := s.db().Exec(ctx, `INSERT INTO dots_results(document_key,comment_id,issue_uuid,issue_identifier,kind,artefact_sha256,routed_lane,created_at,updated_at) VALUES('k1','c1','u','ZZZ-1','RESULT',?,'lane',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`, sum); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db().QueryRow(ctx, `SELECT id, adoption_state FROM dots_results WHERE comment_id='c1'`).Scan(&id, &state); err != nil || state != DotsAdoptionPending {
 		t.Fatalf("default state=%q err=%v", state, err)
 	}
 	for name, args := range map[string][]any{
@@ -30,35 +32,23 @@ func TestDotsMigration(t *testing.T) {
 		"document_key unique":     {"k1", "c2", "RESULT", sum, DotsAdoptionPending, nil},
 		"comment_id unique":       {"k2", "c1", "RESULT", sum, DotsAdoptionPending, nil},
 	} {
-		var got int64
-		if err := s.pool.QueryRow(ctx, insert, args...).Scan(&got, &state); err == nil {
+		if _, err := s.db().Exec(ctx, insert, args...); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
 }
 
-func dotsSeedTask(t *testing.T, s *Store, lane, uuid string) int64 {
-	t.Helper()
-	id := seedTaskRow(t, s.pool, lane, "dots task", "backlog")
-	in := validOrigin()
-	in.ExternalID = uuid
-	if _, _, err := s.AddTaskOrigin(t.Context(), id, "tester", in); err != nil {
-		t.Fatal(err)
-	}
-	return id
-}
-
 func dotsResultRow(t *testing.T, s *Store, commentID string) DotsResult {
 	t.Helper()
 	var x DotsResult
-	if err := scanDotsResult(s.pool.QueryRow(t.Context(), `SELECT `+dotsResultColumns+` FROM dots_results WHERE comment_id=$1`, commentID), &x); err != nil {
+	if err := scanDotsResult(s.db().QueryRow(t.Context(), `SELECT `+dotsResultColumns+` FROM dots_results WHERE comment_id=?`, commentID), &x); err != nil {
 		t.Fatal(err)
 	}
 	return x
 }
 
 func TestSetDotsAdoption(t *testing.T) {
-	s := dotsStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	issue := DotsIssue{Identifier: "ZZZ-31", Title: "Adopt", URL: "https://linear.example/zzz/31", IssueUUID: dotsTestIssueUUID}
 	ids := []int64{}
@@ -120,12 +110,13 @@ func TestSetDotsAdoption(t *testing.T) {
 // it left are still adopted through SetDotsAdoption).
 func seedDotsResult(t *testing.T, s *Store, kind string, issue DotsIssue, c DotsComment) {
 	t.Helper()
-	tx, err := s.pool.Begin(t.Context())
+	tx, release, err := s.begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	defer tx.Rollback(t.Context())
-	if _, _, err := recordDotsResultTx(t.Context(), tx, kind, issue, c, nil, DotsLane, "linear-webhook", nil); err != nil {
+	if _, _, err := recordDotsResultFlowTx(t.Context(), tx, kind, issue, c, nil, DotsLane, "linear-webhook", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {
@@ -133,10 +124,10 @@ func seedDotsResult(t *testing.T, s *Store, kind string, issue DotsIssue, c Dots
 	}
 }
 
-// The request-task path of SetDotsAdoption and the two reads of it, on
-// PostgreSQL; internal/mcp covers the behaviour on MySQL.
-func TestDotsUseLineOnPostgres(t *testing.T) {
-	s := dotsStore(t)
+// The request-task path of SetDotsAdoption and the two reads of it;
+// internal/mcp covers the behaviour through the MCP tools.
+func TestDotsUseLine(t *testing.T) {
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	request, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate.", RequesterLane: "requester"})
 	if err != nil {
@@ -160,9 +151,7 @@ func TestDotsUseLineOnPostgres(t *testing.T) {
 	}
 	result := results[0]
 
-	if _, err := s.pool.Exec(ctx, `UPDATE dots_results SET created_at=$1 WHERE id=$2`, time.Now().UTC().Add(-48*time.Hour), result.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE dots_results SET created_at=? WHERE id=?`, time.Now().UTC().Add(-48*time.Hour), result.ID)
 	without, err := s.ListDotsResultsWithoutUse(ctx, "requester")
 	if err != nil || len(without) != 1 || without[0].ResultID != result.ID || without[0].TaskID != request.ID {
 		t.Fatalf("without use = %+v err=%v", without, err)

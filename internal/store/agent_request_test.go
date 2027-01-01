@@ -23,7 +23,7 @@ func agentRequestInput(project, title, key string) DotsRequestInput {
 }
 
 func TestAgentRequestRecordsSenderNoticeAndAudit(t *testing.T) {
-	s := schemaStore(t, "agent_request_record")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project, design := "agentreq-proj-a", "agentreq-design-a"
 	dotsNoteProject(t, s, project, design)
@@ -51,7 +51,7 @@ func TestAgentRequestRecordsSenderNoticeAndAudit(t *testing.T) {
 
 	eventID := fmt.Sprintf("agent-send-%d", task.ID)
 	var kind, lane, text string
-	if err := s.db().QueryRow(ctx, `SELECT kind,target_lane,text FROM notification_outbox WHERE event_id=$1`, eventID).Scan(&kind, &lane, &text); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT kind,target_lane,text FROM notification_outbox WHERE event_id=?`, eventID).Scan(&kind, &lane, &text); err != nil {
 		t.Fatal(err)
 	}
 	wantText := fmt.Sprintf(`[hk] dots sent a request to duet: hk %d "Check the request" | duet starts it itself; the design session may look, not an order | read: handoffkeep tasks show %d`, task.ID, task.ID)
@@ -61,7 +61,7 @@ func TestAgentRequestRecordsSenderNoticeAndAudit(t *testing.T) {
 
 	var tool, author, actor, key string
 	var auditTask int64
-	if err := s.db().QueryRow(ctx, `SELECT tool,author,actor,task_id,idempotency_key FROM mcp_write_audit WHERE task_id=$1`, task.ID).Scan(&tool, &author, &actor, &auditTask, &key); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT tool,author,actor,task_id,idempotency_key FROM mcp_write_audit WHERE task_id=?`, task.ID).Scan(&tool, &author, &actor, &auditTask, &key); err != nil {
 		t.Fatal(err)
 	}
 	if tool != "agent_send" || author != MCPServiceDots || actor != "operator:agentreq@example.com" || auditTask != task.ID || key != agentSendAuditKey(MCPServiceDots, in.IdempotencyKey) {
@@ -79,7 +79,7 @@ func TestAgentRequestRecordsSenderNoticeAndAudit(t *testing.T) {
 }
 
 func TestAgentRequestWithoutDesignLaneUsesOperatorDesk(t *testing.T) {
-	s := schemaStore(t, "agent_request_desk")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project := "agentreq-proj-b"
 	dotsNoteProject(t, s, project, "")
@@ -92,7 +92,7 @@ func TestAgentRequestWithoutDesignLaneUsesOperatorDesk(t *testing.T) {
 		t.Fatalf("parent_lane=%q created_by=%q, want operator-desk and agent:dots", task.ParentLane, task.CreatedBy)
 	}
 	var lane string
-	if err := s.db().QueryRow(ctx, `SELECT target_lane FROM notification_outbox WHERE event_id=$1`, fmt.Sprintf("agent-send-%d", task.ID)).Scan(&lane); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT target_lane FROM notification_outbox WHERE event_id=?`, fmt.Sprintf("agent-send-%d", task.ID)).Scan(&lane); err != nil {
 		t.Fatal(err)
 	}
 	if lane != OperatorDeskLane {
@@ -101,7 +101,7 @@ func TestAgentRequestWithoutDesignLaneUsesOperatorDesk(t *testing.T) {
 }
 
 func TestAgentRequestReplayWritesNothing(t *testing.T) {
-	s := schemaStore(t, "agent_request_replay")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project, design := "agentreq-proj-c", "agentreq-design-c"
 	dotsNoteProject(t, s, project, design)
@@ -110,15 +110,18 @@ func TestAgentRequestReplayWritesNothing(t *testing.T) {
 	if err != nil || replayed {
 		t.Fatalf("first replayed=%v err=%v", replayed, err)
 	}
+	if first.ParentLane != design || first.Lane != LaneAgentRequests || first.CreatedBy != "agent:dots" || AgentSendService(first.CreatedBy) != MCPServiceDots {
+		t.Fatalf("first task = %+v", first)
+	}
 	count := func() (tasks, notes, audits int) {
 		t.Helper()
-		if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=$1`, project).Scan(&tasks); err != nil {
+		if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=?`, project).Scan(&tasks); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM notification_outbox WHERE target_lane=$1`, design).Scan(&notes); err != nil {
+		if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM notification_outbox WHERE target_lane=?`, design).Scan(&notes); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM mcp_write_audit WHERE actor=$1`, "operator:agentreq@example.com").Scan(&audits); err != nil {
+		if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM mcp_write_audit WHERE actor=?`, "operator:agentreq@example.com").Scan(&audits); err != nil {
 			t.Fatal(err)
 		}
 		return tasks, notes, audits
@@ -131,7 +134,7 @@ func TestAgentRequestReplayWritesNothing(t *testing.T) {
 	if err != nil || !replayed || again.ID != first.ID {
 		t.Fatalf("replay replayed=%v id=%d want %d err=%v", replayed, again.ID, first.ID, err)
 	}
-	if again.CreatedBy != "agent:dots" || again.ParentLane != design {
+	if again.CreatedBy != "agent:dots" || AgentSendService(again.CreatedBy) != MCPServiceDots || again.ParentLane != design {
 		t.Fatalf("replay task=%+v", again)
 	}
 	if tasks, notes, audits = count(); tasks != 1 || notes != 1 || audits != 1 {
@@ -157,7 +160,7 @@ func TestAgentRequestReplayWritesNothing(t *testing.T) {
 }
 
 func TestAgentRequestChangedInputSameKeyRefused(t *testing.T) {
-	s := schemaStore(t, "agent_request_changed")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project, design := "agentreq-proj-d", "agentreq-design-d"
 	dotsNoteProject(t, s, project, design)
@@ -179,13 +182,13 @@ func TestAgentRequestChangedInputSameKeyRefused(t *testing.T) {
 		t.Fatalf("changed target err=%v", err)
 	}
 	var tasks, notes, audits int
-	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=$1`, project).Scan(&tasks); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=?`, project).Scan(&tasks); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM notification_outbox WHERE target_lane=$1`, design).Scan(&notes); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM notification_outbox WHERE target_lane=?`, design).Scan(&notes); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM mcp_write_audit WHERE task_id=$1`, first.ID).Scan(&audits); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM mcp_write_audit WHERE task_id=?`, first.ID).Scan(&audits); err != nil {
 		t.Fatal(err)
 	}
 	if tasks != 1 || notes != 1 || audits != 1 {
@@ -241,7 +244,7 @@ func TestAgentRequestRefusalsWriteNothing(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := schemaStore(t, "agent_request_refuse")
+			s := mysqlSchemaStore(t)
 			ctx := t.Context()
 			err := tc.run(t, s)
 			if err == nil || !strings.HasPrefix(err.Error(), tc.prefix) {
@@ -265,7 +268,7 @@ func TestAgentRequestRefusalsWriteNothing(t *testing.T) {
 }
 
 func TestAgentRequestAuditKeyScopedToService(t *testing.T) {
-	s := schemaStore(t, "agent_request_audit_scope")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project, design := "agentreq-proj-audit", "agentreq-design-audit"
 	dotsNoteProject(t, s, project, design)
@@ -284,7 +287,7 @@ func TestAgentRequestAuditKeyScopedToService(t *testing.T) {
 	if first.ID == second.ID {
 		t.Fatalf("same raw key on two services returned one task %d", first.ID)
 	}
-	rows, err := s.db().Query(ctx, `SELECT author,idempotency_key,task_id FROM mcp_write_audit WHERE actor=$1 ORDER BY id`, "operator:agentreq@example.com")
+	rows, err := s.db().Query(ctx, `SELECT author,idempotency_key,task_id FROM mcp_write_audit WHERE actor=? ORDER BY id`, "operator:agentreq@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +318,7 @@ func TestAgentRequestAuditKeyScopedToService(t *testing.T) {
 }
 
 func TestAgentRequestReplayAfterOwnerLaneChange(t *testing.T) {
-	s := schemaStore(t, "agent_request_lane_replay")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project, oldLane, newLane := "agentreq-proj-lane", "agentreq-design-old", "agentreq-design-new"
 	dotsNoteProject(t, s, project, oldLane)
@@ -334,7 +337,7 @@ func TestAgentRequestReplayAfterOwnerLaneChange(t *testing.T) {
 }
 
 func TestAgentRequestReplayAfterProjectRemoved(t *testing.T) {
-	s := schemaStore(t, "agent_request_project_removed")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project := "agentreq-proj-removed"
 	dotsNoteProject(t, s, project, "")
@@ -343,9 +346,7 @@ func TestAgentRequestReplayAfterProjectRemoved(t *testing.T) {
 	if err != nil || replayed {
 		t.Fatalf("first replayed=%v err=%v", replayed, err)
 	}
-	if _, err := s.db().Exec(ctx, `DELETE FROM task_projects WHERE name=$1`, project); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `DELETE FROM task_projects WHERE name=?`, project)
 	again, replayed, err := s.CreateAgentRequest(ctx, MCPServiceDots, in, agentRequestWrite(MCPServiceDots, in.IdempotencyKey))
 	if err != nil || !replayed || again.ID != first.ID || again.CreatedBy != "agent:dots" {
 		t.Fatalf("replay after project removal replayed=%v task=%+v want id %d err=%v", replayed, again, first.ID, err)
@@ -357,7 +358,7 @@ func TestAgentRequestReplayAfterProjectRemoved(t *testing.T) {
 // agent:<service>, so the ordinary transition path (which rewrites refs) leaves
 // created_by, the replayed requester_service and the cap count unchanged.
 func TestAgentRequestTransitionPreservesCreatorAndCap(t *testing.T) {
-	s := schemaStore(t, "agent_request_transition")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project, design := "agentreq-proj-transition", "agentreq-design-transition"
 	dotsNoteProject(t, s, project, design)
@@ -376,7 +377,7 @@ func TestAgentRequestTransitionPreservesCreatorAndCap(t *testing.T) {
 		t.Helper()
 		var count int
 		if err := s.db().QueryRow(ctx,
-			`SELECT COUNT(*) FROM tasks WHERE source='dots' AND source_ref LIKE 'hk-%' AND state NOT IN (`+settledStatesSQL+`) AND created_by=$1`,
+			`SELECT COUNT(*) FROM tasks WHERE source='dots' AND source_ref LIKE 'hk-%' AND state NOT IN (`+settledStatesSQL+`) AND created_by=?`,
 			"agent:dots").Scan(&count); err != nil {
 			t.Fatal(err)
 		}
@@ -400,7 +401,7 @@ func TestAgentRequestTransitionPreservesCreatorAndCap(t *testing.T) {
 	}
 	var eventBy string
 	if err := s.db().QueryRow(ctx,
-		`SELECT "by" FROM task_events WHERE task_id=$1 AND kind='source_event' AND source='dots-request'`, first.ID).Scan(&eventBy); err != nil {
+		"SELECT `by` FROM task_events WHERE task_id=? AND kind='source_event' AND source='dots-request'", first.ID).Scan(&eventBy); err != nil {
 		t.Fatal(err)
 	}
 	if eventBy != "agent:dots" {
@@ -421,7 +422,7 @@ func TestAgentRequestTransitionPreservesCreatorAndCap(t *testing.T) {
 }
 
 func TestAgentRequestSettledDoesNotCountTowardCap(t *testing.T) {
-	s := schemaStore(t, "agent_request_settled")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project, design := "agentreq-proj-f", "agentreq-design-f"
 	dotsNoteProject(t, s, project, design)
@@ -469,7 +470,7 @@ func agentRequestStart(t *testing.T, s *Store, service string, taskID int64, key
 // another agent sent it cannot send one of its own until that request settles;
 // an unstarted incoming request does not block it.
 func TestAgentRequestHopLimit(t *testing.T) {
-	s := schemaStore(t, "agent_request_hop")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project, design := "agentreq-hop-proj", "agentreq-hop-design"
 	dotsNoteProject(t, s, project, design)
@@ -495,7 +496,7 @@ func TestAgentRequestHopLimit(t *testing.T) {
 		t.Fatalf("duet send while incoming is started err=%v, want agent_send_hop_limit", err)
 	}
 	var tasks int
-	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=$1`, project).Scan(&tasks); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=?`, project).Scan(&tasks); err != nil {
 		t.Fatal(err)
 	}
 	if tasks != 2 {
@@ -519,7 +520,7 @@ func TestAgentRequestHopLimit(t *testing.T) {
 // TestAgentRequestHopLimitSessionDoesNotBlock proves a started open request a
 // session filed does not block the target service from sending.
 func TestAgentRequestHopLimitSessionDoesNotBlock(t *testing.T) {
-	s := schemaStore(t, "agent_request_hop_session")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project, design := "agentreq-hopsess-proj", "agentreq-hopsess-design"
 	dotsNoteProject(t, s, project, design)
@@ -545,14 +546,48 @@ func TestAgentRequestHopLimitSessionDoesNotBlock(t *testing.T) {
 	}
 }
 
+// agentRequestRateLimitOtherService runs muse up to the rate limit in project:
+// the 21st send is refused, and a send after the window succeeds.
+func agentRequestRateLimitOtherService(t *testing.T, s *Store, project string) {
+	t.Helper()
+	ctx := t.Context()
+	send := func(title, key string) (Task, bool, error) {
+		in := agentRequestInput(project, title, key)
+		in.TargetService = MCPServicePickle
+		return s.CreateAgentRequest(ctx, MCPServiceMuse, in, agentRequestWrite(MCPServiceMuse, in.IdempotencyKey))
+	}
+	for i := range agentSendRateLimit {
+		task, replayed, err := send(fmt.Sprintf("Muse rate request %d", i), fmt.Sprintf("agentreq-muse-rate-%d", i))
+		if err != nil || replayed {
+			t.Fatalf("muse rate request %d replayed=%v err=%v", i, replayed, err)
+		}
+		if _, err := s.TransitionTask(ctx, task.ID, StateDropped, "tester", "settled for muse rate test", nil, ""); err != nil {
+			t.Fatalf("settle muse rate request %d: %v", i, err)
+		}
+	}
+	if _, _, err := send("Muse rate request 20", "agentreq-muse-rate-20"); !errors.Is(err, ErrDotsRequestInvalid) || !strings.HasPrefix(err.Error(), ErrDotsRequestInvalid.Error()+": agent_send_rate_limit:") {
+		t.Fatalf("muse 21st send err=%v, want agent_send_rate_limit", err)
+	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE created_by=?`,
+		time.Now().UTC().Add(-(agentSendRateWindow + time.Hour)), agentSendCreator(MCPServiceMuse))
+	if task, replayed, err := send("Muse rate request after window", "agentreq-muse-rate-after"); err != nil || replayed || task.ID == 0 {
+		t.Fatalf("muse send after window replayed=%v task=%+v err=%v", replayed, task, err)
+	}
+}
+
 // TestAgentRequestRateLimit proves the 21st send in a rolling 24 hours is
 // refused, a replay of an earlier key still returns the first task at the
 // limit, and a send after the window succeeds.
 func TestAgentRequestRateLimit(t *testing.T) {
-	s := schemaStore(t, "agent_request_rate")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project, design := "agentreq-rate-proj", "agentreq-rate-design"
 	dotsNoteProject(t, s, project, design)
+	// Another service's send does not count toward dots's limit, and that
+	// service is limited and released by the window as dots is.
+	otherProject := "agentreq-rate-other-proj"
+	dotsNoteProject(t, s, otherProject, "agentreq-rate-other-design")
+	agentRequestRateLimitOtherService(t, s, otherProject)
 
 	var first Task
 	var firstInput DotsRequestInput
@@ -576,10 +611,10 @@ func TestAgentRequestRateLimit(t *testing.T) {
 		t.Fatalf("21st send err=%v, want agent_send_rate_limit", err)
 	}
 	var tasks, audits int
-	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=$1`, project).Scan(&tasks); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=?`, project).Scan(&tasks); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM mcp_write_audit WHERE author=$1`, MCPServiceDots).Scan(&audits); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM mcp_write_audit WHERE author=?`, MCPServiceDots).Scan(&audits); err != nil {
 		t.Fatal(err)
 	}
 	if tasks != agentSendRateLimit || audits != agentSendRateLimit {
@@ -592,10 +627,8 @@ func TestAgentRequestRateLimit(t *testing.T) {
 	}
 
 	// Rows older than the rolling window no longer count.
-	if _, err := s.db().Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE created_by=$1`,
-		agentSendCreator(MCPServiceDots), time.Now().UTC().Add(-(agentSendRateWindow + time.Hour))); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE created_by=?`,
+		time.Now().UTC().Add(-(agentSendRateWindow + time.Hour)), agentSendCreator(MCPServiceDots))
 	afterIn := agentRequestInput(project, "Rate request after window", "agentreq-rate-after")
 	after, wasReplay, err := s.CreateAgentRequest(ctx, MCPServiceDots, afterIn, agentRequestWrite(MCPServiceDots, afterIn.IdempotencyKey))
 	if err != nil || wasReplay || after.ID == 0 {
@@ -606,7 +639,7 @@ func TestAgentRequestRateLimit(t *testing.T) {
 // TestAgentRequestReplayAtLimits proves a replay is answered before the
 // second-hop limit and returns the first task without writing anything.
 func TestAgentRequestReplayAtLimits(t *testing.T) {
-	s := schemaStore(t, "agent_request_replay_limits")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project, design := "agentreq-replay-limits-proj", "agentreq-replay-limits-design"
 	dotsNoteProject(t, s, project, design)
@@ -634,10 +667,10 @@ func TestAgentRequestReplayAtLimits(t *testing.T) {
 		t.Fatalf("hop replay wasReplay=%v task=%+v want id %d err=%v", wasReplay, again, first.ID, err)
 	}
 	var tasks, audits int
-	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=$1`, project).Scan(&tasks); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=?`, project).Scan(&tasks); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM mcp_write_audit WHERE author IN ($1,$2)`, MCPServiceDots, MCPServiceDuet).Scan(&audits); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM mcp_write_audit WHERE author IN (?,?)`, MCPServiceDots, MCPServiceDuet).Scan(&audits); err != nil {
 		t.Fatal(err)
 	}
 	if tasks != 2 || audits != 2 {
@@ -648,7 +681,7 @@ func TestAgentRequestReplayAtLimits(t *testing.T) {
 // TestAgentRequestReplayAtRateLimit proves a replay at the rate limit returns
 // the first task and writes nothing.
 func TestAgentRequestReplayAtRateLimit(t *testing.T) {
-	s := schemaStore(t, "agent_request_replay_rate")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	project, design := "agentreq-replay-rate-proj", "agentreq-replay-rate-design"
 	dotsNoteProject(t, s, project, design)
@@ -677,10 +710,10 @@ func TestAgentRequestReplayAtRateLimit(t *testing.T) {
 		t.Fatalf("rate replay wasReplay=%v task=%+v want id %d err=%v", wasReplay, again, first.ID, err)
 	}
 	var tasks, audits int
-	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=$1`, project).Scan(&tasks); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE project=?`, project).Scan(&tasks); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM mcp_write_audit WHERE author=$1`, MCPServiceDots).Scan(&audits); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT COUNT(*) FROM mcp_write_audit WHERE author=?`, MCPServiceDots).Scan(&audits); err != nil {
 		t.Fatal(err)
 	}
 	if tasks != agentSendRateLimit || audits != agentSendRateLimit {
