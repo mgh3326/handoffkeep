@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestDotsMigration(t *testing.T) {
@@ -129,5 +130,61 @@ func seedDotsResult(t *testing.T, s *Store, kind string, issue DotsIssue, c Dots
 	}
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The request-task path of SetDotsAdoption and the two reads of it, on
+// PostgreSQL; internal/mcp covers the behaviour on MySQL.
+func TestDotsUseLineOnPostgres(t *testing.T) {
+	s := dotsStore(t)
+	ctx := t.Context()
+	request, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate.", RequesterLane: "requester"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: request.ID, Kind: "START", Body: "starting", IdempotencyKey: "start", ExpectedUpdatedAt: &request.UpdatedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"one", "two"} {
+		if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: request.ID, Kind: "QUESTION", Body: key, IdempotencyKey: key, RunToken: started.RunToken}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: request.ID, Kind: "RESULT", Body: "done", IdempotencyKey: "result", RunToken: started.RunToken}); err != nil {
+		t.Fatal(err)
+	}
+	results, err := s.ListDotsResults(ctx, request.ID, "", 0)
+	if err != nil || len(results) != 3 {
+		t.Fatalf("results = %+v err=%v", results, err)
+	}
+	result := results[0]
+
+	if _, err := s.pool.Exec(ctx, `UPDATE dots_results SET created_at=$1 WHERE id=$2`, time.Now().UTC().Add(-48*time.Hour), result.ID); err != nil {
+		t.Fatal(err)
+	}
+	without, err := s.ListDotsResultsWithoutUse(ctx, "requester")
+	if err != nil || len(without) != 1 || without[0].ResultID != result.ID || without[0].TaskID != request.ID {
+		t.Fatalf("without use = %+v err=%v", without, err)
+	}
+
+	for _, r := range results {
+		if _, changed, err := s.SetDotsAdoption(ctx, r.ID, "reviewer", DotsAdoptionInput{State: DotsAdoptionRejected, Note: r.Kind}); err != nil || !changed {
+			t.Fatalf("changed=%t err=%v", changed, err)
+		}
+	}
+	if _, changed, err := s.SetDotsAdoption(ctx, result.ID, "reviewer", DotsAdoptionInput{State: DotsAdoptionRejected, Note: result.Kind}); err != nil || changed {
+		t.Fatalf("repeat: changed=%t err=%v", changed, err)
+	}
+	stored, found, err := s.GetTask(ctx, request.ID)
+	if err != nil || !found || len(stored.Refs.DotsUse) != 3 {
+		t.Fatalf("refs.dots_use = %v err=%v", stored.Refs.DotsUse, err)
+	}
+	recent, err := s.RecentDotsResults(ctx, "dots")
+	if err != nil || len(recent) != 1 || recent[0].ResultID != result.ID || recent[0].Line != "[사용 결과] 사용 안 함 · RESULT" {
+		t.Fatalf("recent = %+v err=%v", recent, err)
+	}
+	if without, err = s.ListDotsResultsWithoutUse(ctx, "requester"); err != nil || len(without) != 0 {
+		t.Fatalf("without use after recording = %+v err=%v", without, err)
 	}
 }

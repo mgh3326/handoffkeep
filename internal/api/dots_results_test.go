@@ -13,9 +13,10 @@ import (
 // fakeDotsResults answers like the store: id 1 is pending, id 2 superseded,
 // any other id is missing.
 type fakeDotsResults struct {
-	listTask  int64
-	listIssue string
-	by        string
+	listTask       int64
+	listIssue      string
+	withoutUseLane string
+	by             string
 }
 
 func (f *fakeDotsResults) ListDotsResults(_ context.Context, taskID int64, issue string, _ int) ([]store.DotsResult, error) {
@@ -36,6 +37,11 @@ func (f *fakeDotsResults) SetDotsAdoption(_ context.Context, id int64, by string
 	return store.DotsResult{ID: 1, AdoptionState: in.State, AdoptedRef: in.Ref}, true, nil
 }
 
+func (f *fakeDotsResults) ListDotsResultsWithoutUse(_ context.Context, lane string) ([]store.DotsResultUse, error) {
+	f.withoutUseLane = lane
+	return []store.DotsResultUse{{ResultID: 1, TaskID: 7, State: store.DotsAdoptionPending}}, nil
+}
+
 func TestDotsResultsRoutes(t *testing.T) {
 	fake := &fakeDotsResults{}
 	h := httptest.NewServer(Server{Tokens: Tokens{"reviewer": "rev-token"}, Service: Service{Dots: fake}}.Handler())
@@ -48,7 +54,11 @@ func TestDotsResultsRoutes(t *testing.T) {
 	if code, out = projectRequest(t, h.URL, http.MethodGet, "/v1/dots/results?issue=ZZZ-1", "rev-token", nil); code != http.StatusOK || fake.listIssue != "ZZZ-1" {
 		t.Fatalf("list by issue code=%d body=%v", code, out)
 	}
-	for _, q := range []string{"", "?task=7&issue=ZZZ-1", "?task=0", "?task=x"} {
+	code, out = projectRequest(t, h.URL, http.MethodGet, "/v1/dots/results?without_use_lane=desk", "rev-token", nil)
+	if xs, _ := out["results"].([]any); code != http.StatusOK || len(xs) != 1 || fake.withoutUseLane != "desk" {
+		t.Fatalf("list without use code=%d body=%v lane=%q", code, out, fake.withoutUseLane)
+	}
+	for _, q := range []string{"", "?task=7&issue=ZZZ-1", "?task=0", "?task=x", "?without_use_lane=desk&task=7", "?without_use_lane=desk&issue=ZZZ-1"} {
 		if code, out = projectRequest(t, h.URL, http.MethodGet, "/v1/dots/results"+q, "rev-token", nil); code != http.StatusBadRequest || out["error"] != "invalid_context" {
 			t.Fatalf("list %q code=%d body=%v", q, code, out)
 		}

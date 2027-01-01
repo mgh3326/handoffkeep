@@ -24,7 +24,7 @@ const (
 	dotsInboxNamedTaskLimit = 5
 )
 
-const dotsInboxDescriptionDetail = "oldest first, with whether each is started and when. Each entry carries requested_by (the request's created_by) and origin (agent when another agent sent it through agent_send, else session). Each request lists its attachments (original_name, size_bytes, mime, sha256, created_at) and, in referenced_attachments, the attachments of up to five tasks its body names as hk <id>, each with from_task; attachments lists files on the request; read them before asking for a copy. Each list holds at most 20 items and sets attachments_truncated or referenced_attachments_truncated when more exist. attachment_get_url is the way to download one. A request whose options list is not empty declares that it ends in the operator's choice: each option has a key, a label and the pictures or videos that show it, and its RESULT opens that decision and must mark one recommended. The run token is never listed. Pass the last task id as cursor to continue."
+const dotsInboxDescriptionDetail = "oldest first, with whether each is started and when. Each entry carries requested_by (the request's created_by) and origin (agent when another agent sent it through agent_send, else session). Each request lists its attachments (original_name, size_bytes, mime, sha256, created_at) and, in referenced_attachments, the attachments of up to five tasks its body names as hk <id>, each with from_task; attachments lists files on the request; read them before asking for a copy. Each list holds at most 20 items and sets attachments_truncated or referenced_attachments_truncated when more exist. attachment_get_url is the way to download one. A request whose options list is not empty declares that it ends in the operator's choice: each option has a key, a label and the pictures or videos that show it, and its RESULT opens that decision and must mark one recommended. The run token is never listed. recent_results shows what became of your work: your RESULT replies of the last 30 days, at most 20 (newest recorded use first, then those without one, newest first), each with task_id, title, result_id, created_at, state, ref, line and recorded_at. Pass the last task id as cursor to continue."
 
 const dotsReplyDescriptionDetail = "START requires expected_updated_at from the inbox and returns run_token; every later reply must send that run_token. START with takeover true takes over an already started request and rotates the run_token. Use ask_operator for questions requiring an operator decision. When the operator answers a dots question in the chat, record it with decision_answer (the operator's words as text) before continuing; never answer it yourself. When you stop without going on, send RESULT and say in its body what the request asked for that is missing, why, and who is next; a partial result is never QUESTION or PROGRESS. Send BLOCKED when someone else must clear something before you can go on, and QUESTION only when you need an answer to go on. On RESULT of a request that declares options, send recommended (one of its option keys), recommendation_reason, unverified and one_fix: hk opens the operator's decision with the declared options, their materials and those fields, and the task completes when the operator answers (decision_answer accepts that answer too). The four fields apply to RESULT only, and recommended must name a declared key. Reuse an idempotency key only for the same reply."
 
@@ -228,11 +228,15 @@ func (o operatorTools) dotsInbox(ctx context.Context, _ *gmcp.CallToolRequest, i
 		next = tasks[len(tasks)-1].ID
 	}
 	listed = len(items)
+	recent, err := o.service.Store.RecentDotsResults(ctx, o.principal.Service)
+	if err != nil {
+		return nil, nil, err
+	}
 	turns, err := o.discussionTurnsForInbox(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	return jsonResult(map[string]any{"requests": items, "next_cursor": next, "discussion_turns": turns})
+	return jsonResult(map[string]any{"requests": items, "next_cursor": next, "discussion_turns": turns, "recent_results": recent})
 }
 
 // recordDotsInboxRead persists one dots_inbox call and logs it (hk 4924). The

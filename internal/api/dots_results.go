@@ -7,12 +7,27 @@ import (
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
-// dotsResultsList is GET /v1/dots/results?task=N or ?issue=<identifier>.
+// dotsResultsList is GET /v1/dots/results?task=N or ?issue=<identifier>, or
+// ?without_use_lane=<lane> for that requester lane's results with no recorded
+// use.
 func (s Server) dotsResultsList(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.auth(w, r); !ok {
 		return
 	}
 	q := r.URL.Query()
+	if q.Has("without_use_lane") {
+		if q.Has("task") || q.Has("issue") {
+			writeError(w, http.StatusBadRequest, "invalid_context")
+			return
+		}
+		xs, err := s.Service.dotsResults().ListDotsResultsWithoutUse(r.Context(), q.Get("without_use_lane"))
+		if err != nil {
+			appErr(w, r, err)
+			return
+		}
+		jsonOut(w, http.StatusOK, map[string]any{"results": xs})
+		return
+	}
 	n, err := queryLimit(r, 100, store.DotsResultListMax)
 	if err != nil || (q.Get("task") == "") == (q.Get("issue") == "") {
 		writeError(w, http.StatusBadRequest, "invalid_context")

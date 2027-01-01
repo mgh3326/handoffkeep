@@ -30,14 +30,15 @@ func TestDotsRequestCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, `"id":5`) || len(seen) != 1 {
+	// The second request reads the lane's results with no recorded use.
+	if !strings.Contains(out, `"id":5`) || len(seen) != 2 || seen[1].Path != "/v1/dots/results?without_use_lane=desk" {
 		t.Fatalf("out=%s requests=%v", out, seen)
 	}
 	req := seen[0]
 	if req.Path != "/v1/dots/requests" || string(req.Body["title"]) != `"Research"` || string(req.Body["body"]) != `"Please investigate"` || string(req.Body["requester_lane"]) != `"desk"` || string(req.Body["project"]) != `"experiment"` || string(req.Body["idempotency_key"]) != `"request-1"` {
 		t.Fatalf("request=%+v", req)
 	}
-	if _, err := runAgainst(h, "dots", "request", "--title", "Research"); err == nil || len(seen) != 1 {
+	if _, err := runAgainst(h, "dots", "request", "--title", "Research"); err == nil || len(seen) != 2 {
 		t.Fatalf("missing body: err=%v requests=%v", err, seen)
 	}
 }
@@ -48,6 +49,10 @@ func TestDotsRequestDefaultsRequesterLaneAndUniqueProject(t *testing.T) {
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/tasks/projects/owners" {
 			_, _ = io.WriteString(w, `{"projects":[{"name":"experiment","design_lane":"desk","effective_owner":"desk"}]}`)
+			return
+		}
+		if r.URL.Path == "/v1/dots/results" {
+			_, _ = io.WriteString(w, `{"results":[]}`)
 			return
 		}
 		request = intakeRequest{Method: r.Method, Path: r.URL.RequestURI()}
@@ -268,10 +273,11 @@ func TestDotsRequestTargetServiceCLI(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(calls) != 2 {
+	// Each filed request is followed by one read of the lane's results.
+	if len(calls) != 4 {
 		t.Fatalf("calls=%+v", calls)
 	}
-	if _, present := calls[0].body["target_service"]; present || calls[1].body["target_service"] != "duet" {
+	if _, present := calls[0].body["target_service"]; present || calls[2].body["target_service"] != "duet" {
 		t.Fatalf("calls=%+v", calls)
 	}
 }
