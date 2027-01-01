@@ -12,7 +12,8 @@ import (
 // flowTask files a task through CreateTask (priority and project set, so it
 // passes the triage gate) and forces its state in SQL. withLinkage also gives
 // it a claimant and job link, so moves among started states are unguarded and
-// an entry into started passes the linkage guard.
+// an entry into started passes the linkage guard. pool serves the PostgreSQL
+// tests that still call this; a MySQL store passes nil.
 func flowTask(t *testing.T, s *Store, pool *pgxpool.Pool, kind, state string, withLinkage bool) Task {
 	t.Helper()
 	ctx := context.Background()
@@ -20,9 +21,14 @@ func flowTask(t *testing.T, s *Store, pool *pgxpool.Pool, kind, state string, wi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if withLinkage {
+	switch {
+	case s.dialect == mysqlDialect && withLinkage:
+		mysqlSetupExec(t, s, `UPDATE tasks SET state=?, claimed_by='seed-worker', refs=JSON_SET(refs,'$.job_id','seed-job') WHERE id=?`, state, x.ID)
+	case s.dialect == mysqlDialect:
+		mysqlSetupExec(t, s, `UPDATE tasks SET state=? WHERE id=?`, state, x.ID)
+	case withLinkage:
 		_, err = pool.Exec(ctx, `UPDATE tasks SET state=$2, claimed_by='seed-worker', refs=refs||'{"job_id":"seed-job"}'::jsonb WHERE id=$1`, x.ID, state)
-	} else {
+	default:
 		_, err = pool.Exec(ctx, `UPDATE tasks SET state=$2 WHERE id=$1`, x.ID, state)
 	}
 	if err != nil {
@@ -58,9 +64,9 @@ func stateOf(t *testing.T, s *Store, id int64) Task {
 // state, every other pair is a conflict that leaves the task untouched, and a
 // settled task leaves only through reopen, or merged to completed with evidence.
 func TestEveryManualTransitionEdge(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	other := flowTask(t, s, pool, "implement", "backlog", false)
+	other := flowTask(t, s, nil, "implement", "backlog", false)
 	for _, from := range TaskStates() {
 		for _, to := range TaskStates() {
 			if from == to {
@@ -68,7 +74,7 @@ func TestEveryManualTransitionEdge(t *testing.T) {
 			}
 			from, to := from, to
 			t.Run(from+"_to_"+to, func(t *testing.T) {
-				x := flowTask(t, s, pool, "implement", from, true)
+				x := flowTask(t, s, nil, "implement", from, true)
 				in := TransitionInput{To: to, By: "tester", Note: "why"}
 				if to == StateCompleted {
 					in.Evidence = "hk:doc research/x"
@@ -102,10 +108,10 @@ func TestEveryManualTransitionEdge(t *testing.T) {
 }
 
 func TestReopenReturnsToUnstarted(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	for _, from := range []string{"merged", "deployed", "dropped", "icebox"} {
-		x := flowTask(t, s, pool, "fix", from, true)
+		x := flowTask(t, s, nil, "fix", from, true)
 		got, err := s.ReopenTask(ctx, x.ID, "tester", "reverted")
 		if err != nil {
 			t.Fatalf("reopen %s: %v", from, err)
@@ -115,58 +121,50 @@ func TestReopenReturnsToUnstarted(t *testing.T) {
 		}
 	}
 	for _, from := range []string{"backlog", "unstarted", "developing", "triage"} {
-		x := flowTask(t, s, pool, "fix", from, true)
+		x := flowTask(t, s, nil, "fix", from, true)
 		if _, err := s.ReopenTask(ctx, x.ID, "tester", "reason"); !errors.Is(err, ErrTaskConflict) {
 			t.Fatalf("reopen %s: err=%v, want ErrTaskConflict", from, err)
 		}
 	}
 	// A duplicate reopens too, and leaving duplicate archives its relation.
-	target := flowTask(t, s, pool, "fix", "backlog", false)
-	dup := flowTask(t, s, pool, "fix", "backlog", false)
+	target := flowTask(t, s, nil, "fix", "backlog", false)
+	dup := flowTask(t, s, nil, "fix", "backlog", false)
 	if _, err := s.TransitionTaskWith(ctx, dup.ID, TransitionInput{To: "duplicate", By: "tester", Note: "same", DuplicateOf: target.ID}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ReopenTask(ctx, dup.ID, "tester", "not a duplicate after all"); err != nil {
 		t.Fatal(err)
 	}
-	if live, err := hasLiveRelationTx(ctx, pgQuerier{pool}, dup.ID, RelationDuplicateOf); err != nil || live {
+	if live, err := hasLiveRelationTx(ctx, s.db(), dup.ID, RelationDuplicateOf); err != nil || live {
 		t.Fatalf("duplicate_of still live after reopen: live=%t err=%v", live, err)
 	}
 }
 
 func TestTriageGate(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	// Priority above 0 is required.
-	x := flowTask(t, s, pool, "implement", "triage", false)
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET priority=0 WHERE id=$1`, x.ID); err != nil {
-		t.Fatal(err)
-	}
+	x := flowTask(t, s, nil, "implement", "triage", false)
+	mysqlSetupExec(t, s, `UPDATE tasks SET priority=0 WHERE id=?`, x.ID)
 	for _, to := range []string{"backlog", "unstarted"} {
 		if _, err := s.TransitionTask(ctx, x.ID, to, "tester", "", nil, ""); !errors.Is(err, ErrTriageGate) {
 			t.Fatalf("priority 0 -> %s: err=%v, want ErrTriageGate", to, err)
 		}
 	}
 	// A project is required.
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET priority=3, project=NULL WHERE id=$1`, x.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET priority=3, project=NULL WHERE id=?`, x.ID)
 	if _, err := s.TransitionTask(ctx, x.ID, "backlog", "tester", "", nil, ""); !errors.Is(err, ErrTriageGate) {
 		t.Fatalf("no project: err=%v, want ErrTriageGate", err)
 	}
 	// With both, the exit works and records triaged_at.
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET project=$2 WHERE id=$1`, x.ID, testProjectName); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET project=? WHERE id=?`, testProjectName, x.ID)
 	got, err := s.TransitionTask(ctx, x.ID, "unstarted", "tester", "accepted", nil, "")
 	if err != nil || got.State != StateUnstarted || got.TriagedAt == nil {
 		t.Fatalf("gate open: %+v err=%v", got, err)
 	}
 	// Declining needs only a reason.
-	y := flowTask(t, s, pool, "implement", "triage", false)
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET priority=0, project=NULL WHERE id=$1`, y.ID); err != nil {
-		t.Fatal(err)
-	}
+	y := flowTask(t, s, nil, "implement", "triage", false)
+	mysqlSetupExec(t, s, `UPDATE tasks SET priority=0, project=NULL WHERE id=?`, y.ID)
 	if _, err := s.TransitionTask(ctx, y.ID, "dropped", "tester", "", nil, ""); err == nil {
 		t.Fatal("declining without a reason must be refused")
 	}
@@ -174,7 +172,7 @@ func TestTriageGate(t *testing.T) {
 		t.Fatalf("decline: %+v err=%v", got, err)
 	}
 	// There is no edge from triage to a started state.
-	z := flowTask(t, s, pool, "implement", "triage", true)
+	z := flowTask(t, s, nil, "implement", "triage", true)
 	for _, to := range []string{"researching", "developing", "reviewing", "merged"} {
 		if _, err := s.TransitionTask(ctx, z.ID, to, "tester", "x", nil, "no job"); !errors.Is(err, ErrTaskConflict) {
 			t.Fatalf("triage -> %s: err=%v, want ErrTaskConflict", to, err)
@@ -183,10 +181,10 @@ func TestTriageGate(t *testing.T) {
 }
 
 func TestEnteringStartedNeedsLinkage(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	for _, to := range []string{"researching", "developing"} {
-		x := flowTask(t, s, pool, "implement", "unstarted", false)
+		x := flowTask(t, s, nil, "implement", "unstarted", false)
 		if _, err := s.TransitionTask(ctx, x.ID, to, "tester", "start", nil, ""); !errors.Is(err, ErrTaskJobRequired) {
 			t.Fatalf("%s without linkage: err=%v, want ErrTaskJobRequired", to, err)
 		}
@@ -204,7 +202,7 @@ func TestEnteringStartedNeedsLinkage(t *testing.T) {
 	}
 	// With claimant and job already on the row the entry is free, and so are
 	// moves within started.
-	linked := flowTask(t, s, pool, "implement", "backlog", true)
+	linked := flowTask(t, s, nil, "implement", "backlog", true)
 	if got, err := s.TransitionTask(ctx, linked.ID, "developing", "tester", "go", nil, ""); err != nil || got.State != StateDeveloping {
 		t.Fatalf("linked entry: %+v err=%v", got, err)
 	}
@@ -214,13 +212,13 @@ func TestEnteringStartedNeedsLinkage(t *testing.T) {
 }
 
 func TestNoManualEdgeEntersDeployed(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	for _, from := range TaskStates() {
 		if from == "deployed" {
 			continue
 		}
-		x := flowTask(t, s, pool, "implement", from, true)
+		x := flowTask(t, s, nil, "implement", from, true)
 		if _, err := s.TransitionTask(ctx, x.ID, "deployed", "tester", "ship it", nil, "x"); !errors.Is(err, ErrTaskConflict) {
 			t.Fatalf("%s -> deployed: err=%v, want ErrTaskConflict", from, err)
 		}
@@ -228,9 +226,9 @@ func TestNoManualEdgeEntersDeployed(t *testing.T) {
 }
 
 func TestReviewingToMergedStoresPR(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	x := flowTask(t, s, pool, "implement", "reviewing", true)
+	x := flowTask(t, s, nil, "implement", "reviewing", true)
 	pr := "https://github.com/example/project/pull/42"
 	got, err := s.TransitionTask(ctx, x.ID, "merged", "tester", "merged by hand", &TaskRefs{PR: pr}, "")
 	if err != nil || got.State != StateMerged || got.Refs.PR != pr || got.CompletedAt == nil {
@@ -240,13 +238,13 @@ func TestReviewingToMergedStoresPR(t *testing.T) {
 		t.Fatalf("persisted: %+v", reread)
 	}
 	// A task with no PR can still complete.
-	y := flowTask(t, s, pool, "implement", "reviewing", true)
+	y := flowTask(t, s, nil, "implement", "reviewing", true)
 	if got, err := s.TransitionTask(ctx, y.ID, "merged", "tester", "no PR", nil, ""); err != nil || got.State != StateMerged || got.Refs.PR != "" {
 		t.Fatalf("merge without PR: %+v err=%v", got, err)
 	}
 	// merged is not reachable from researching or developing.
 	for _, from := range []string{"researching", "developing"} {
-		z := flowTask(t, s, pool, "implement", from, true)
+		z := flowTask(t, s, nil, "implement", from, true)
 		if _, err := s.TransitionTask(ctx, z.ID, "merged", "tester", "skip", nil, ""); !errors.Is(err, ErrTaskConflict) {
 			t.Fatalf("%s -> merged: err=%v, want ErrTaskConflict", from, err)
 		}
@@ -254,11 +252,11 @@ func TestReviewingToMergedStoresPR(t *testing.T) {
 }
 
 func TestClaimSetsSubstateFromKind(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	for _, state := range []string{"backlog", "unstarted"} {
 		for kind, want := range map[string]string{"implement": "developing", "fix": "developing", "ops": "developing", "verify": "researching", "research": "researching", "decide": "researching"} {
-			x := flowTask(t, s, pool, kind, state, false)
+			x := flowTask(t, s, nil, kind, state, false)
 			got, err := s.ClaimTask(ctx, x.ID, "worker-1", "job-"+kind+"-"+state, "")
 			if err != nil {
 				t.Fatalf("claim %s/%s: %v", state, kind, err)
@@ -277,13 +275,13 @@ func TestClaimSetsSubstateFromKind(t *testing.T) {
 		}
 	}
 	// A bare claim still needs a job id or a no-job reason.
-	bare := flowTask(t, s, pool, "implement", "backlog", false)
+	bare := flowTask(t, s, nil, "implement", "backlog", false)
 	if _, err := s.ClaimTask(ctx, bare.ID, "worker-1", "", ""); !errors.Is(err, ErrTaskJobRequired) {
 		t.Fatalf("bare claim: err=%v, want ErrTaskJobRequired", err)
 	}
 	// Only backlog and unstarted are claimable.
 	for _, state := range []string{"triage", "researching", "developing", "reviewing", "merged", "deployed", "dropped", "duplicate", "icebox"} {
-		x := flowTask(t, s, pool, "implement", state, false)
+		x := flowTask(t, s, nil, "implement", state, false)
 		if _, err := s.ClaimTask(ctx, x.ID, "worker-2", "job-other-"+state, ""); !errors.Is(err, ErrTaskConflict) {
 			t.Fatalf("claim of %s: err=%v, want ErrTaskConflict", state, err)
 		}
@@ -291,9 +289,9 @@ func TestClaimSetsSubstateFromKind(t *testing.T) {
 }
 
 func TestAwaitingDecisionFlag(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	x := flowTask(t, s, pool, "implement", "developing", true)
+	x := flowTask(t, s, nil, "implement", "developing", true)
 	// Setting it requires a question.
 	if _, err := s.TransitionTask(ctx, x.ID, "needs_decision", "tester", "  ", nil, ""); err == nil {
 		t.Fatal("needs_decision without a question must be refused")
@@ -312,7 +310,7 @@ func TestAwaitingDecisionFlag(t *testing.T) {
 	if _, err := s.TransitionTask(ctx, x.ID, "reviewing", "tester", "pr", nil, ""); !errors.Is(err, ErrTaskConflict) {
 		t.Fatalf("flagged developing -> reviewing: err=%v, want ErrTaskConflict", err)
 	}
-	backlog := flowTask(t, s, pool, "implement", "backlog", false)
+	backlog := flowTask(t, s, nil, "implement", "backlog", false)
 	if _, err := s.TransitionTask(ctx, backlog.ID, "needs_decision", "tester", "which?", nil, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -338,7 +336,7 @@ func TestAwaitingDecisionFlag(t *testing.T) {
 		t.Fatalf("claim after the answer: %+v err=%v", got, err)
 	}
 	// Parking a flagged task clears the flag.
-	parked := flowTask(t, s, pool, "implement", "unstarted", true)
+	parked := flowTask(t, s, nil, "implement", "unstarted", true)
 	if _, err := s.TransitionTask(ctx, parked.ID, "needs_decision", "tester", "park?", nil, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -346,7 +344,7 @@ func TestAwaitingDecisionFlag(t *testing.T) {
 		t.Fatalf("park: %+v err=%v", got, err)
 	}
 	// A settled task cannot start waiting.
-	merged := flowTask(t, s, pool, "implement", "merged", true)
+	merged := flowTask(t, s, nil, "implement", "merged", true)
 	if _, err := s.TransitionTask(ctx, merged.ID, "needs_decision", "tester", "q", nil, ""); !errors.Is(err, ErrTaskConflict) {
 		t.Fatalf("flag on a merged task: err=%v, want ErrTaskConflict", err)
 	}
@@ -354,12 +352,12 @@ func TestAwaitingDecisionFlag(t *testing.T) {
 
 // TestOldNamesOnInput is the "Old names on input" table at the store.
 func TestOldNamesOnInput(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	// in_progress and claimed: the spawn rule's sub-state.
 	for kind, want := range map[string]string{"implement": "developing", "verify": "researching"} {
 		for _, old := range []string{"in_progress", "claimed"} {
-			x := flowTask(t, s, pool, kind, "backlog", false)
+			x := flowTask(t, s, nil, kind, "backlog", false)
 			got, err := s.TransitionTask(ctx, x.ID, old, "tester", "start", nil, "by hand")
 			if err != nil || got.State != want {
 				t.Fatalf("%s on %s task: %+v err=%v, want %s", old, kind, got, err, want)
@@ -372,24 +370,24 @@ func TestOldNamesOnInput(t *testing.T) {
 		}
 	}
 	// in_progress out of review is the fix-needed edge.
-	rv := flowTask(t, s, pool, "implement", "reviewing", true)
+	rv := flowTask(t, s, nil, "implement", "reviewing", true)
 	if got, err := s.TransitionTask(ctx, rv.ID, "in_progress", "tester", "fix needed", nil, ""); err != nil || got.State != StateDeveloping {
 		t.Fatalf("in_progress from reviewing: %+v err=%v", got, err)
 	}
 	// verifying and join: reviewing.
 	for _, old := range []string{"verifying", "join"} {
-		x := flowTask(t, s, pool, "implement", "developing", true)
+		x := flowTask(t, s, nil, "implement", "developing", true)
 		if got, err := s.TransitionTask(ctx, x.ID, old, "tester", "pr", nil, ""); err != nil || got.State != StateReviewing {
 			t.Fatalf("%s: %+v err=%v", old, got, err)
 		}
 	}
 	// hold: icebox.
-	hold := flowTask(t, s, pool, "implement", "backlog", false)
+	hold := flowTask(t, s, nil, "implement", "backlog", false)
 	if got, err := s.TransitionTask(ctx, hold.ID, "hold", "tester", "park", nil, ""); err != nil || got.State != StateIcebox {
 		t.Fatalf("hold: %+v err=%v", got, err)
 	}
 	// reopened: the reopen path (reason required, settled source).
-	done := flowTask(t, s, pool, "implement", "merged", true)
+	done := flowTask(t, s, nil, "implement", "merged", true)
 	if _, err := s.TransitionTask(ctx, done.ID, "reopened", "tester", "", nil, ""); err == nil {
 		t.Fatal("reopened without a reason must be refused")
 	}
@@ -404,7 +402,7 @@ func TestOldNamesOnInput(t *testing.T) {
 
 // TestOldNamesInFilters covers list and export: old names select what they map to.
 func TestOldNamesInFilters(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	lane := relaneLane(t, "filter")
 	mk := func(state string, flagged bool) int64 {
@@ -413,9 +411,7 @@ func TestOldNamesInFilters(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, `UPDATE tasks SET state=$2, awaiting_decision=$3 WHERE id=$1`, x.ID, state, flagged); err != nil {
-			t.Fatal(err)
-		}
+		mysqlSetupExec(t, s, `UPDATE tasks SET state=?, awaiting_decision=? WHERE id=?`, state, flagged, x.ID)
 		return x.ID
 	}
 	ids := map[string]int64{"researching": mk("researching", false), "developing": mk("developing", false), "reviewing": mk("reviewing", false), "icebox": mk("icebox", false), "unstarted": mk("unstarted", false), "flagged": mk("backlog", true)}
@@ -471,9 +467,9 @@ func TestOldNamesInFilters(t *testing.T) {
 }
 
 func TestLifecycleTimestamps(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	x := flowTask(t, s, pool, "implement", "backlog", false)
+	x := flowTask(t, s, nil, "implement", "backlog", false)
 	if x.StartedAt != nil || x.CompletedAt != nil || x.CanceledAt != nil {
 		t.Fatalf("fresh task: %+v", x)
 	}

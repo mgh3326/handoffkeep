@@ -12,38 +12,35 @@ import (
 )
 
 func TestTaskClosureMigration(t *testing.T) {
-	s := schemaStore(t, "task_closure")
-	var version int
-	if err := s.pool.QueryRow(t.Context(), `SELECT max(version) FROM schema_version`).Scan(&version); err != nil || version != SchemaVersion {
-		t.Fatalf("version=%d err=%v", version, err)
+	s := mysqlSchemaStore(t)
+	// MySQL has no integer schema version: the schema is current when the
+	// ledger records every registered migration.
+	for _, m := range mysqlMigrations {
+		var applied bool
+		if err := s.db().QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE id=?)`, m.id).Scan(&applied); err != nil || !applied {
+			t.Fatalf("migration %s registered=%t err=%v", m.id, applied, err)
+		}
 	}
+	// The closure constraint arrives with the tasks migration on MySQL.
 	var applied bool
-	if err := s.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE id=$1)`, taskClosureMigrationID).Scan(&applied); err != nil || !applied {
+	if err := s.db().QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE id=?)`, "20261118-mysql-tasks").Scan(&applied); err != nil || !applied {
 		t.Fatalf("closure migration registered=%t err=%v", applied, err)
 	}
-	var activityColumn bool
-	if err := s.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='tasks' AND column_name='last_activity_at')`).Scan(&activityColumn); err != nil || !activityColumn {
-		t.Fatalf("last activity migration applied=%t err=%v", activityColumn, err)
-	}
-	var jobContextColumn bool
-	if err := s.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='jobs' AND column_name='harness')`).Scan(&jobContextColumn); err != nil || !jobContextColumn {
-		t.Fatalf("job context migration applied=%t err=%v", jobContextColumn, err)
-	}
-	var denialColumn bool
-	if err := s.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='decision_answer_attempts' AND column_name='denies_attempt_id')`).Scan(&denialColumn); err != nil || !denialColumn {
-		t.Fatalf("decision denial migration applied=%t err=%v", denialColumn, err)
-	}
-	var sessionColumn bool
-	if err := s.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='decision_answer_attempts' AND column_name='operator_quote')`).Scan(&sessionColumn); err != nil || !sessionColumn {
-		t.Fatalf("decision session migration applied=%t err=%v", sessionColumn, err)
-	}
-	var reviewColumn bool
-	if err := s.pool.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='change_checks' AND column_name='delivery_id')`).Scan(&reviewColumn); err != nil || !reviewColumn {
-		t.Fatalf("review history migration applied=%t err=%v", reviewColumn, err)
+	for _, column := range []struct{ what, table, name string }{
+		{"last activity", "tasks", "last_activity_at"},
+		{"job context", "jobs", "harness"},
+		{"decision denial", "decision_answer_attempts", "denies_attempt_id"},
+		{"decision session", "decision_answer_attempts", "operator_quote"},
+		{"review history", "change_checks", "delivery_id"},
+	} {
+		var exists bool
+		if err := s.db().QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name=? AND column_name=?)`, column.table, column.name).Scan(&exists); err != nil || !exists {
+			t.Fatalf("%s migration applied=%t err=%v", column.what, exists, err)
+		}
 	}
 	for _, table := range []string{"task_origins", "changes", "decision_resolutions", "decision_deliveries", "verifications", "dots_results", "change_checks", "change_threads", "change_findings"} {
 		var exists bool
-		if err := s.pool.QueryRow(t.Context(), `SELECT to_regclass($1) IS NOT NULL`, table).Scan(&exists); err != nil || !exists {
+		if err := s.db().QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?)`, table).Scan(&exists); err != nil || !exists {
 			t.Fatalf("preceding table %s exists=%t err=%v", table, exists, err)
 		}
 	}
@@ -51,22 +48,20 @@ func TestTaskClosureMigration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET state='completed' WHERE id=$1`, x.ID); err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.pool.Exec(t.Context(), `UPDATE tasks SET refs='{"closure":{"type":"bogus","evidence":"x"}}' WHERE id=$1`, x.ID)
-	var pgerr *pgconn.PgError
-	if !errors.As(err, &pgerr) || pgerr.Code != "23514" {
+	mysqlSetupExec(t, s, `UPDATE tasks SET state='completed' WHERE id=?`, x.ID)
+	// The refused statement writes nothing, so it needs no setup bypass.
+	_, err = s.db().Exec(t.Context(), `UPDATE tasks SET refs='{"closure":{"type":"bogus","evidence":"x"}}' WHERE id=?`, x.ID)
+	if !errors.Is(err, errCheckViolation) || !strings.Contains(err.Error(), "tasks_closure_check") {
 		t.Fatalf("constraint error=%v", err)
 	}
 }
 
 func TestCompletedKindGate(t *testing.T) {
-	s := schemaStore(t, "completed_kind")
+	s := mysqlSchemaStore(t)
 	for _, kind := range []string{"decide", "ops", "verify", "research", "implement", "fix"} {
 		for _, from := range []string{StateBacklog, StateUnstarted, StateResearching, StateDeveloping, StateReviewing} {
 			t.Run(kind+"/"+from, func(t *testing.T) {
-				x := flowTask(t, s, s.pool, kind, from, true)
+				x := flowTask(t, s, nil, kind, from, true)
 				got, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateCompleted, By: "tester", Evidence: "https://example.com/result"})
 				if err != nil || got.State != StateCompleted {
 					t.Fatalf("state=%s err=%v", got.State, err)
@@ -74,18 +69,16 @@ func TestCompletedKindGate(t *testing.T) {
 			})
 		}
 	}
-	x := flowTask(t, s, s.pool, "decide", StateResearching, true)
-	if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET awaiting_decision=true WHERE id=$1`, x.ID); err != nil {
-		t.Fatal(err)
-	}
+	x := flowTask(t, s, nil, "decide", StateResearching, true)
+	mysqlSetupExec(t, s, `UPDATE tasks SET awaiting_decision=true WHERE id=?`, x.ID)
 	if _, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateCompleted, By: "tester", Evidence: "https://example.com/result"}); !errors.Is(err, ErrTaskConflict) {
 		t.Fatalf("flagged err=%v", err)
 	}
 }
 
 func TestIceboxDropsWithClosure(t *testing.T) {
-	s := schemaStore(t, "icebox_drop")
-	x := flowTask(t, s, s.pool, "implement", StateIcebox, true)
+	s := mysqlSchemaStore(t)
+	x := flowTask(t, s, nil, "implement", StateIcebox, true)
 	got, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateDropped, By: "tester", Closure: "cancelled", Evidence: "https://example.com/r"})
 	if err != nil || got.State != StateDropped {
 		t.Fatalf("state=%s err=%v", got.State, err)
@@ -147,8 +140,8 @@ func TestTaskClosure(t *testing.T) {
 		}
 	}
 	t.Run("history", func(t *testing.T) {
-		s := schemaStore(t, "closure_history")
-		x := flowTask(t, s, s.pool, "decide", StateBacklog, false)
+		s := mysqlSchemaStore(t)
+		x := flowTask(t, s, nil, "decide", StateBacklog, false)
 		if _, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateCompleted, By: "tester", Evidence: "https://example.com/r", Refs: &TaskRefs{Closure: &TaskClosure{Type: "resolved", Evidence: "x"}}}); err == nil {
 			t.Fatal("refs patch accepted")
 		}
@@ -173,7 +166,7 @@ func TestTaskClosure(t *testing.T) {
 }
 
 func TestEveryCloseRecordsClosure(t *testing.T) {
-	s := schemaStore(t, "every_close")
+	s := mysqlSchemaStore(t)
 	check := func(t *testing.T, x Task, state, typ string) {
 		t.Helper()
 		if x.State != state || x.Refs.Closure == nil || x.Refs.Closure.Type != typ {
@@ -188,13 +181,13 @@ func TestEveryCloseRecordsClosure(t *testing.T) {
 		{"duplicate", "implement", StateBacklog, StateDuplicate, "superseded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			x := flowTask(t, s, s.pool, tc.kind, tc.from, true)
+			x := flowTask(t, s, nil, tc.kind, tc.from, true)
 			in := TransitionInput{To: tc.to, By: "tester", Note: "reason", Evidence: "https://example.com/r"}
 			if tc.name == "manual obsolete" {
 				in.Closure = "obsolete"
 			}
 			if tc.to == StateDuplicate {
-				in.DuplicateOf = flowTask(t, s, s.pool, "fix", StateBacklog, false).ID
+				in.DuplicateOf = flowTask(t, s, nil, "fix", StateBacklog, false).ID
 			}
 			got, err := s.TransitionTaskWith(t.Context(), x.ID, in)
 			if err != nil {
@@ -204,7 +197,7 @@ func TestEveryCloseRecordsClosure(t *testing.T) {
 		})
 	}
 	t.Run("mergewake merge and revert", func(t *testing.T) {
-		x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+		x := flowTask(t, s, nil, "implement", StateReviewing, true)
 		pr := testPR(503)
 		got := send(t, s, mergeEvent(x.ID, pr))
 		check(t, got.Task, StateMerged, "resolved")
@@ -215,18 +208,16 @@ func TestEveryCloseRecordsClosure(t *testing.T) {
 	})
 	for _, tc := range []struct{ name, second, want string }{{"all completed", StateCompleted, StateCompleted}, {"mixed", StateMerged, StateMerged}} {
 		t.Run("auto close "+tc.name, func(t *testing.T) {
-			parent := flowTask(t, s, s.pool, "ops", StateBacklog, false)
-			a := flowTask(t, s, s.pool, "decide", StateBacklog, false)
-			b := flowTask(t, s, s.pool, "ops", StateBacklog, false)
+			parent := flowTask(t, s, nil, "ops", StateBacklog, false)
+			a := flowTask(t, s, nil, "decide", StateBacklog, false)
+			b := flowTask(t, s, nil, "ops", StateBacklog, false)
 			setParent(t, s, a, parent)
 			setParent(t, s, b, parent)
 			if _, err := s.TransitionTaskWith(t.Context(), a.ID, TransitionInput{To: StateCompleted, By: "tester", Evidence: "hk:doc research/x"}); err != nil {
 				t.Fatal(err)
 			}
 			if tc.second == StateMerged {
-				if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET state='reviewing' WHERE id=$1`, b.ID); err != nil {
-					t.Fatal(err)
-				}
+				mysqlSetupExec(t, s, `UPDATE tasks SET state='reviewing' WHERE id=?`, b.ID)
 			}
 			if _, err := s.TransitionTaskWith(t.Context(), b.ID, TransitionInput{To: tc.second, By: "tester", Evidence: "https://example.com/r"}); err != nil {
 				t.Fatal(err)
@@ -283,11 +274,11 @@ func TestEveryCloseRecordsClosure(t *testing.T) {
 }
 
 func TestAutoCloseCompletedParentKinds(t *testing.T) {
-	s := schemaStore(t, "auto_close_completed_kind")
+	s := mysqlSchemaStore(t)
 	for _, kind := range []string{"decide", "ops", "verify", "research", "implement", "fix"} {
 		t.Run(kind, func(t *testing.T) {
-			parent := flowTask(t, s, s.pool, kind, StateBacklog, false)
-			child := flowTask(t, s, s.pool, "decide", StateBacklog, false)
+			parent := flowTask(t, s, nil, kind, StateBacklog, false)
+			child := flowTask(t, s, nil, "decide", StateBacklog, false)
 			setParent(t, s, child, parent)
 			closed, err := s.TransitionTaskWith(t.Context(), child.ID, TransitionInput{To: StateCompleted, By: "tester", Evidence: "hk:doc research/x"})
 			if err != nil || closed.State != StateCompleted {
@@ -310,9 +301,9 @@ func TestAutoCloseCompletedParentKinds(t *testing.T) {
 		})
 	}
 	t.Run("implement with merged child", func(t *testing.T) {
-		parent := flowTask(t, s, s.pool, "implement", StateBacklog, false)
-		a := flowTask(t, s, s.pool, "decide", StateBacklog, false)
-		b := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+		parent := flowTask(t, s, nil, "implement", StateBacklog, false)
+		a := flowTask(t, s, nil, "decide", StateBacklog, false)
+		b := flowTask(t, s, nil, "implement", StateReviewing, true)
 		setParent(t, s, a, parent)
 		setParent(t, s, b, parent)
 		if _, err := s.TransitionTaskWith(t.Context(), a.ID, TransitionInput{To: StateCompleted, By: "tester", Evidence: "hk:doc research/x"}); err != nil {
@@ -328,18 +319,16 @@ func TestAutoCloseCompletedParentKinds(t *testing.T) {
 }
 
 func TestAutoCloseAwaitingDecisionParent(t *testing.T) {
-	s := schemaStore(t, "auto_close_awaiting")
+	s := mysqlSchemaStore(t)
 	for _, target := range []string{StateCompleted, StateMerged, StateDeployed} {
 		t.Run(target, func(t *testing.T) {
-			parent := flowTask(t, s, s.pool, "decide", StateResearching, true)
-			if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET awaiting_decision=true WHERE id=$1`, parent.ID); err != nil {
-				t.Fatal(err)
-			}
-			child := flowTask(t, s, s.pool, "decide", StateBacklog, false)
+			parent := flowTask(t, s, nil, "decide", StateResearching, true)
+			mysqlSetupExec(t, s, `UPDATE tasks SET awaiting_decision=true WHERE id=?`, parent.ID)
+			child := flowTask(t, s, nil, "decide", StateBacklog, false)
 			setParent(t, s, child, parent)
 			to := StateCompleted
 			if target == StateMerged {
-				last := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+				last := flowTask(t, s, nil, "implement", StateReviewing, true)
 				setParent(t, s, last, parent)
 				if _, err := s.TransitionTaskWith(t.Context(), child.ID, TransitionInput{To: StateCompleted, By: "tester", Evidence: "hk:doc research/x"}); err != nil {
 					t.Fatal(err)
@@ -347,7 +336,7 @@ func TestAutoCloseAwaitingDecisionParent(t *testing.T) {
 				child = last
 				to = StateMerged
 			} else if target == StateDeployed {
-				deployed := flowTask(t, s, s.pool, "implement", StateDeployed, true)
+				deployed := flowTask(t, s, nil, "implement", StateDeployed, true)
 				setParent(t, s, deployed, parent)
 				to = StateDropped
 			}
@@ -366,6 +355,7 @@ func TestAutoCloseAwaitingDecisionParent(t *testing.T) {
 	}
 }
 
+// PostgreSQL only, removed with slice 8 of hk 12353.
 func TestTaskClosureMigrationLockTimeout(t *testing.T) {
 	s := schemaStore(t, "closure_lock")
 	ctx := t.Context()

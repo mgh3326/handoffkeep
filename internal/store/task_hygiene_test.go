@@ -7,38 +7,32 @@ import (
 )
 
 func TestTaskHygieneSweep(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 
 	// 1. Set up a task whose merged PR is held, then unheld so it is mechanical:
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	x := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	first, second := testPR(9501), testPR(9502)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: first, TaskID: x.ID})
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: second, TaskID: x.ID})
 	if res := send(t, s, mergeEvent(x.ID, first)); res.Applied {
 		t.Fatalf("first merge applied: %+v", res)
 	}
-	if _, err := pool.Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=9502`); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=9502`)
 
 	// 2. Set up a parent whose sub-tasks have all settled and unheld:
-	parent := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	child := flowTask(t, s, pool, "implement", StateReviewing, true)
+	parent := flowTask(t, s, nil, "implement", StateDeveloping, true)
+	child := flowTask(t, s, nil, "implement", StateReviewing, true)
 	setParent(t, s, child, parent)
 	open := testPR(9503)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: open, TaskID: parent.ID})
 	if res := send(t, s, mergeEvent(child.ID, testPR(9504))); !res.Applied {
 		t.Fatalf("child merge %+v", res)
 	}
-	if _, err := pool.Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=9503`); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=9503`)
 
 	// 3. Set up a settled task with an open decision request:
-	settled := flowTask(t, s, pool, "implement", StateMerged, false)
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET refs=refs||jsonb_build_object('decision_request',jsonb_build_object('id',$2::text,'status','open')) WHERE id=$1`, settled.ID, fmt.Sprintf("dr-%d-1", settled.ID)); err != nil {
-		t.Fatal(err)
-	}
+	settled := flowTask(t, s, nil, "implement", StateMerged, false)
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(refs,'$.decision_request',JSON_OBJECT('id',?,'status','open')) WHERE id=?`, fmt.Sprintf("dr-%d-1", settled.ID), settled.ID)
 
 	now := time.Now().UTC()
 
@@ -103,22 +97,20 @@ func TestTaskHygieneSweep(t *testing.T) {
 }
 
 func TestTaskHygieneAutoCloseParentOff(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	s.SetAutoCloseParent(false)
 	defer s.SetAutoCloseParent(true)
 
 	// Set up a parent whose sub-tasks have all settled and unheld
-	parent := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	child := flowTask(t, s, pool, "implement", StateReviewing, true)
+	parent := flowTask(t, s, nil, "implement", StateDeveloping, true)
+	child := flowTask(t, s, nil, "implement", StateReviewing, true)
 	setParent(t, s, child, parent)
 	open := testPR(9601)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: open, TaskID: parent.ID})
 	if res := send(t, s, mergeEvent(child.ID, testPR(9602))); !res.Applied {
 		t.Fatalf("child merge %+v", res)
 	}
-	if _, err := pool.Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=9601`); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=9601`)
 
 	now := time.Now().UTC()
 
@@ -156,27 +148,19 @@ func TestTaskHygieneAutoCloseParentOff(t *testing.T) {
 }
 
 func TestTaskHygieneProjectScope(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 
-	p1Task := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	p2Task := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	p1Task := flowTask(t, s, nil, "implement", StateDeveloping, true)
+	p2Task := flowTask(t, s, nil, "implement", StateDeveloping, true)
 
 	proj1 := "proj-one"
 	proj2 := "proj-two"
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET project=$1 WHERE id=$2`, proj1, p1Task.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET project=$1 WHERE id=$2`, proj2, p2Task.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET project=? WHERE id=?`, proj1, p1Task.ID)
+	mysqlSetupExec(t, s, `UPDATE tasks SET project=? WHERE id=?`, proj2, p2Task.ID)
 
 	// Settled open decisions on both
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET state='merged', refs=refs||jsonb_build_object('decision_request',jsonb_build_object('id',$2::text,'status','open')) WHERE id=$1`, p1Task.ID, fmt.Sprintf("dr-%d-1", p1Task.ID)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET state='merged', refs=refs||jsonb_build_object('decision_request',jsonb_build_object('id',$2::text,'status','open')) WHERE id=$1`, p2Task.ID, fmt.Sprintf("dr-%d-1", p2Task.ID)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state='merged', refs=JSON_SET(refs,'$.decision_request',JSON_OBJECT('id',?,'status','open')) WHERE id=?`, fmt.Sprintf("dr-%d-1", p1Task.ID), p1Task.ID)
+	mysqlSetupExec(t, s, `UPDATE tasks SET state='merged', refs=JSON_SET(refs,'$.decision_request',JSON_OBJECT('id',?,'status','open')) WHERE id=?`, fmt.Sprintf("dr-%d-1", p2Task.ID), p2Task.ID)
 
 	now := time.Now().UTC()
 	rep, err := s.TaskHygiene(t.Context(), now, proj1, true)

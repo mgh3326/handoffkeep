@@ -11,18 +11,14 @@ import (
 	"testing"
 )
 
-// The tasks area's behaviour tests run on both dialects: a case is a function
-// of a freshly migrated Store that uses only the store's public methods and no
-// dialect-specific SQL (fixtures included). A case registers itself from init()
-// in its own file, so areas and PRs never edit a shared list. A case's area is
-// the part of its name before the first "/", or its whole name when it has no
-// "/".
+// The tasks area's behaviour tests run on MySQL: a case is a function of a
+// freshly migrated Store. A case registers itself from init() in its own file,
+// so areas and PRs never edit a shared list. A case's area is the part of its
+// name before the first "/", or its whole name when it has no "/".
 //
-// Each area has one top-level test per dialect, and the CI shard scripts deal
-// those tests across the shards: runTaskAreaPostgres runs an area here, and
-// runTaskAreaMySQL (tasks_area_mysql_test.go) runs it on MySQL.
-// TestTasksAreaEveryAreaHasTests fails, without a database, when an area has
-// no top-level test on one of the dialects.
+// Each area has one top-level test, and the CI shard scripts deal those tests
+// across the shards. TestTasksAreaEveryAreaHasTests fails, without a database,
+// when an area has no top-level test.
 type taskAreaCase struct {
 	name string
 	run  func(t *testing.T, s *Store)
@@ -58,20 +54,21 @@ func taskAreaCasesOf(t *testing.T, area string) []taskAreaCase {
 	return out
 }
 
-// runTaskAreaPostgres runs one area's cases on PostgreSQL, each on a fresh schema.
-func runTaskAreaPostgres(t *testing.T, area string) {
+// runTaskAreaMySQL runs one area's cases, each on its own migrated database.
+// The database lease also fails the test when a case left a sync_log row
+// without a sync_id.
+func runTaskAreaMySQL(t *testing.T, area string) {
 	for _, c := range taskAreaCasesOf(t, area) {
-		t.Run(c.name, func(t *testing.T) { c.run(t, schemaStore(t, "tasks_area")) })
+		t.Run(c.name, func(t *testing.T) { c.run(t, mysqlSchemaStore(t)) })
 	}
 }
 
 // TestTasksAreaEveryAreaHasTests fails, without a database, for a registered
-// case whose area has no top-level test on one dialect. It reads the package's
-// test files, whatever their build tags, and looks for calls of the form
-// runTaskAreaPostgres(t, "<area>") or runTaskAreaMySQL(t, "<area>") made inside
-// a Test function.
+// case whose area has no top-level test. It reads the package's test files,
+// whatever their build tags, and looks for calls of the form
+// runTaskAreaMySQL(t, "<area>") made inside a Test function.
 func TestTasksAreaEveryAreaHasTests(t *testing.T) {
-	helpers := []string{"runTaskAreaPostgres", "runTaskAreaMySQL"}
+	helpers := []string{"runTaskAreaMySQL"}
 	covered := map[string]map[string]bool{}
 	for _, h := range helpers {
 		covered[h] = map[string]bool{}
@@ -130,37 +127,37 @@ func TestTasksAreaEveryAreaHasTests(t *testing.T) {
 	}
 }
 
-func TestTasksAreaPostgresTargetService(t *testing.T) { runTaskAreaPostgres(t, "TargetService") }
-func TestTasksAreaPostgresAttachments(t *testing.T)   { runTaskAreaPostgres(t, "attachments") }
-func TestTasksAreaPostgresChanges(t *testing.T)       { runTaskAreaPostgres(t, "changes") }
-func TestTasksAreaPostgresCheckRun(t *testing.T)      { runTaskAreaPostgres(t, "check-run") }
-func TestTasksAreaPostgresCloseRule(t *testing.T)     { runTaskAreaPostgres(t, "close_rule") }
-func TestTasksAreaPostgresComments(t *testing.T)      { runTaskAreaPostgres(t, "comments") }
-func TestTasksAreaPostgresCore(t *testing.T)          { runTaskAreaPostgres(t, "core") }
-func TestTasksAreaPostgresDecisions(t *testing.T)     { runTaskAreaPostgres(t, "decisions") }
-func TestTasksAreaPostgresDeploy(t *testing.T)        { runTaskAreaPostgres(t, "deploy") }
-func TestTasksAreaPostgresDocRefs(t *testing.T)       { runTaskAreaPostgres(t, "doc_refs") }
-func TestTasksAreaPostgresDocuments(t *testing.T)     { runTaskAreaPostgres(t, "documents") }
-func TestTasksAreaPostgresDots(t *testing.T)          { runTaskAreaPostgres(t, "dots") }
-func TestTasksAreaPostgresDrift(t *testing.T)         { runTaskAreaPostgres(t, "drift") }
-func TestTasksAreaPostgresFlow(t *testing.T)          { runTaskAreaPostgres(t, "flow") }
-func TestTasksAreaPostgresHierarchy(t *testing.T)     { runTaskAreaPostgres(t, "hierarchy") }
-func TestTasksAreaPostgresHygiene(t *testing.T)       { runTaskAreaPostgres(t, "hygiene") }
-func TestTasksAreaPostgresIntake(t *testing.T)        { runTaskAreaPostgres(t, "intake") }
-func TestTasksAreaPostgresLedger(t *testing.T)        { runTaskAreaPostgres(t, "ledger") }
-func TestTasksAreaPostgresOrders(t *testing.T)        { runTaskAreaPostgres(t, "orders") }
-func TestTasksAreaPostgresOrigins(t *testing.T)       { runTaskAreaPostgres(t, "origins") }
-func TestTasksAreaPostgresPlayroom(t *testing.T)      { runTaskAreaPostgres(t, "playroom") }
-func TestTasksAreaPostgresProject(t *testing.T)       { runTaskAreaPostgres(t, "project") }
-func TestTasksAreaPostgresReads(t *testing.T)         { runTaskAreaPostgres(t, "reads") }
-func TestTasksAreaPostgresReferencedAttachments(t *testing.T) {
-	runTaskAreaPostgres(t, "referenced-attachments")
+func TestMySQLTasksAreaTargetService(t *testing.T) { runTaskAreaMySQL(t, "TargetService") }
+func TestMySQLTasksAreaAttachments(t *testing.T)   { runTaskAreaMySQL(t, "attachments") }
+func TestMySQLTasksAreaChanges(t *testing.T)       { runTaskAreaMySQL(t, "changes") }
+func TestMySQLTasksAreaCheckRun(t *testing.T)      { runTaskAreaMySQL(t, "check-run") }
+func TestMySQLTasksAreaCloseRule(t *testing.T)     { runTaskAreaMySQL(t, "close_rule") }
+func TestMySQLTasksAreaComments(t *testing.T)      { runTaskAreaMySQL(t, "comments") }
+func TestMySQLTasksAreaCore(t *testing.T)          { runTaskAreaMySQL(t, "core") }
+func TestMySQLTasksAreaDecisions(t *testing.T)     { runTaskAreaMySQL(t, "decisions") }
+func TestMySQLTasksAreaDeploy(t *testing.T)        { runTaskAreaMySQL(t, "deploy") }
+func TestMySQLTasksAreaDocRefs(t *testing.T)       { runTaskAreaMySQL(t, "doc_refs") }
+func TestMySQLTasksAreaDocuments(t *testing.T)     { runTaskAreaMySQL(t, "documents") }
+func TestMySQLTasksAreaDots(t *testing.T)          { runTaskAreaMySQL(t, "dots") }
+func TestMySQLTasksAreaDrift(t *testing.T)         { runTaskAreaMySQL(t, "drift") }
+func TestMySQLTasksAreaFlow(t *testing.T)          { runTaskAreaMySQL(t, "flow") }
+func TestMySQLTasksAreaHierarchy(t *testing.T)     { runTaskAreaMySQL(t, "hierarchy") }
+func TestMySQLTasksAreaHygiene(t *testing.T)       { runTaskAreaMySQL(t, "hygiene") }
+func TestMySQLTasksAreaIntake(t *testing.T)        { runTaskAreaMySQL(t, "intake") }
+func TestMySQLTasksAreaLedger(t *testing.T)        { runTaskAreaMySQL(t, "ledger") }
+func TestMySQLTasksAreaOrders(t *testing.T)        { runTaskAreaMySQL(t, "orders") }
+func TestMySQLTasksAreaOrigins(t *testing.T)       { runTaskAreaMySQL(t, "origins") }
+func TestMySQLTasksAreaPlayroom(t *testing.T)      { runTaskAreaMySQL(t, "playroom") }
+func TestMySQLTasksAreaProject(t *testing.T)       { runTaskAreaMySQL(t, "project") }
+func TestMySQLTasksAreaReads(t *testing.T)         { runTaskAreaMySQL(t, "reads") }
+func TestMySQLTasksAreaReferencedAttachments(t *testing.T) {
+	runTaskAreaMySQL(t, "referenced-attachments")
 }
-func TestTasksAreaPostgresRelayJobs(t *testing.T)    { runTaskAreaPostgres(t, "relay-jobs") }
-func TestTasksAreaPostgresSourceEvents(t *testing.T) { runTaskAreaPostgres(t, "source_events") }
-func TestTasksAreaPostgresSpawn(t *testing.T)        { runTaskAreaPostgres(t, "spawn") }
-func TestTasksAreaPostgresTaskClose(t *testing.T)    { runTaskAreaPostgres(t, "task-close") }
-func TestTasksAreaPostgresTasks(t *testing.T)        { runTaskAreaPostgres(t, "tasks") }
-func TestTasksAreaPostgresThreads(t *testing.T)      { runTaskAreaPostgres(t, "threads") }
-func TestTasksAreaPostgresTranslations(t *testing.T) { runTaskAreaPostgres(t, "translations") }
-func TestTasksAreaPostgresWaits(t *testing.T)        { runTaskAreaPostgres(t, "waits") }
+func TestMySQLTasksAreaRelayJobs(t *testing.T)    { runTaskAreaMySQL(t, "relay-jobs") }
+func TestMySQLTasksAreaSourceEvents(t *testing.T) { runTaskAreaMySQL(t, "source_events") }
+func TestMySQLTasksAreaSpawn(t *testing.T)        { runTaskAreaMySQL(t, "spawn") }
+func TestMySQLTasksAreaTaskClose(t *testing.T)    { runTaskAreaMySQL(t, "task-close") }
+func TestMySQLTasksAreaTasks(t *testing.T)        { runTaskAreaMySQL(t, "tasks") }
+func TestMySQLTasksAreaThreads(t *testing.T)      { runTaskAreaMySQL(t, "threads") }
+func TestMySQLTasksAreaTranslations(t *testing.T) { runTaskAreaMySQL(t, "translations") }
+func TestMySQLTasksAreaWaits(t *testing.T)        { runTaskAreaMySQL(t, "waits") }

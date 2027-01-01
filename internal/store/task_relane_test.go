@@ -15,6 +15,12 @@ func relaneLane(t *testing.T, prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
 }
 
+// tasksSeedTaskRow is seedTaskRow on MySQL.
+func tasksSeedTaskRow(t *testing.T, s *Store, lane, title, state string) int64 {
+	t.Helper()
+	return mysqlSetupInsert(t, s, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES(?,?,'implement',?,'search-test',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`, lane, title, state)
+}
+
 func relaneTask(t *testing.T, s *Store, lane, title string) Task {
 	t.Helper()
 	x, err := s.CreateTask(context.Background(), Task{Lane: lane, Title: title, Kind: "implement", CreatedBy: "relane-test", Project: projectPtr(testProjectName)})
@@ -28,7 +34,7 @@ func relaneTask(t *testing.T, s *Store, lane, title string) Task {
 // priority, refs, claimant, parent lane, title, kind, body_doc — is asserted
 // unchanged, and the append-only event records actor, lanes, and reason.
 func TestRelaneTaskMovesLaneAndRecordsEvent(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	from, to := relaneLane(t, "relane-from"), relaneLane(t, "relane-to")
 	x, err := s.CreateTask(ctx, Task{
@@ -81,7 +87,7 @@ func TestRelaneTaskMovesLaneAndRecordsEvent(t *testing.T) {
 // Rerunning a batch relane is safe: same-lane is a successful no-op that
 // writes no event, so history is never falsified by retries.
 func TestRelaneTaskSameLaneIsNoop(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	x := relaneTask(t, s, relaneLane(t, "relane-same"), "already here")
 	moved, changed, err := s.RelaneTask(ctx, x.ID, x.Lane, "tester", "noop", false)
@@ -95,7 +101,7 @@ func TestRelaneTaskSameLaneIsNoop(t *testing.T) {
 }
 
 func TestRelaneTaskSerializesWithCommentInsertLock(t *testing.T) {
-	s := schemaStore(t, "relane_comment_lock")
+	s := mysqlSchemaStore(t)
 	task := relaneTask(t, s, relaneLane(t, "relane-lock"), "relane comment lock")
 	lockTx, release, err := s.begin(t.Context())
 	if err != nil {
@@ -135,7 +141,7 @@ func TestRelaneTaskSerializesWithCommentInsertLock(t *testing.T) {
 }
 
 func TestRelaneTaskDiscussionRecoveryAndNoop(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	from := relaneLane(t, "relane-discussion-from")
 	ordinary := relaneTask(t, s, from, "ordinary task")
@@ -165,12 +171,12 @@ func TestRelaneTaskDiscussionRecoveryAndNoop(t *testing.T) {
 // Terminal rows are immutable history: merged and dropped tasks refuse a
 // relane even with allow-new-lane, and neither lane nor events change.
 func TestRelaneTaskTerminalRejected(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	lane, to := relaneLane(t, "relane-term"), relaneLane(t, "relane-term-to")
 	relaneTask(t, s, to, "lane anchor")
 	for _, state := range []string{"merged", "dropped"} {
-		id := seedTaskRow(t, pool, lane, "closed "+state, state)
+		id := tasksSeedTaskRow(t, s, lane, "closed "+state, state)
 		for _, allow := range []bool{false, true} {
 			if _, _, err := s.RelaneTask(ctx, id, to, "tester", "move closed", allow); !errors.Is(err, ErrTaskTerminal) {
 				t.Fatalf("state=%s allow=%v err=%v, want task_terminal", state, allow, err)
@@ -186,7 +192,7 @@ func TestRelaneTaskTerminalRejected(t *testing.T) {
 // A mistyped lane is refused: the target must be a lane some current row
 // already uses, unless the caller opts into a new lane explicitly.
 func TestRelaneTaskUnknownLaneRejected(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	from := relaneLane(t, "relane-typo")
 	x := relaneTask(t, s, from, "typo probe")
@@ -215,9 +221,7 @@ func TestRelaneTaskUnknownLaneRejected(t *testing.T) {
 		t.Fatalf("parent-only lane changed=%v err=%v", changed, err)
 	}
 	relayOnly := relaneLane(t, "relane-relay-only")
-	if _, err := pool.Exec(ctx, `INSERT INTO relay_events(kind,job_id,owner_lane,received_at) VALUES('job.completed','j-1',$1,now())`, relayOnly); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO relay_events(kind,job_id,owner_lane,received_at) VALUES('job.completed','j-1',?,UTC_TIMESTAMP(6))`, relayOnly)
 	z := relaneTask(t, s, from, "relay lane target")
 	if _, changed, err := s.RelaneTask(ctx, z.ID, relayOnly, "tester", "known via relay", false); err != nil || !changed {
 		t.Fatalf("relay-only lane changed=%v err=%v", changed, err)
@@ -225,7 +229,7 @@ func TestRelaneTaskUnknownLaneRejected(t *testing.T) {
 }
 
 func TestRelaneTaskNotFoundAndValidation(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	lane, to := relaneLane(t, "relane-val"), relaneLane(t, "relane-val-to")
 	x := relaneTask(t, s, lane, "validation probe")
@@ -259,7 +263,7 @@ func TestRelaneTaskNotFoundAndValidation(t *testing.T) {
 // A lane named like a state is legal input, and must never read back as a
 // state transition: merged-task reporting is fed only by kind='transition'.
 func TestRelaneTaskStateNamedLaneNotATransition(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	relaneTask(t, s, "merged", "lane anchor")
 	x := relaneTask(t, s, relaneLane(t, "relane-real"), "looks like a merge")
@@ -287,7 +291,7 @@ func TestRelaneTaskStateNamedLaneNotATransition(t *testing.T) {
 // Relane and transition take the same row lock, so they serialize: a
 // concurrent pair on one task both commit, and the event order is lock order.
 func TestRelaneTaskConcurrentTransition(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	const n = 8
 	var wg sync.WaitGroup
@@ -345,10 +349,11 @@ func TestRelaneTaskConcurrentTransition(t *testing.T) {
 	}
 }
 
-// The append-only trigger covers relane rows like transition rows: UPDATE,
-// DELETE, and TRUNCATE all fail.
+// The append-only triggers cover relane rows like transition rows: UPDATE and
+// DELETE fail. MySQL has no TRUNCATE trigger (the application user lacks the
+// DROP privilege instead); TestRelaneTaskEventTruncateRefused keeps that check.
 func TestRelaneTaskEventAppendOnly(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	from, to := relaneLane(t, "relane-ao"), relaneLane(t, "relane-ao-to")
 	x := relaneTask(t, s, from, "append only")
@@ -357,12 +362,24 @@ func TestRelaneTaskEventAppendOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
-		`UPDATE task_events SET note='tampered' WHERE task_id=$1`,
-		`DELETE FROM task_events WHERE task_id=$1`,
+		`UPDATE task_events SET note='tampered' WHERE task_id=?`,
+		`DELETE FROM task_events WHERE task_id=?`,
 	} {
-		if _, err := pool.Exec(ctx, q, x.ID); err == nil || !strings.Contains(err.Error(), "append-only") {
+		if _, err := s.db().Exec(ctx, q, x.ID); err == nil || !strings.Contains(err.Error(), "append-only") {
 			t.Fatalf("%q err=%v, want append-only refusal", q, err)
 		}
+	}
+}
+
+// PostgreSQL only, removed with slice 8 of hk 12353.
+func TestRelaneTaskEventTruncateRefused(t *testing.T) {
+	s, pool := searchTestStore(t)
+	ctx := context.Background()
+	from, to := relaneLane(t, "relane-tr"), relaneLane(t, "relane-tr-to")
+	x := relaneTask(t, s, from, "truncate refused")
+	relaneTask(t, s, to, "anchor")
+	if _, _, err := s.RelaneTask(ctx, x.ID, to, "tester", "move", false); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `TRUNCATE task_events`); err == nil || !strings.Contains(err.Error(), "append-only") {
 		t.Fatalf("TRUNCATE err=%v, want append-only refusal", err)

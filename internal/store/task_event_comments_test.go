@@ -3,11 +3,39 @@ package store
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mgh3326/handoffkeep/internal/ytwrite"
 )
+
+// tasksYTCTask is ytcTask on MySQL.
+func tasksYTCTask(t *testing.T, s *Store, project string) int64 {
+	t.Helper()
+	now := time.Now().UTC()
+	return mysqlSetupInsert(t, s, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at,project)
+		VALUES('ytc-lane','ytc task','implement','backlog','test',?,?,?,?)`, now, now, now, project)
+}
+
+// tasksYTCOpFor is ytcOpFor on MySQL: the op linked to a comment, or ok false.
+func tasksYTCOpFor(t *testing.T, s *Store, commentID int64) (ytwrite.Op, bool) {
+	t.Helper()
+	var opID int64
+	if err := s.db().QueryRow(t.Context(), `SELECT op_id FROM yt_comment_write_links WHERE comment_id=?`, commentID).Scan(&opID); err != nil {
+		if errors.Is(err, ErrNoRows) {
+			return ytwrite.Op{}, false
+		}
+		t.Fatal(err)
+	}
+	op, err := s.YTWriteLedger().ByID(t.Context(), opID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return op, true
+}
 
 func eventComments(t *testing.T, s *Store, task int64) []TaskComment {
 	t.Helper()
@@ -19,10 +47,9 @@ func eventComments(t *testing.T, s *Store, task int64) []TaskComment {
 }
 
 func TestTaskEventCommentsAreIdempotentAndReachYouTrackComments(t *testing.T) {
-	s, pool := searchTestStore(t)
-	_ = pool
+	s := mysqlSchemaStore(t)
 	ytbMapped(t, s)
-	taskID := ytcTask(t, s, ytbProject)
+	taskID := tasksYTCTask(t, s, ytbProject)
 	ytbBind(t, s, ytbBinding(taskID))
 	s.SetYTCommentsMode(YTCommentsOn)
 	pr := testPR(4730)
@@ -33,7 +60,7 @@ func TestTaskEventCommentsAreIdempotentAndReachYouTrackComments(t *testing.T) {
 	if len(comments) != 1 || comments[0].Body != "PR #4730 opened: "+pr || comments[0].Author != YTCommentPrincipal {
 		t.Fatalf("opened comments: %+v", comments)
 	}
-	op, ok := ytcOpFor(t, s, comments[0].ID)
+	op, ok := tasksYTCOpFor(t, s, comments[0].ID)
 	if !ok || op.Kind != "comment_append" {
 		t.Fatalf("opened comment has no comments-kind op: %+v found=%v", op, ok)
 	}
@@ -57,8 +84,8 @@ func TestTaskEventCommentsAreIdempotentAndReachYouTrackComments(t *testing.T) {
 }
 
 func TestR12DeployEventCommentDeduplicatesByTaskAndSHA(t *testing.T) {
-	s, pool := searchTestStore(t)
-	task := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	task := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	pr := testPR(4731)
 	send(t, s, mergeEvent(task.ID, pr))
 	sha := strings.Repeat("a", 40)
@@ -76,8 +103,8 @@ func TestR12DeployEventCommentDeduplicatesByTaskAndSHA(t *testing.T) {
 }
 
 func TestDeployCommentWithoutHeadSHADeduplicatesAcrossServices(t *testing.T) {
-	s, pool := searchTestStore(t)
-	task := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	task := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	pr := testPR(4740)
 	send(t, s, mergeEvent(task.ID, pr))
 	put := func(key, service string) {
@@ -89,9 +116,7 @@ func TestDeployCommentWithoutHeadSHADeduplicatesAcrossServices(t *testing.T) {
 	}
 	mergeBack := func() {
 		t.Helper()
-		if _, err := pool.Exec(t.Context(), `UPDATE tasks SET state='merged' WHERE id=$1`, task.ID); err != nil {
-			t.Fatal(err)
-		}
+		mysqlSetupExec(t, s, `UPDATE tasks SET state='merged' WHERE id=?`, task.ID)
 	}
 	put("deploy/api/20261115T010000Z", "api")
 	comments := eventComments(t, s, task.ID)
@@ -112,13 +137,11 @@ func TestDeployCommentWithoutHeadSHADeduplicatesAcrossServices(t *testing.T) {
 }
 
 func TestAdoptedPRCommentsOrderMergeBeforeDeploy(t *testing.T) {
-	s, pool := searchTestStore(t)
-	parent := flowTask(t, s, pool, "implement", StateMerged, false)
-	child := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	parent := flowTask(t, s, nil, "implement", StateMerged, false)
+	child := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	setParent(t, s, child, parent)
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET state='deployed' WHERE id=$1`, child.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state='deployed' WHERE id=?`, child.ID)
 	pr := testPR(4741)
 	sha := strings.Repeat("c", 40)
 	body := `{"schema":"deploy-record/v0","service":"api","target":"prod","result":"success","head_sha":"` + sha + `","deployed_ref":"release-3","included_prs":["` + pr + `"],"source":"test"}`
@@ -136,8 +159,8 @@ func TestAdoptedPRCommentsOrderMergeBeforeDeploy(t *testing.T) {
 }
 
 func TestR12DeployRecordedBeforeMergeCommentsWhenMergeArrives(t *testing.T) {
-	s, pool := searchTestStore(t)
-	task := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	task := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	pr := testPR(4734)
 	sha := strings.Repeat("b", 40)
 	body := `{"schema":"deploy-record/v0","service":"api","target":"prod","result":"success","head_sha":"` + sha + `","deployed_ref":"release-2","included_prs":["` + pr + `"],"source":"test"}`
@@ -155,8 +178,8 @@ func TestR12DeployRecordedBeforeMergeCommentsWhenMergeArrives(t *testing.T) {
 }
 
 func TestTaskEventCommentRefusalDoesNotFailEvent(t *testing.T) {
-	s, pool := searchTestStore(t)
-	task := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	task := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	ev := testEvent(SourceMergewakePR, 4732)
 	ev.CommentBody = "please include " + "AKIA" + "ABCDEFGHIJKLMNOP"
 	res := applyEvent(t, s, task.ID, ev)
@@ -169,9 +192,9 @@ func TestTaskEventCommentRefusalDoesNotFailEvent(t *testing.T) {
 }
 
 func TestSystemEventCommentsHaveSeparateKeysAndDeduplicate(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ytbMapped(t, s)
-	taskID := ytcTask(t, s, ytbProject)
+	taskID := tasksYTCTask(t, s, ytbProject)
 	ytbBind(t, s, ytbBinding(taskID))
 	s.SetYTCommentsMode(YTCommentsOn)
 
@@ -183,17 +206,18 @@ func TestSystemEventCommentsHaveSeparateKeysAndDeduplicate(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	tx, err := s.pool.Begin(t.Context())
+	tx, release, err := s.begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	defer tx.Rollback(t.Context())
-	if _, err = tx.Exec(t.Context(), `SELECT pg_advisory_xact_lock($1)`, taskCommentInsertLock); err != nil {
+	if err = s.lockTx(t.Context(), tx, taskCommentInsertLock); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
 	for range 2 {
-		if err = s.insertSystemTaskCommentTx(t.Context(), pgTransaction{tx}, taskID, source, eventKey, "Deployed abc1234 on api", now); err != nil {
+		if err = s.insertSystemTaskCommentTx(t.Context(), tx, taskID, source, eventKey, "Deployed abc1234 on api", now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -205,19 +229,19 @@ func TestSystemEventCommentsHaveSeparateKeysAndDeduplicate(t *testing.T) {
 		t.Fatalf("got %d comments, want one MCP and one event comment: %+v", len(comments), comments)
 	}
 	var systemRows int
-	if err := s.pool.QueryRow(t.Context(), `SELECT count(*) FROM task_comments WHERE task_id=$1 AND system_event_key IS NOT NULL`, taskID).Scan(&systemRows); err != nil || systemRows != 1 {
+	if err := s.db().QueryRow(t.Context(), `SELECT count(*) FROM task_comments WHERE task_id=? AND system_event_key IS NOT NULL`, taskID).Scan(&systemRows); err != nil || systemRows != 1 {
 		t.Fatalf("system event rows=%d err=%v, want 1", systemRows, err)
 	}
 	for _, c := range comments {
-		if _, ok := ytcOpFor(t, s, c.ID); !ok {
+		if _, ok := tasksYTCOpFor(t, s, c.ID); !ok {
 			t.Errorf("comment %d has no comments-kind operation", c.ID)
 		}
 	}
 }
 
 func TestNotAppliedTaskEventDoesNotCreateComment(t *testing.T) {
-	s, pool := searchTestStore(t)
-	task := flowTask(t, s, pool, "implement", StateCompleted, false)
+	s := mysqlSchemaStore(t)
+	task := flowTask(t, s, nil, "implement", StateCompleted, false)
 	res := send(t, s, mergeEvent(task.ID, testPR(4733)))
 	if res.Applied || len(sourceRows(t, s, task.ID, SourceMergewakeMerge)) != 1 {
 		t.Fatalf("expected recorded but unapplied merge event: %+v", res)
@@ -228,16 +252,17 @@ func TestNotAppliedTaskEventDoesNotCreateComment(t *testing.T) {
 }
 
 func TestRevertedPRAdoptionDoesNotCreateComment(t *testing.T) {
-	s, pool := searchTestStore(t)
-	parent := flowTask(t, s, pool, "implement", StateMerged, false)
-	child := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	parent := flowTask(t, s, nil, "implement", StateMerged, false)
+	child := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	setParent(t, s, child, parent)
 	pr, revertPR := testPR(4735), testPR(5735)
-	tx, err := s.pool.Begin(t.Context())
+	tx, release, err := s.begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _, err = insertEvent(t.Context(), pgTransaction{tx}, taskEventInput{
+	defer release()
+	_, _, err = insertEvent(t.Context(), tx, taskEventInput{
 		TaskID: parent.ID, Kind: TaskEventSource, From: StateMerged, To: StateMerged, By: SourceMergewakeRevert,
 		At: time.Now().UTC(), Source: SourceMergewakeRevert, SourceRef: revertPR,
 		Field: revertedPRField, ToValue: pr, Auto: true, NotApplied: true,

@@ -32,16 +32,17 @@ func testEvent(source string, n int) sourceEvent {
 func applyEvent(t *testing.T, s *Store, id int64, ev sourceEvent) TaskEventResult {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := s.pool.Begin(ctx)
+	tx, release, err := s.begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	defer tx.Rollback(ctx)
 	var x Task
-	if err = scanTask(tx.QueryRow(ctx, `SELECT `+taskColumns+` FROM tasks WHERE id=$1 FOR UPDATE`, id), &x); err != nil {
+	if err = scanTask(tx.QueryRow(ctx, s.q(`SELECT `+taskColumns+` FROM tasks WHERE id=$1 FOR UPDATE`, `SELECT `+taskColumns+` FROM tasks WHERE id=? FOR UPDATE`), id), &x); err != nil {
 		t.Fatal(err)
 	}
-	res, err := s.applySourceEventTx(ctx, pgTransaction{tx}, x, ev, time.Now().UTC())
+	res, err := s.applySourceEventTx(ctx, tx, x, ev, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,6 +107,10 @@ func prsJSON(prs any) string {
 
 func setRefsPR(t *testing.T, s *Store, id int64, pr string) {
 	t.Helper()
+	if s.dialect == mysqlDialect {
+		mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(refs,'$.pr',?) WHERE id=?`, pr, id)
+		return
+	}
 	if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET refs=refs||jsonb_build_object('pr',$2::text) WHERE id=$1`, id, pr); err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +122,7 @@ func setRefsPR(t *testing.T, s *Store, id int64, pr string) {
 // hk.auto_close keeps its own tests in hierarchy_test.go; its row is covered
 // by TestEventTableAutoCloseRow below.
 func TestEventTableEveryRow(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	rows := []struct {
 		source  string
 		to      string
@@ -136,7 +141,7 @@ func TestEventTableEveryRow(t *testing.T) {
 	for _, row := range rows {
 		for _, from := range row.from {
 			t.Run(row.source+"/from_"+from+"/applied", func(t *testing.T) {
-				x := flowTask(t, s, pool, "implement", from, true)
+				x := flowTask(t, s, nil, "implement", from, true)
 				n++
 				ev := testEvent(row.source, n)
 				res := applyEvent(t, s, x.ID, ev)
@@ -152,7 +157,7 @@ func TestEventTableEveryRow(t *testing.T) {
 		}
 		for _, from := range row.outside {
 			t.Run(row.source+"/from_"+from+"/recorded", func(t *testing.T) {
-				x := flowTask(t, s, pool, "implement", from, true)
+				x := flowTask(t, s, nil, "implement", from, true)
 				n++
 				ev := testEvent(row.source, n)
 				res := applyEvent(t, s, x.ID, ev)
@@ -181,11 +186,11 @@ func TestEventTableEveryRow(t *testing.T) {
 // TestEventTableAutoCloseRow covers hk.auto_close: the last child closing
 // closes a parent in any listed state; a triage parent stays where it is.
 func TestEventTableAutoCloseRow(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	for _, from := range []string{StateBacklog, StateUnstarted, StateResearching, StateDeveloping, StateReviewing, StateTriage} {
 		t.Run("from_"+from, func(t *testing.T) {
-			parent := flowTask(t, s, pool, "implement", from, true)
-			child := flowTask(t, s, pool, "implement", StateReviewing, true)
+			parent := flowTask(t, s, nil, "implement", from, true)
+			child := flowTask(t, s, nil, "implement", StateReviewing, true)
 			setParent(t, s, child, parent)
 			send(t, s, mergeEvent(child.ID, testPR(int(child.ID))))
 			want := StateMerged
@@ -200,8 +205,8 @@ func TestEventTableAutoCloseRow(t *testing.T) {
 }
 
 func TestEventRule1RecordsSourceAndRefusesUnknown(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	res := send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: testPR(11), TaskID: x.ID})
 	if !res.Applied || res.State != StateReviewing {
 		t.Fatalf("pr event: %+v", res)
@@ -226,8 +231,8 @@ func TestEventRule1RecordsSourceAndRefusesUnknown(t *testing.T) {
 }
 
 func TestEventRule2OnlyForward(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	send(t, s, mergeEvent(x.ID, testPR(21)))
 	// A late PR-opened event after the merge is recorded and moves nothing.
 	res := send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: testPR(21), TaskID: x.ID})
@@ -238,15 +243,15 @@ func TestEventRule2OnlyForward(t *testing.T) {
 		t.Fatalf("late event rows %+v", rows)
 	}
 	// reviewing does not move to reviewing again.
-	y := flowTask(t, s, pool, "implement", StateReviewing, true)
+	y := flowTask(t, s, nil, "implement", StateReviewing, true)
 	if res := send(t, s, TaskSourceEvent{Source: SourceMergewakeReview, SourceRef: testPR(22), TaskID: y.ID}); res.Applied {
 		t.Fatalf("same-state event applied: %+v", res)
 	}
 }
 
 func TestEventRule3TriageIsRecordedOnly(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateTriage, false)
+	s := mysqlSchemaStore(t)
+	x := flowTask(t, s, nil, "implement", StateTriage, false)
 	for i, source := range []string{SourceMergewakePR, SourceMergewakeReview, SourceMergewakeMerge} {
 		res := send(t, s, TaskSourceEvent{Source: source, SourceRef: testPR(31 + i), TaskID: x.ID})
 		if res.Applied || res.State != StateTriage {
@@ -259,9 +264,9 @@ func TestEventRule3TriageIsRecordedOnly(t *testing.T) {
 }
 
 func TestEventRule4CanceledIsNotRevived(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	for _, state := range []string{StateDropped, StateDuplicate, StateIcebox} {
-		x := flowTask(t, s, pool, "implement", state, true)
+		x := flowTask(t, s, nil, "implement", state, true)
 		res := send(t, s, mergeEvent(x.ID, testPR(int(x.ID))))
 		if res.Applied || stateOf(t, s, x.ID).State != state {
 			t.Fatalf("merge revived %s: %+v", state, res)
@@ -273,16 +278,14 @@ func TestEventRule4CanceledIsNotRevived(t *testing.T) {
 }
 
 func TestEventRule5JobEndDoesNotMoveTask(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	x := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	jobID := fmt.Sprintf("job-r5-%d", x.ID)
 	if _, _, err := s.ClaimJob(ctx, Job{JobID: jobID, TaskID: &x.ID, Host: "test-host", CreatedBy: "tester"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET refs=refs||jsonb_build_object('job_id',$2::text) WHERE id=$1`, x.ID, jobID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(refs,'$.job_id',?) WHERE id=?`, jobID, x.ID)
 	before := len(stateOf(t, s, x.ID).Events)
 	lost := "lost"
 	if _, err := s.UpdateJob(ctx, jobID, JobUpdate{State: &lost}); err != nil {
@@ -301,8 +304,8 @@ func TestEventRule5JobEndDoesNotMoveTask(t *testing.T) {
 }
 
 func TestEventRule6ClosedUnmergedPRMovesNothing(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := flowTask(t, s, nil, "implement", StateReviewing, true)
 	// There is no event for a PR closed without merging: a sender that names
 	// one is refused and nothing is recorded.
 	if _, err := s.ApplyTaskSourceEvent(t.Context(), TaskSourceEvent{Source: "mergewake.close", SourceRef: testPR(61), TaskID: x.ID}); err == nil {
@@ -315,8 +318,8 @@ func TestEventRule6ClosedUnmergedPRMovesNothing(t *testing.T) {
 }
 
 func TestEventRule7ClaimProvenance(t *testing.T) {
-	s, pool := searchTestStore(t)
-	unclaimed := flowTask(t, s, pool, "implement", StateBacklog, false)
+	s := mysqlSchemaStore(t)
+	unclaimed := flowTask(t, s, nil, "implement", StateBacklog, false)
 	res := send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: testPR(71), TaskID: unclaimed.ID})
 	if !res.Applied || res.Task.ClaimedBy != SourceMergewakePR || res.Task.State != StateReviewing {
 		t.Fatalf("unclaimed: %+v", res.Task)
@@ -325,7 +328,7 @@ func TestEventRule7ClaimProvenance(t *testing.T) {
 	if len(rows) != 1 || rows[0].NoJob != testPR(71) {
 		t.Fatalf("no-job reason: %+v", rows)
 	}
-	claimed := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	claimed := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	res = send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: testPR(72), TaskID: claimed.ID})
 	if res.Task.ClaimedBy != "seed-worker" || res.Task.Refs.JobID != "seed-job" {
 		t.Fatalf("existing claim changed: %+v", res.Task)
@@ -336,8 +339,8 @@ func TestEventRule7ClaimProvenance(t *testing.T) {
 }
 
 func TestEventRule8DeployBeforeMerge(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := flowTask(t, s, nil, "implement", StateReviewing, true)
 	pr := testPR(81)
 	setRefsPR(t, s, x.ID, pr)
 	key := "deploy/svc/20261105T010000Z"
@@ -359,14 +362,14 @@ func TestEventRule8DeployBeforeMerge(t *testing.T) {
 	}
 	// A task that had no PR before the merge finds the record too: the merge
 	// sets refs.pr.
-	y := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	y := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	pr2 := testPR(82)
 	putDeploy(t, s, "deploy/svc/20261105T020000Z", "svc", "success", []string{pr2})
 	if res := send(t, s, mergeEvent(y.ID, pr2)); res.State != StateDeployed || res.Task.Refs.PR != pr2 {
 		t.Fatalf("merge without prior pr: %+v", res)
 	}
 	// A manual merge enters merged too.
-	z := flowTask(t, s, pool, "implement", StateReviewing, true)
+	z := flowTask(t, s, nil, "implement", StateReviewing, true)
 	pr3 := testPR(83)
 	putDeploy(t, s, "deploy/svc/20261105T030000Z", "svc", "success", []string{pr3})
 	if got, err := s.TransitionTask(t.Context(), z.ID, StateMerged, "tester", "merged by hand", &TaskRefs{PR: pr3}, ""); err != nil || got.State != StateDeployed {
@@ -379,8 +382,8 @@ func TestEventRule8DeployBeforeMerge(t *testing.T) {
 }
 
 func TestEventRule8DeployAfterMerge(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := flowTask(t, s, nil, "implement", StateReviewing, true)
 	pr := testPR(84)
 	if res := send(t, s, mergeEvent(x.ID, pr)); res.State != StateMerged {
 		t.Fatalf("merge: %+v", res)
@@ -397,9 +400,9 @@ func TestEventRule8DeployAfterMerge(t *testing.T) {
 }
 
 func TestEventRule9RevertUndoesMerge(t *testing.T) {
-	s, pool := searchTestStore(t)
-	parent := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	child := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	parent := flowTask(t, s, nil, "implement", StateDeveloping, true)
+	child := flowTask(t, s, nil, "implement", StateReviewing, true)
 	setParent(t, s, child, parent)
 	pr, revert := testPR(91), testPR(1091)
 	send(t, s, mergeEvent(child.ID, pr))
@@ -429,14 +432,12 @@ func TestEventRule9RevertUndoesMerge(t *testing.T) {
 		t.Fatalf("deploy of the reverted PR moved the child to %s", got)
 	}
 	// A merged task with a live job keeps its claim.
-	live := flowTask(t, s, pool, "implement", StateReviewing, true)
+	live := flowTask(t, s, nil, "implement", StateReviewing, true)
 	jobID := fmt.Sprintf("job-r9-%d", live.ID)
 	if _, _, err := s.ClaimJob(t.Context(), Job{JobID: jobID, TaskID: &live.ID, Host: "test-host", CreatedBy: "tester"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET refs=refs||jsonb_build_object('job_id',$2::text) WHERE id=$1`, live.ID, jobID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(refs,'$.job_id',?) WHERE id=?`, jobID, live.ID)
 	send(t, s, mergeEvent(live.ID, testPR(92)))
 	res = send(t, s, revertEvent(live.ID, testPR(92), testPR(1092)))
 	if res.Task.ClaimedBy != "seed-worker" || res.Task.Refs.JobID != jobID {
@@ -445,8 +446,8 @@ func TestEventRule9RevertUndoesMerge(t *testing.T) {
 }
 
 func TestEventRule10RevertBeforeMerge(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := flowTask(t, s, nil, "implement", StateReviewing, true)
 	pr, revert := testPR(101), testPR(1101)
 	res := send(t, s, revertEvent(x.ID, pr, revert))
 	if res.Applied {
@@ -469,8 +470,8 @@ func TestEventRule10RevertBeforeMerge(t *testing.T) {
 }
 
 func TestEventRule10MergeRedeliveredAfterRevert(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := flowTask(t, s, nil, "implement", StateReviewing, true)
 	pr, revert := testPR(103), testPR(1103)
 	send(t, s, mergeEvent(x.ID, pr))
 	send(t, s, revertEvent(x.ID, pr, revert))
@@ -484,8 +485,8 @@ func TestEventRule10MergeRedeliveredAfterRevert(t *testing.T) {
 }
 
 func TestEventRedeliveryChangesNothing(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := flowTask(t, s, nil, "implement", StateReviewing, true)
 	first := send(t, s, mergeEvent(x.ID, testPR(111)))
 	before := stateOf(t, s, x.ID)
 	second := send(t, s, mergeEvent(x.ID, testPR(111)))
@@ -502,9 +503,9 @@ func TestEventRedeliveryChangesNothing(t *testing.T) {
 }
 
 func TestDeployRecordMovesOnlyListedSuccess(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	merged := func(n int) (Task, string) {
-		x := flowTask(t, s, pool, "implement", StateReviewing, true)
+		x := flowTask(t, s, nil, "implement", StateReviewing, true)
 		pr := testPR(n)
 		send(t, s, mergeEvent(x.ID, pr))
 		return x, pr
@@ -540,17 +541,15 @@ func TestDeployRecordMovesOnlyListedSuccess(t *testing.T) {
 }
 
 func TestJobRoleMovesTaskForwardOnly(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	bind := func(state string) (Task, string) {
-		x := flowTask(t, s, pool, "implement", state, true)
+		x := flowTask(t, s, nil, "implement", state, true)
 		jobID := fmt.Sprintf("job-role-%d", x.ID)
 		if _, _, err := s.ClaimJob(ctx, Job{JobID: jobID, TaskID: &x.ID, Host: "test-host", CreatedBy: "tester"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, `UPDATE tasks SET refs=refs||jsonb_build_object('job_id',$2::text) WHERE id=$1`, x.ID, jobID); err != nil {
-			t.Fatal(err)
-		}
+		mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(refs,'$.job_id',?) WHERE id=?`, jobID, x.ID)
 		return x, jobID
 	}
 	role := func(r string) *string { return &r }
@@ -606,15 +605,15 @@ func TestSourceEventTargetIsForwardOnly(t *testing.T) {
 // completed with the PR as its result link, and a settled task on the PR is
 // untouched. A redelivered merge changes nothing.
 func TestMergePropagatesToEverySiblingOnThePR(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	pr := testPR(401)
-	impl := flowTask(t, s, pool, "implement", StateReviewing, false)
+	impl := flowTask(t, s, nil, "implement", StateReviewing, false)
 	setRefsPR(t, s, impl.ID, pr)
-	sibling := flowTask(t, s, pool, "implement", StateResearching, false)
+	sibling := flowTask(t, s, nil, "implement", StateResearching, false)
 	setRefsPR(t, s, sibling.ID, pr)
-	decide := flowTask(t, s, pool, "decide", StateReviewing, false)
+	decide := flowTask(t, s, nil, "decide", StateReviewing, false)
 	setRefsPR(t, s, decide.ID, pr)
-	settled := flowTask(t, s, pool, "implement", StateDeployed, false)
+	settled := flowTask(t, s, nil, "implement", StateDeployed, false)
 	setRefsPR(t, s, settled.ID, pr)
 	settledBefore := stateOf(t, s, settled.ID)
 
@@ -671,8 +670,8 @@ func TestEventPRSpellingIsCanonical(t *testing.T) {
 // with a zero-padded number is redelivered by the plain spelling, and the
 // revert of that PR matches it in either spelling.
 func TestEventPRSpellingReachesTheTask(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := flowTask(t, s, nil, "implement", StateReviewing, true)
 	res := send(t, s, mergeEvent(x.ID, "https://github.com/example/app/pull/04675"))
 	if !res.Applied || res.Task.Refs.PR != testPR(4675) {
 		t.Fatalf("merge: %+v, want applied with refs.pr %s", res, testPR(4675))

@@ -15,12 +15,12 @@ import (
 // page reads its candidates, then its deploy records: two statements. Before
 // hk 5058 it ran one deploy-record scan per PR (114 per request in production).
 func TestDriftMergedWithoutDeployReadsAPageInOneStatement(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	for i := range 40 {
-		x := flowTask(t, s, pool, "implement", StateMerged, false)
+		x := flowTask(t, s, nil, "implement", StateMerged, false)
 		setRefsPR(t, s, x.ID, testPR(7000+i))
 	}
-	deployed := flowTask(t, s, pool, "implement", StateMerged, false)
+	deployed := flowTask(t, s, nil, "implement", StateMerged, false)
 	setRefsPR(t, s, deployed.ID, testPR(7100))
 	putDeploy(t, s, "deploy/svc/20261105T070000Z", "svc", "success", []string{testPR(7100)})
 

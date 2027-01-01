@@ -215,7 +215,7 @@ func TestDriftOutboxKindWideningKeepsKinds(t *testing.T) {
 // own notice and the summary still goes out (mergewake #497 r4609810952,
 // r4609806917): their event ids differ.
 func TestDriftEnqueueIsIdempotentPerLaneAndDay(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	now := time.Date(2026, 11, 18, 1, 0, 0, 0, time.UTC)
 	since := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
@@ -232,11 +232,11 @@ func TestDriftEnqueueIsIdempotentPerLaneAndDay(t *testing.T) {
 		t.Fatalf("repeat enqueue = %d, %v; want 0", n, err)
 	}
 	var count int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE kind='task_drift'`).Scan(&count); err != nil || count != 3 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE kind='task_drift'`).Scan(&count); err != nil || count != 3 {
 		t.Fatalf("task_drift rows = %d, %v; want 3", count, err)
 	}
 	var event, text string
-	if err := s.pool.QueryRow(ctx, `SELECT event_id,text FROM notification_outbox WHERE target_lane='lane-a'`).Scan(&event, &text); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT event_id,text FROM notification_outbox WHERE target_lane='lane-a'`).Scan(&event, &text); err != nil {
 		t.Fatal(err)
 	}
 	if event != "drift-lane-a-2026-11-18" {
@@ -248,7 +248,7 @@ func TestDriftEnqueueIsIdempotentPerLaneAndDay(t *testing.T) {
 		}
 	}
 	var summary string
-	if err := s.pool.QueryRow(ctx, `SELECT text FROM notification_outbox WHERE event_id='drift-operator-desk-2026-11-18-summary'`).Scan(&summary); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT text FROM notification_outbox WHERE event_id='drift-operator-desk-2026-11-18-summary'`).Scan(&summary); err != nil {
 		t.Fatalf("summary row missing alongside the operator-desk lane notice: %v", err)
 	}
 	if !strings.Contains(summary, "summary:") {
@@ -259,14 +259,14 @@ func TestDriftEnqueueIsIdempotentPerLaneAndDay(t *testing.T) {
 // TestDriftEnqueueWritesSummaryOnEmptyDays: with no lane rows the summary
 // still goes out, so the day's delivery is visible.
 func TestDriftEnqueueWritesSummaryOnEmptyDays(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	now := time.Date(2026, 11, 18, 1, 0, 0, 0, time.UTC)
 	if n, err := s.EnqueueDriftNotices(ctx, now, TaskDrift{}, TaskHygieneReport{}); err != nil || n != 1 {
 		t.Fatalf("empty enqueue = %d, %v; want 1 (summary)", n, err)
 	}
 	var event, lane string
-	if err := s.pool.QueryRow(ctx, `SELECT event_id,target_lane FROM notification_outbox WHERE kind='task_drift'`).Scan(&event, &lane); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT event_id,target_lane FROM notification_outbox WHERE kind='task_drift'`).Scan(&event, &lane); err != nil {
 		t.Fatal(err)
 	}
 	if event != "drift-operator-desk-2026-11-18-summary" || lane != "operator-desk" {
@@ -278,7 +278,7 @@ func TestDriftEnqueueWritesSummaryOnEmptyDays(t *testing.T) {
 // metrics document is the marker, so a second run — a redeploy's first tick —
 // writes nothing.
 func TestDriftDeliveryRunsOncePerDayAcrossRedeploys(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	at := time.Date(2026, 11, 18, 1, 0, 0, 0, time.UTC)
 	ran, err := s.RunDriftDelivery(ctx, at)
@@ -289,7 +289,7 @@ func TestDriftDeliveryRunsOncePerDayAcrossRedeploys(t *testing.T) {
 		t.Fatalf("metrics doc found=%v err=%v", found, err)
 	}
 	var outbox int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE kind='task_drift'`).Scan(&outbox); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE kind='task_drift'`).Scan(&outbox); err != nil {
 		t.Fatal(err)
 	}
 	ran, err = s.RunDriftDelivery(ctx, at.Add(5*time.Minute))
@@ -297,7 +297,7 @@ func TestDriftDeliveryRunsOncePerDayAcrossRedeploys(t *testing.T) {
 		t.Fatalf("second run = %v, %v; want false", ran, err)
 	}
 	var again int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE kind='task_drift'`).Scan(&again); err != nil || again != outbox {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE kind='task_drift'`).Scan(&again); err != nil || again != outbox {
 		t.Fatalf("outbox %d -> %d, %v; a repeat must write nothing", outbox, again, err)
 	}
 	ran, err = s.RunDriftDelivery(ctx, at.Add(24*time.Hour))
@@ -309,7 +309,7 @@ func TestDriftDeliveryRunsOncePerDayAcrossRedeploys(t *testing.T) {
 // TestDriftMetricsEmptyDayShape pins §6's shape on a day with no data: the
 // §6 channels are present, the counts are zero and no wait field is written.
 func TestDriftMetricsEmptyDayShape(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	m, err := s.BuildDriftMetrics(ctx, "2026-11-18", TaskDrift{}, TaskHygieneReport{})
 	if err != nil {
@@ -337,18 +337,16 @@ func TestDriftMetricsEmptyDayShape(t *testing.T) {
 // reminder for its owner (explicit_all_settled), never a mechanical row, and
 // hygiene proposes no close for it.
 func TestDriftDeliverySkipsExplicitTasks(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	explicit := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	auto := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	explicit := flowTask(t, s, nil, "implement", StateDeveloping, true)
+	auto := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	if _, _, err := s.SetTaskCloseRule(ctx, explicit.ID, CloseRuleExplicit, "tester", "programme task"); err != nil {
 		t.Fatal(err)
 	}
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: testPR(5112301), TaskID: explicit.ID})
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: testPR(5112302), TaskID: auto.ID})
-	if _, err := pool.Exec(ctx, `UPDATE changes SET state='merged' WHERE repo='example/app' AND pr_number IN (5112301,5112302)`); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE changes SET state='merged' WHERE repo='example/app' AND pr_number IN (5112301,5112302)`)
 	now := time.Now().UTC()
 	drift := driftAt(t, s, now, DriftDefaultMergedDays)
 	if ids := driftIDs(drift.MergedPRNotMerged); ids[explicit.ID] || !ids[auto.ID] {
@@ -437,7 +435,7 @@ func TestGroupDriftForDelivery_DeliveryLaneMap(t *testing.T) {
 // no project, or in a project with an empty design lane, goes to its own lane.
 // The summary's per-lane counts follow the delivery lane.
 func TestDriftNoticesDeliverToProjectDesignLane(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	dotsNoteProject(t, s, "drift-proj", "d-lane")
 	dotsNoteProject(t, s, "drift-plain", "")
@@ -446,9 +444,7 @@ func TestDriftNoticesDeliverToProjectDesignLane(t *testing.T) {
 	// CreateTask requires a project, so the no-project case is a legacy row:
 	// create it in a project, then clear its stored project by id.
 	unproj := dotsNoteTask(t, s, "builder-w", "drift-plain", "no project")
-	if _, err := pool.Exec(ctx, s.q(`UPDATE tasks SET project=NULL WHERE id=$1`, `UPDATE tasks SET project=NULL WHERE id=?`), unproj.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET project=NULL WHERE id=?`, unproj.ID)
 	now := time.Now().UTC()
 	day := DriftDayOf(now)
 	since := now.Add(-48 * time.Hour)
@@ -464,7 +460,7 @@ func TestDriftNoticesDeliverToProjectDesignLane(t *testing.T) {
 	// has that event id.
 	outboxText := func(eventID string) string {
 		var text string
-		err := pool.QueryRow(ctx, `SELECT text FROM notification_outbox WHERE kind=$1 AND event_id=$2`, OutboxKindTaskDrift, eventID).Scan(&text)
+		err := s.db().QueryRow(ctx, `SELECT text FROM notification_outbox WHERE kind=? AND event_id=?`, OutboxKindTaskDrift, eventID).Scan(&text)
 		if errors.Is(err, ErrNoRows) {
 			return ""
 		}
@@ -494,13 +490,7 @@ func TestDriftNoticesDeliverToProjectDesignLane(t *testing.T) {
 func driftCaseLegacyDiscussionOwner(t *testing.T, s *Store) {
 	ctx := t.Context()
 	task := ordersTask(t, s, "legacy owner drift")
-	args := []any{task.project, LaneDiscussion}
-	if s.dialect == mysqlDialect {
-		args = []any{LaneDiscussion, task.project}
-	}
-	if _, err := s.db().Exec(ctx, s.q(
-		`UPDATE task_projects SET design_lane=$2 WHERE name=$1`,
-		`UPDATE task_projects SET design_lane=? WHERE name=?`), args...); err != nil {
+	if _, err := s.db().Exec(ctx, `UPDATE task_projects SET design_lane=? WHERE name=?`, LaneDiscussion, task.project); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
@@ -512,9 +502,8 @@ func driftCaseLegacyDiscussionOwner(t *testing.T, s *Store) {
 		t.Fatal(err)
 	}
 	var target string
-	if err := s.db().QueryRow(ctx, s.q(
-		`SELECT target_lane FROM notification_outbox WHERE kind=$1 AND event_id=$2`,
-		`SELECT target_lane FROM notification_outbox WHERE kind=? AND event_id=?`),
+	if err := s.db().QueryRow(ctx,
+		`SELECT target_lane FROM notification_outbox WHERE kind=? AND event_id=?`,
 		OutboxKindTaskDrift, DriftNoticeEventID(OperatorDeskLane, day)).Scan(&target); err != nil {
 		t.Fatal(err)
 	}
@@ -522,9 +511,8 @@ func driftCaseLegacyDiscussionOwner(t *testing.T, s *Store) {
 		t.Fatalf("legacy discussion drift notice target = %q, want %q", target, OperatorDeskLane)
 	}
 	var discussion int
-	if err := s.db().QueryRow(ctx, s.q(
-		`SELECT count(*) FROM notification_outbox WHERE kind=$1 AND event_id=$2`,
-		`SELECT count(*) FROM notification_outbox WHERE kind=? AND event_id=?`),
+	if err := s.db().QueryRow(ctx,
+		`SELECT count(*) FROM notification_outbox WHERE kind=? AND event_id=?`,
 		OutboxKindTaskDrift, DriftNoticeEventID(LaneDiscussion, day)).Scan(&discussion); err != nil {
 		t.Fatal(err)
 	}
@@ -537,7 +525,7 @@ func driftCaseLegacyDiscussionOwner(t *testing.T, s *Store) {
 // parts writes one outbox row per part, once; a repeat the same day writes
 // nothing. The lane name is unique to this test.
 func TestDriftEnqueueSplitsLongLaneDelivery(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	lane := "split-lane-7223"
 	now := time.Date(2026, 11, 18, 1, 0, 0, 0, time.UTC)
@@ -557,7 +545,7 @@ func TestDriftEnqueueSplitsLongLaneDelivery(t *testing.T) {
 	if n, err := s.EnqueueDriftNotices(ctx, now.Add(5*time.Minute), drift, TaskHygieneReport{}); err != nil || n != 0 {
 		t.Fatalf("repeat enqueue = %d, %v; want 0", n, err)
 	}
-	laneRows, err := pool.Query(ctx, `SELECT event_id,text FROM notification_outbox WHERE kind='task_drift' AND target_lane='split-lane-7223' ORDER BY id`)
+	laneRows, err := s.db().Query(ctx, `SELECT event_id,text FROM notification_outbox WHERE kind='task_drift' AND target_lane='split-lane-7223' ORDER BY id`)
 	if err != nil {
 		t.Fatal(err)
 	}

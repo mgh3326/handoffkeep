@@ -10,7 +10,7 @@ import (
 // IssueTaskOrderRequest refuses an issuer that carries it before writing
 // anything, and an ordinary issuer still succeeds.
 func TestTaskOrderRequestReservedAgentCreator(t *testing.T) {
-	s := schemaStore(t, "task_order_request_agent_prefix")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	f := ordersTask(t, s, "request from order")
 	orderInput := ordersInput(f, "k-agent-issuer")

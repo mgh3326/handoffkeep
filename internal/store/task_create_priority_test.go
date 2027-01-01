@@ -12,7 +12,7 @@ import (
 // priority is 0..math.MaxInt32, and a value outside it is refused with
 // ErrInvalidTaskPriority (the API's invalid_task_priority).
 func TestCreateTaskRefusesPriorityOutsideRange(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	lane := taskProjectLane(t)
 	create := func(priority int) (Task, error) {

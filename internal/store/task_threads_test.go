@@ -32,7 +32,7 @@ func threadState(t *testing.T, s *Store, id int64) TaskThreadState {
 }
 
 func TestTaskThreadQueueEpochAndProjects(t *testing.T) {
-	s := schemaStore(t, "task_threads_queue")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	if _, err := s.AddTaskProject(ctx, "other-proj", "tester"); err != nil {
 		t.Fatal(err)
@@ -73,7 +73,7 @@ func TestTaskThreadQueueEpochAndProjects(t *testing.T) {
 }
 
 func TestTaskThreadClaimSettleAndRecover(t *testing.T) {
-	s := schemaStore(t, "task_threads_claim")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	projects := []string{testProjectName}
 	now := time.Now().UTC()
@@ -163,7 +163,7 @@ func TestTaskThreadClaimSettleAndRecover(t *testing.T) {
 // TaskThreadLookupDelay, then comes back as a lookup. A lookup that cannot
 // tell stops the row needs_operator; one that finds the thread adopts it.
 func TestTaskThreadUnknownCreateIsLookedUp(t *testing.T) {
-	s := schemaStore(t, "task_threads_unknown")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	projects := []string{testProjectName}
 	now := time.Now().UTC()
@@ -259,7 +259,7 @@ func TestTaskThreadUnknownCreateIsLookedUp(t *testing.T) {
 // A create whose outcome stays unknown stops needs_operator after the
 // attempt cap, and only a create can be ambiguous.
 func TestTaskThreadUnknownCreateGivesUp(t *testing.T) {
-	s := schemaStore(t, "task_threads_unknown_cap")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	projects := []string{testProjectName}
 	now := time.Now().UTC()
@@ -314,7 +314,7 @@ func TestTaskThreadUnknownCreateGivesUp(t *testing.T) {
 
 // A PR event that itself starts the task is the thread's first line.
 func TestTaskThreadStartThatIsAPREvent(t *testing.T) {
-	s := schemaStore(t, "task_threads_prstart")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	projects := []string{testProjectName}
 	now := time.Now().UTC()

@@ -13,11 +13,21 @@ func ageTask(t *testing.T, s *Store, id int64, at time.Time) {
 	t.Helper()
 	ctx := t.Context()
 	var events, comments int
-	if err := s.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM task_events WHERE task_id=$1),(SELECT count(*) FROM task_comments WHERE task_id=$1)`, id).Scan(&events, &comments); err != nil {
+	countArgs := []any{id}
+	if s.dialect == mysqlDialect {
+		countArgs = []any{id, id}
+	}
+	if err := s.db().QueryRow(ctx, s.q(`SELECT (SELECT count(*) FROM task_events WHERE task_id=$1),(SELECT count(*) FROM task_comments WHERE task_id=$1)`,
+		`SELECT (SELECT count(*) FROM task_events WHERE task_id=?),(SELECT count(*) FROM task_comments WHERE task_id=?)`), countArgs...).Scan(&events, &comments); err != nil {
 		t.Fatal(err)
 	}
 	if events != 0 || comments != 0 {
 		t.Fatalf("ageTask: task %d already has %d events and %d comments", id, events, comments)
+	}
+	if s.dialect == mysqlDialect {
+		mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, at.UTC(), id)
+		mysqlSetupExec(t, s, `UPDATE jobs SET updated_at=? WHERE task_id=?`, at.UTC(), id)
+		return
 	}
 	for _, q := range []string{
 		`UPDATE tasks SET created_at=$2 WHERE id=$1`,
@@ -101,15 +111,15 @@ func TestSweepBacklogRefusesOutOfRangeDays(t *testing.T) {
 }
 
 func TestStalledFlagAtReadTime(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	s.SetStartedStalledHours(24)
 	now := time.Now().UTC()
 	old := now.Add(-72 * time.Hour)
 
-	inside := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	inside := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	ageTask(t, s, inside.ID, now.Add(-24*time.Hour+time.Minute))
-	past := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	past := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	ageTask(t, s, past.ID, now.Add(-24*time.Hour-time.Minute))
 	if stateOf(t, s, inside.ID).Stalled {
 		t.Fatal("a task just inside the setting is stalled")
@@ -118,16 +128,14 @@ func TestStalledFlagAtReadTime(t *testing.T) {
 		t.Fatal("a task just past the setting is not stalled")
 	}
 
-	awaiting := flowTask(t, s, pool, "implement", StateReviewing, true)
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET awaiting_decision=true WHERE id=$1`, awaiting.ID); err != nil {
-		t.Fatal(err)
-	}
+	awaiting := flowTask(t, s, nil, "implement", StateReviewing, true)
+	mysqlSetupExec(t, s, `UPDATE tasks SET awaiting_decision=true WHERE id=?`, awaiting.ID)
 	ageTask(t, s, awaiting.ID, old)
 	if stateOf(t, s, awaiting.ID).Stalled {
 		t.Fatal("a task awaiting a decision is stalled")
 	}
 
-	commented := flowTask(t, s, pool, "implement", StateResearching, true)
+	commented := flowTask(t, s, nil, "implement", StateResearching, true)
 	ageTask(t, s, commented.ID, old)
 	if !stateOf(t, s, commented.ID).Stalled {
 		t.Fatal("aged task is not stalled")
@@ -141,7 +149,7 @@ func TestStalledFlagAtReadTime(t *testing.T) {
 
 	// Only the job bound in refs.job_id counts as activity: a late update to
 	// an earlier job of the task does not reset the stalled clock.
-	jobbed := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	jobbed := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	unboundJob := fmt.Sprintf("job-stalled-old-%d", jobbed.ID)
 	jobID := fmt.Sprintf("job-stalled-%d", jobbed.ID)
 	for _, id := range []string{unboundJob, jobID} {
@@ -149,9 +157,7 @@ func TestStalledFlagAtReadTime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET refs=refs||jsonb_build_object('job_id',$2::text) WHERE id=$1`, jobbed.ID, jobID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(refs,'$.job_id',?) WHERE id=?`, jobID, jobbed.ID)
 	ageTask(t, s, jobbed.ID, old)
 	if !stateOf(t, s, jobbed.ID).Stalled {
 		t.Fatal("aged task with aged jobs is not stalled")
@@ -172,7 +178,7 @@ func TestStalledFlagAtReadTime(t *testing.T) {
 
 	var notStarted []int64
 	for _, state := range []string{StateTriage, StateBacklog, StateUnstarted, StateMerged, StateDeployed, StateDropped, StateDuplicate, StateIcebox} {
-		x := flowTask(t, s, pool, "implement", state, true)
+		x := flowTask(t, s, nil, "implement", state, true)
 		ageTask(t, s, x.ID, old)
 		notStarted = append(notStarted, x.ID)
 		if stateOf(t, s, x.ID).Stalled {
@@ -212,20 +218,18 @@ func TestStalledFlagAtReadTime(t *testing.T) {
 }
 
 func TestBacklogSweep(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	old := time.Now().UTC().Add(-15 * 24 * time.Hour)
 
-	idle := flowTask(t, s, pool, "implement", StateBacklog, false)
-	flagged := flowTask(t, s, pool, "implement", StateBacklog, false)
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET awaiting_decision=true WHERE id=$1`, flagged.ID); err != nil {
-		t.Fatal(err)
-	}
-	parent := flowTask(t, s, pool, "implement", StateBacklog, false)
-	child := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	idle := flowTask(t, s, nil, "implement", StateBacklog, false)
+	flagged := flowTask(t, s, nil, "implement", StateBacklog, false)
+	mysqlSetupExec(t, s, `UPDATE tasks SET awaiting_decision=true WHERE id=?`, flagged.ID)
+	parent := flowTask(t, s, nil, "implement", StateBacklog, false)
+	child := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	setParent(t, s, child, parent)
-	unstarted := flowTask(t, s, pool, "implement", StateUnstarted, false)
-	fresh := flowTask(t, s, pool, "implement", StateBacklog, false)
+	unstarted := flowTask(t, s, nil, "implement", StateUnstarted, false)
+	fresh := flowTask(t, s, nil, "implement", StateBacklog, false)
 	for _, x := range []Task{idle, flagged, parent, unstarted} {
 		ageTask(t, s, x.ID, old)
 	}

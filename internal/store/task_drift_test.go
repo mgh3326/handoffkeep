@@ -40,13 +40,11 @@ func TestCheckDriftMergedDaysBounds(t *testing.T) {
 // TestDriftSettledWithOpenDecision is class (a): a settled task whose decision
 // request is open. An unsettled task with an open request is not drift.
 func TestDriftSettledWithOpenDecision(t *testing.T) {
-	s, pool := searchTestStore(t)
-	settled := flowTask(t, s, pool, "implement", StateMerged, false)
-	open := flowTask(t, s, pool, "implement", StateReviewing, false)
+	s := mysqlSchemaStore(t)
+	settled := flowTask(t, s, nil, "implement", StateMerged, false)
+	open := flowTask(t, s, nil, "implement", StateReviewing, false)
 	for _, id := range []int64{settled.ID, open.ID} {
-		if _, err := pool.Exec(t.Context(), `UPDATE tasks SET refs=refs||jsonb_build_object('decision_request',jsonb_build_object('id',$2::text,'status','open')) WHERE id=$1`, id, fmt.Sprintf("dr-%d-1", id)); err != nil {
-			t.Fatal(err)
-		}
+		mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(refs,'$.decision_request',JSON_OBJECT('id',?,'status','open')) WHERE id=?`, fmt.Sprintf("dr-%d-1", id), id)
 	}
 	rep := driftAt(t, s, time.Now().UTC(), DriftDefaultMergedDays)
 	ids := driftIDs(rep.SettledOpenDecision)
@@ -63,13 +61,13 @@ func TestDriftSettledWithOpenDecision(t *testing.T) {
 // TestDriftMergedPRNotMerged is class (b): an unsettled task whose PR a merged
 // task already names. A task on a PR that is not merged is not drift.
 func TestDriftMergedPRNotMerged(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	pr := testPR(301)
-	done := flowTask(t, s, pool, "implement", StateMerged, false)
+	done := flowTask(t, s, nil, "implement", StateMerged, false)
 	setRefsPR(t, s, done.ID, pr)
-	lagging := flowTask(t, s, pool, "implement", StateReviewing, false)
+	lagging := flowTask(t, s, nil, "implement", StateReviewing, false)
 	setRefsPR(t, s, lagging.ID, pr)
-	open := flowTask(t, s, pool, "implement", StateReviewing, false)
+	open := flowTask(t, s, nil, "implement", StateReviewing, false)
 	setRefsPR(t, s, open.ID, testPR(302))
 	ids := driftIDs(driftAt(t, s, time.Now().UTC(), DriftDefaultMergedDays).MergedPRNotMerged)
 	if !ids[lagging.ID] || ids[done.ID] || ids[open.ID] {
@@ -81,12 +79,12 @@ func TestDriftMergedPRNotMerged(t *testing.T) {
 // merged_days that no deploy record lists. The age is checked against now, so
 // the same task is listed only once the cutoff passes it.
 func TestDriftMergedWithoutDeploy(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	pr := testPR(311)
-	stale := flowTask(t, s, pool, "implement", StateMerged, false)
+	stale := flowTask(t, s, nil, "implement", StateMerged, false)
 	setRefsPR(t, s, stale.ID, pr)
-	noPR := flowTask(t, s, pool, "implement", StateMerged, false)
-	deployed := flowTask(t, s, pool, "implement", StateMerged, false)
+	noPR := flowTask(t, s, nil, "implement", StateMerged, false)
+	deployed := flowTask(t, s, nil, "implement", StateMerged, false)
 	setRefsPR(t, s, deployed.ID, testPR(312))
 	putDeploy(t, s, "deploy/svc/20261105T050000Z", "svc", "success", []string{testPR(312)})
 
@@ -103,9 +101,9 @@ func TestDriftMergedWithoutDeploy(t *testing.T) {
 // TestDriftIdleStarted is class (d): a researching or developing task with no
 // activity for started_stalled_hours. A reviewing task is not in the class.
 func TestDriftIdleStarted(t *testing.T) {
-	s, pool := searchTestStore(t)
-	idle := flowTask(t, s, pool, "implement", StateDeveloping, false)
-	review := flowTask(t, s, pool, "implement", StateReviewing, false)
+	s := mysqlSchemaStore(t)
+	idle := flowTask(t, s, nil, "implement", StateDeveloping, false)
+	review := flowTask(t, s, nil, "implement", StateReviewing, false)
 	now := time.Now().UTC()
 	if ids := driftIDs(driftAt(t, s, now, DriftDefaultMergedDays).IdleStarted); ids[idle.ID] {
 		t.Fatal("a fresh task is listed as idle")
@@ -124,16 +122,16 @@ func TestDriftIdleStarted(t *testing.T) {
 // than one page and the class cap sort before an undeployed one. The
 // undeployed task is still listed, and the class is not marked truncated.
 func TestDriftMergedWithoutDeployScansPastDeployed(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	var prs []string
 	for i := 0; i < driftPageSize+driftClassLimit/2; i++ {
-		x := flowTask(t, s, pool, "implement", StateMerged, false)
+		x := flowTask(t, s, nil, "implement", StateMerged, false)
 		pr := testPR(5000 + i)
 		setRefsPR(t, s, x.ID, pr)
 		prs = append(prs, pr)
 	}
 	putDeploy(t, s, "deploy/svc/20261105T060000Z", "svc", "success", prs)
-	late := flowTask(t, s, pool, "implement", StateMerged, false)
+	late := flowTask(t, s, nil, "implement", StateMerged, false)
 	setRefsPR(t, s, late.ID, testPR(9999))
 
 	c := driftAt(t, s, time.Now().UTC().Add(72*time.Hour), DriftDefaultMergedDays).MergedWithoutDeploy

@@ -12,7 +12,7 @@ import (
 
 func taskRebindFixture(t *testing.T, state string) (*Store, Task) {
 	t.Helper()
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	project := projectPtr(testProjectName)
 	task, err := s.CreateTask(ctx, Task{

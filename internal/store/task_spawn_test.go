@@ -16,7 +16,7 @@ func spawnTestInput(state string, at time.Time) TaskSpawnInput {
 }
 
 func TestTaskSpawnLatestWinsAndIgnoresStaleReplays(t *testing.T) {
-	s := schemaStore(t, "task_spawn_order")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	lane := relaneLane(t, "spawn-order")
 	x := relaneTask(t, s, lane, "spawn order")
@@ -52,7 +52,7 @@ func TestTaskSpawnLatestWinsAndIgnoresStaleReplays(t *testing.T) {
 }
 
 func TestTaskSpawnRefusesBadInput(t *testing.T) {
-	s := schemaStore(t, "task_spawn_refuse")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	x := relaneTask(t, s, relaneLane(t, "spawn-refuse"), "spawn refuse")
 	at := time.Date(2026, 11, 13, 1, 0, 0, 0, time.UTC)
@@ -81,7 +81,7 @@ func TestTaskSpawnRefusesBadInput(t *testing.T) {
 }
 
 func TestTaskSpawnTerminalCommentWrittenOncePerState(t *testing.T) {
-	s := schemaStore(t, "task_spawn_notice")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	x := relaneTask(t, s, relaneLane(t, "spawn-notice"), "spawn notice")
 	at := time.Date(2026, 11, 13, 1, 0, 0, 0, time.UTC)
@@ -128,7 +128,7 @@ func TestTaskSpawnTerminalCommentWrittenOncePerState(t *testing.T) {
 }
 
 func TestTaskSpawnStartConditionShowsBlockerState(t *testing.T) {
-	s := schemaStore(t, "task_spawn_start")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	lane := relaneLane(t, "spawn-start")
 	blocker := relaneTask(t, s, lane, "blocker")
@@ -143,9 +143,7 @@ func TestTaskSpawnStartConditionShowsBlockerState(t *testing.T) {
 	if got.StartCondition == nil || got.StartCondition.TaskID != blocker.ID || got.StartCondition.Until != "merged" || got.StartCondition.Met || got.StartCondition.TaskState != blocker.State {
 		t.Fatalf("start condition=%+v", got.StartCondition)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET state=$2 WHERE id=$1`, blocker.ID, StateMerged); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state=? WHERE id=?`, StateMerged, blocker.ID)
 	later := spawnTestInput(SpawnPending, at.Add(time.Minute))
 	later.StartCondition = &TaskSpawnStartInput{TaskID: blocker.ID, Until: "merged"}
 	got, _, err = s.PutTaskSpawn(ctx, queued.ID, later, "svc-panewire")
@@ -158,7 +156,7 @@ func TestTaskSpawnStartConditionShowsBlockerState(t *testing.T) {
 }
 
 func TestTaskStatesBlockersAndCondition(t *testing.T) {
-	s := schemaStore(t, "task_spawn_states")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	lane := relaneLane(t, "spawn-states")
 	blocker := relaneTask(t, s, lane, "blocker")
@@ -190,9 +188,7 @@ func TestTaskStatesBlockersAndCondition(t *testing.T) {
 	if xs[1].ConditionMet == nil || *xs[1].ConditionMet || len(xs[1].Blockers) != 1 || xs[1].Blockers[0] != blocker.ID {
 		t.Fatalf("waiting entry=%+v", xs[1])
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET state=$2 WHERE id=$1`, blocker.ID, StateMerged); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state=? WHERE id=?`, StateMerged, blocker.ID)
 	xs, err = s.TaskStates(ctx, ids, "")
 	if err != nil {
 		t.Fatal(err)
@@ -222,7 +218,7 @@ func TestTaskStatesBlockersAndCondition(t *testing.T) {
 // in request order, absent ids ascending, and the reading transaction's
 // now(). TaskStates reads the same entries, so the two routes cannot drift.
 func TestTaskStatesSnapshotAnswersEveryID(t *testing.T) {
-	s := schemaStore(t, "task_spawn_snapshot")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	lane := relaneLane(t, "spawn-snapshot")
 	first := relaneTask(t, s, lane, "first")
@@ -274,7 +270,7 @@ func TestTaskStatesSnapshotAnswersEveryID(t *testing.T) {
 }
 
 func TestWorkStatusQueuesOnlyRequestsInFlight(t *testing.T) {
-	s := schemaStore(t, "task_spawn_queue")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	x := relaneTask(t, s, relaneLane(t, "spawn-queue"), "spawn queue")
 	at := time.Date(2026, 11, 13, 1, 0, 0, 0, time.UTC)
@@ -313,16 +309,14 @@ func TestWorkStatusQueuesOnlyRequestsInFlight(t *testing.T) {
 // own copy of the task is merged or completed (YouTrack reopened it). The
 // hk-only page keeps the open-task test.
 func TestWorkStatusOverlayQueuesRequestsWhateverHKStateSays(t *testing.T) {
-	s := schemaStore(t, "task_spawn_overlay")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	x := relaneTask(t, s, relaneLane(t, "spawn-overlay"), "spawn overlay")
 	at := time.Date(2026, 11, 13, 1, 0, 0, 0, time.UTC)
 	if _, _, err := s.PutTaskSpawn(ctx, x.ID, spawnTestInput(SpawnPending, at), "svc-panewire"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET state=$2 WHERE id=$1`, x.ID, StateMerged); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state=? WHERE id=?`, StateMerged, x.ID)
 	overlay, err := s.ReadWorkStatusOverlay(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
