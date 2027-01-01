@@ -315,7 +315,7 @@ func splitNextID(ddl string) (string, string) {
 				depth--
 			}
 		default:
-			if depth != 0 || (c != ' ' && c != ',') {
+			if depth != 0 || (c != ' ' && c != '\t' && c != '\n' && c != ',') {
 				continue
 			}
 			if i+1 >= len(ddl) {
@@ -333,7 +333,7 @@ func splitNextID(ddl string) (string, string) {
 			if end == start+len(key) {
 				continue
 			}
-			return ddl[:start] + ddl[end:], ddl[start:end]
+			return ddl[:i] + ddl[end:], ddl[start:end]
 		}
 	}
 	return ddl, ""

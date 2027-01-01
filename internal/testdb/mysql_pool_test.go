@@ -432,6 +432,9 @@ func TestSplitNextID(t *testing.T) {
 	if strings.Contains(got, "AUTO_INCREMENT=12") {
 		t.Fatalf("normalized DDL kept the table option next id: %s", got)
 	}
+	if !strings.Contains(got, "ENGINE=InnoDB DEFAULT CHARSET") {
+		t.Fatalf("normalized DDL must keep the table options single-spaced: %q", got)
+	}
 	changed := strings.Replace(ddl, " AUTO_INCREMENT=9'", " AUTO_INCREMENT=10'", 1)
 	gotChanged, _ := splitNextID(changed)
 	if got == gotChanged {
