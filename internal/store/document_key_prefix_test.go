@@ -182,15 +182,10 @@ func TestConsolePrefixReadsUseIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The listing, the record page and the last-success scan, which MySQL reads
-	// one statement per prefix of each active service.
-	var prefixes int
-	if err := s.db().QueryRow(ctx, `SELECT SUM(JSON_LENGTH(record_prefixes)) FROM deploy_services WHERE active`).Scan(&prefixes); err != nil {
-		t.Fatal(err)
-	}
+	// The listing, the record page and the last-success scan.
 	statements := counter.StatementsMatching("FROM documents")
-	if len(statements) != 2+prefixes {
-		t.Fatalf("captured %d statements reading documents, want %d", len(statements), 2+prefixes)
+	if len(statements) != 3 {
+		t.Fatalf("captured %d statements reading documents, want 3", len(statements))
 	}
 	for _, st := range statements {
 		assertDocumentsKeyRange(t, s, st.SQL, st.Args)
