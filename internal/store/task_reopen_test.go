@@ -21,7 +21,7 @@ func TestReopenReasonRequired(t *testing.T) {
 }
 
 func TestReopenClearsCycleRefs(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	old := TaskRefs{PR: "https://github.com/example/project/pull/1", HeadSHA: strings.Repeat("a", 40), ReportPath: "jobs/old-job/report.md", JobID: "old-job", OriginTask: 123}
 	for _, terminal := range []string{"merged", "dropped"} {
@@ -78,7 +78,7 @@ func TestReopenClearsCycleRefs(t *testing.T) {
 }
 
 func TestReopenRefusesDisposition(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	for _, key := range []string{"A", "E"} {
 		merged := time.Now().UTC().Add(-time.Hour)
@@ -105,10 +105,8 @@ func TestReopenRefusesDisposition(t *testing.T) {
 	}
 	// Fail closed on key presence, matching NextTask even for a null payload.
 	for _, terminal := range []string{"merged", "dropped"} {
-		id := seedTaskRow(t, pool, "reopen-null-disposition", "malformed disposition", terminal)
-		if _, err := pool.Exec(ctx, `UPDATE tasks SET refs='{"disposition":null}'::jsonb WHERE id=$1`, id); err != nil {
-			t.Fatal(err)
-		}
+		id := tasksSeedTaskRow(t, s, "reopen-null-disposition", "malformed disposition", terminal)
+		mysqlSetupExec(t, s, `UPDATE tasks SET refs=CAST('{"disposition":null}' AS JSON) WHERE id=?`, id)
 		assertDispositionReopenRefused(t, s, id)
 	}
 }
@@ -129,16 +127,14 @@ func assertDispositionReopenRefused(t *testing.T, s *Store, id int64) {
 }
 
 func TestClaimRefusesDisposition(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	for _, state := range []string{"backlog", "unstarted", "developing"} {
 		for _, disposition := range []string{`{"schema":"disposition/v1"}`, `null`} {
-			id := seedTaskRow(t, pool, "claim-disposition", "defensive claim guard", state)
+			id := tasksSeedTaskRow(t, s, "claim-disposition", "defensive claim guard", state)
 			// claimed also exercises the replay path: it must refuse before
 			// accepting the matching claimant/job as an idempotent claim.
-			if _, err := pool.Exec(ctx, `UPDATE tasks SET refs=jsonb_build_object('disposition',$2::jsonb,'job_id','job-cycle'),claimed_by='builder' WHERE id=$1`, id, disposition); err != nil {
-				t.Fatal(err)
-			}
+			mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_OBJECT('disposition',CAST(? AS JSON),'job_id','job-cycle'),claimed_by='builder' WHERE id=?`, disposition, id)
 			before, _, err := s.GetTask(ctx, id)
 			if err != nil {
 				t.Fatal(err)
@@ -155,7 +151,7 @@ func TestClaimRefusesDisposition(t *testing.T) {
 }
 
 func TestReopenTerminalAuditAndRemerge(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	for _, terminal := range []string{"merged", "dropped"} {
 		x := relaneTask(t, s, relaneLane(t, "reopen"), "revert recovery")
