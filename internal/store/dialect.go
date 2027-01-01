@@ -214,11 +214,12 @@ func (s sqlQuerier) QueryRow(ctx context.Context, q string, args ...any) row {
 }
 func (s sqlQuerier) Begin(ctx context.Context) (transaction, error) {
 	// database/sql rolls the transaction back as soon as the BeginTx context
-	// is canceled; pgx does not, and callers detach the settle write from a
-	// canceled request context inside the same transaction
-	// (ProcessNextDecisionNotice, ProcessDecisionDigest). Statements still use
-	// the caller's ctx and its deferred Rollback ends the transaction.
-	tx, e := s.db.BeginTx(context.WithoutCancel(ctx), nil)
+	// is canceled, and it also gives up waiting for a pool connection when
+	// that context ends, so BEGIN follows the caller's context. A caller whose
+	// write must survive a cancel starts its transaction with a detached,
+	// time-limited context (ProcessNextDecisionNotice, ProcessDecisionDigest)
+	// and keeps the caller's ctx for statements before the send.
+	tx, e := s.db.BeginTx(ctx, nil)
 	if e != nil {
 		return nil, mapDriverError(e)
 	}
