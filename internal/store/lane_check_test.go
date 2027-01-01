@@ -63,7 +63,7 @@ func laneCheckFinding(c LaneCheck, name string) LaneCheckFinding {
 func laneCheckOutbox(t *testing.T, s *Store, lane string) int {
 	t.Helper()
 	var n int
-	if err := s.pool.QueryRow(context.Background(), `SELECT count(*) FROM notification_outbox WHERE kind='lane_check' AND target_lane=$1`, lane).Scan(&n); err != nil {
+	if err := s.db().QueryRow(context.Background(), `SELECT count(*) FROM notification_outbox WHERE kind='lane_check' AND target_lane=?`, lane).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -73,7 +73,7 @@ func laneCheckOutbox(t *testing.T, s *Store, lane string) int {
 // its acknowledgement clears it.
 func TestLaneCheckFindsOrderUnacked(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_order")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "order-project", "order-lane")
 	task := laneCheckTask(t, s, "order-project", "order-lane", "ordered work", 1)
 	order, err := s.CreateTaskOrder(ctx, CreateTaskOrderInput{TaskID: task.ID, Words: "start it", Actor: "operator", Channel: TaskOrderChannelCLI, Verified: true, Key: "order-key-1"})
@@ -98,7 +98,7 @@ func TestLaneCheckFindsOrderUnacked(t *testing.T) {
 // after the task last moved is a finding, as ids only.
 func TestLaneCheckFindsBlockerLanded(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_blocker")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "blocker-project", "blocker-lane")
 	blocker := laneCheckTask(t, s, "blocker-project", "blocker-lane", "the blocker", 1)
 	blocked := laneCheckTask(t, s, "blocker-project", "blocker-lane", "blocked work", 1)
@@ -123,7 +123,7 @@ func TestLaneCheckFindsBlockerLanded(t *testing.T) {
 // operator wait; clearing the wait brings it back, and wait_cleared reports it.
 func TestLaneCheckBlockerLandedSkipsOpenWait(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_blocker_wait")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "blocker-wait-project", "blocker-wait-lane")
 	blocker := laneCheckTask(t, s, "blocker-wait-project", "blocker-wait-lane", "the blocker", 1)
 	blocked := laneCheckTask(t, s, "blocker-wait-project", "blocker-wait-lane", "blocked work", 1)
@@ -169,12 +169,10 @@ func TestLaneCheckBlockerLandedSkipsOpenWait(t *testing.T) {
 // has room_to_run naming it.
 func TestLaneCheckFindsKeptBacklogAndRoomToRun(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_kept")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "kept-project", "kept-lane")
 	task := laneCheckTask(t, s, "kept-project", "kept-lane", "kept work", 2)
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1`, task.ID, time.Now().UTC().Add(-48*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, time.Now().UTC().Add(-48*time.Hour), task.ID)
 	now := time.Now().UTC()
 	c := laneCheckFindings(t, s, "kept-lane", now)
 	kept := laneCheckFinding(c, LaneFindingKeptBacklog)
@@ -203,12 +201,10 @@ func TestLaneCheckFindsKeptBacklogAndRoomToRun(t *testing.T) {
 // request is resolved.
 func TestLaneCheckKeptBacklogSkipsOpenDecision(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_kept_decision")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "decision-project", "decision-lane")
 	task := laneCheckTask(t, s, "decision-project", "decision-lane", "decided work", 2)
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1`, task.ID, time.Now().UTC().Add(-48*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, time.Now().UTC().Add(-48*time.Hour), task.ID)
 	request, err := s.RecordDecisionRequest(ctx, task.ID, "tester", decisionInput())
 	if err != nil {
 		t.Fatal(err)
@@ -231,12 +227,10 @@ func TestLaneCheckKeptBacklogSkipsOpenDecision(t *testing.T) {
 // look is a finding, and the lane's baseline is the look it recorded.
 func TestLaneCheckFindsWaitCleared(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_wait")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "wait-project", "wait-lane")
 	kept := laneCheckTask(t, s, "wait-project", "wait-lane", "kept work for a baseline", 2)
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1`, kept.ID, time.Now().UTC().Add(-48*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, time.Now().UTC().Add(-48*time.Hour), kept.ID)
 	waited := laneCheckTask(t, s, "wait-project", "wait-lane", "waited work", 3)
 	wait, err := s.AddTaskWait(ctx, waited.ID, TaskWaitInput{OnKind: WaitOnExternal, OnRef: "ci-build", Reason: "waiting on CI"}, "tester")
 	if err != nil {
@@ -265,12 +259,10 @@ func TestLaneCheckFindsWaitCleared(t *testing.T) {
 // state change re-noticing after the look.
 func TestLaneCheckDedupeBucketLookAndStateChange(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_dedupe")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "dedupe-project", "dedupe-lane")
 	task := laneCheckTask(t, s, "dedupe-project", "dedupe-lane", "dedupe work", 2)
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1`, task.ID, time.Now().UTC().Add(-48*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, time.Now().UTC().Add(-48*time.Hour), task.ID)
 	now := time.Now().UTC()
 	for range 2 {
 		if _, err := s.RunLaneCheck(ctx, now); err != nil {
@@ -306,9 +298,7 @@ func TestLaneCheckDedupeBucketLookAndStateChange(t *testing.T) {
 	}
 	// A new kept_backlog task changes the state and re-notices.
 	late := laneCheckTask(t, s, "dedupe-project", "dedupe-lane", "new kept work", 2)
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1`, late.ID, now.Add(-48*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, now.Add(-48*time.Hour), late.ID)
 	if _, err := s.RunLaneCheck(ctx, now.Add(12*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -323,12 +313,10 @@ func TestLaneCheckDedupeBucketLookAndStateChange(t *testing.T) {
 // baseline that removed the finding.
 func TestLaneCheckLookDoesNotRenotifyItsOwnWaitCleared(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_waitlook")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "waitlook-project", "waitlook-lane")
 	kept := laneCheckTask(t, s, "waitlook-project", "waitlook-lane", "standing kept work", 2)
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1`, kept.ID, time.Now().UTC().Add(-48*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, time.Now().UTC().Add(-48*time.Hour), kept.ID)
 	waited := laneCheckTask(t, s, "waitlook-project", "waitlook-lane", "task with a wait", 3)
 	now := time.Now().UTC()
 	if wrote, err := s.RunLaneCheck(ctx, now); err != nil || wrote != 1 {
@@ -370,12 +358,10 @@ func TestLaneCheckLookDoesNotRenotifyItsOwnWaitCleared(t *testing.T) {
 // so it gets no notice however much its backlog holds.
 func TestLaneCheckNeverNoticesOperatorDesk(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_desk")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "desk-project", "operator-desk")
 	task := laneCheckTask(t, s, "desk-project", "operator-desk", "desk work", 2)
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1`, task.ID, time.Now().UTC().Add(-48*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, time.Now().UTC().Add(-48*time.Hour), task.ID)
 	if _, err := s.RunLaneCheck(ctx, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +375,7 @@ func TestLaneCheckNeverNoticesOperatorDesk(t *testing.T) {
 // findings is refused, and a repeat changes nothing.
 func TestRecordLaneLookBindsNoticeToLane(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_look")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "look-project", "look-lane")
 	now := time.Now().UTC()
 	cur := laneCheckFindings(t, s, "look-lane", now)
@@ -418,21 +404,17 @@ func TestRecordLaneLookBindsNoticeToLane(t *testing.T) {
 // appeared between the notice and the look must not be silenced by it.
 func TestRecordLaneLookRefusesStateItDidNotSee(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_lookstale")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "lookstale-project", "lookstale-lane")
 	first := laneCheckTask(t, s, "lookstale-project", "lookstale-lane", "first kept work", 2)
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1`, first.ID, time.Now().UTC().Add(-48*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, time.Now().UTC().Add(-48*time.Hour), first.ID)
 	now := time.Now().UTC()
 	before := laneCheckFindings(t, s, "lookstale-lane", now)
 	if len(laneCheckFinding(before, LaneFindingKeptBacklog).TaskIDs) != 1 {
 		t.Fatal("no kept_backlog finding to name")
 	}
 	late := laneCheckTask(t, s, "lookstale-project", "lookstale-lane", "second kept work", 2)
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1`, late.ID, time.Now().UTC().Add(-48*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, time.Now().UTC().Add(-48*time.Hour), late.ID)
 	if _, _, err := s.RecordLaneLook(ctx, "lookstale-lane", before.NoticeEventID, "looked at the old notice", "lookstale-lane", now); err == nil {
 		t.Fatal("a stale notice was accepted and would silence the newer finding")
 	}
@@ -449,7 +431,7 @@ func TestRecordLaneLookRefusesStateItDidNotSee(t *testing.T) {
 // deterministic notice id would drop the second row.
 func TestLaneCheckReclearsAfterAQuietPeriod(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_reclear")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "reclear-project", "reclear-lane")
 	now := time.Unix(time.Now().UTC().Unix()/laneCheckBucketSeconds*laneCheckBucketSeconds, 0).UTC()
 	// The lane starts empty: the check records that as its last known state.
@@ -457,9 +439,7 @@ func TestLaneCheckReclearsAfterAQuietPeriod(t *testing.T) {
 		t.Fatalf("empty RunLaneCheck = %d, %v", wrote, err)
 	}
 	task := laneCheckTask(t, s, "reclear-project", "reclear-lane", "recurring kept work", 2)
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1`, task.ID, now.Add(-48*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, now.Add(-48*time.Hour), task.ID)
 	if wrote, err := s.RunLaneCheck(ctx, now.Add(time.Minute)); err != nil || wrote != 1 {
 		t.Fatalf("first finding RunLaneCheck = %d, %v", wrote, err)
 	}
@@ -477,7 +457,7 @@ func TestLaneCheckReclearsAfterAQuietPeriod(t *testing.T) {
 		t.Fatalf("quiet RunLaneCheck = %d, %v", wrote, err)
 	}
 	var cleared int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM lane_looks WHERE lane=$1 AND actor=$2`, "reclear-lane", laneLookStoreActor).Scan(&cleared); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM lane_looks WHERE lane=? AND actor=?`, "reclear-lane", laneLookStoreActor).Scan(&cleared); err != nil {
 		t.Fatal(err)
 	}
 	if cleared != 2 {
@@ -602,9 +582,7 @@ func laneCheckTriageIntake(t *testing.T, s *Store, ref, title string, project *s
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1`, x.ID, time.Now().UTC().Add(-age)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, time.Now().UTC().Add(-age), x.ID)
 	return x
 }
 
@@ -612,7 +590,7 @@ func laneCheckTriageIntake(t *testing.T, s *Store, ref, title string, project *s
 // named to its project's design lane, though the task sits in another lane; a
 // younger intake is not named.
 func TestLaneCheckTriageStaleGoesToProjectOwner(t *testing.T) {
-	s := schemaStore(t, "lane_triage_owner")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "triage-project", "triage-owner-lane")
 	project := "triage-project"
 	stale := laneCheckTriageIntake(t, s, "stale-1", "stale intake one", &project, 48*time.Hour)
@@ -628,11 +606,9 @@ func TestLaneCheckTriageStaleGoesToProjectOwner(t *testing.T) {
 
 func TestLegacyDiscussionProjectOwnerFallsBackToOperatorDesk(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_discussion_owner_recovery")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "legacy-discussion-owner", "old-design-lane")
-	if _, err := s.pool.Exec(ctx, `UPDATE task_projects SET design_lane=$2 WHERE name=$1`, "legacy-discussion-owner", LaneDiscussion); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE task_projects SET design_lane=? WHERE name=?`, LaneDiscussion, "legacy-discussion-owner")
 	owner, err := s.GetProjectOwner(ctx, "legacy-discussion-owner")
 	if err != nil || owner.DesignLane != LaneDiscussion || owner.EffectiveOwner != OperatorDeskLane {
 		t.Fatalf("legacy project owner=%+v err=%v, want effective owner %q", owner, err, OperatorDeskLane)
@@ -647,13 +623,11 @@ func TestLegacyDiscussionProjectOwnerFallsBackToOperatorDesk(t *testing.T) {
 
 func TestLaneCheckDoesNotNotifyAboutDiscussionTasks(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_discussion")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "discussion-project", "discussion-owner")
 	laneCheckFixture(t, s, "discussion-lane-owner-project", "discussion-owner")
 	// Seed a legacy owner accepted before discussion became a reserved lane.
-	if _, err := s.pool.Exec(ctx, `UPDATE task_projects SET design_lane=$2 WHERE name=$1`, "discussion-lane-owner-project", LaneDiscussion); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE task_projects SET design_lane=? WHERE name=?`, LaneDiscussion, "discussion-lane-owner-project")
 
 	project := "discussion-project"
 	ownerTask := laneCheckTriageIntake(t, s, "discussion-owner-task", "discussion task owned by design lane", &project, 48*time.Hour)
@@ -661,9 +635,7 @@ func TestLaneCheckDoesNotNotifyAboutDiscussionTasks(t *testing.T) {
 	discussionLaneTask := laneCheckTriageIntake(t, s, "discussion-lane-task", "discussion task in discussion owner project", &discussionProject, 48*time.Hour)
 	noProjectTask := laneCheckTriageIntake(t, s, "discussion-no-project", "discussion task owned by operator desk", nil, 48*time.Hour)
 	for _, task := range []Task{ownerTask, discussionLaneTask, noProjectTask} {
-		if _, err := s.pool.Exec(ctx, `UPDATE tasks SET lane=$2, created_at=$3 WHERE id=$1`, task.ID, LaneDiscussion, time.Now().UTC().Add(-48*time.Hour)); err != nil {
-			t.Fatal(err)
-		}
+		mysqlSetupExec(t, s, `UPDATE tasks SET lane=?, created_at=? WHERE id=?`, LaneDiscussion, time.Now().UTC().Add(-48*time.Hour), task.ID)
 	}
 
 	checks, err := s.LaneChecks(ctx, time.Now().UTC())
@@ -682,7 +654,7 @@ func TestLaneCheckDoesNotNotifyAboutDiscussionTasks(t *testing.T) {
 		t.Fatalf("RunLaneCheck wrote=%d err=%v, want no discussion notice", wrote, err)
 	}
 	var notices int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE kind='lane_check'`).Scan(&notices); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE kind='lane_check'`).Scan(&notices); err != nil {
 		t.Fatal(err)
 	}
 	if notices != 0 {
@@ -694,7 +666,7 @@ func TestLaneCheckDoesNotNotifyAboutDiscussionTasks(t *testing.T) {
 // decision request or an open wait is not named; one with neither is.
 func TestLaneCheckTriageStaleSkipsOpenDecisionAndWait(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_triage_hold")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "hold-project", "hold-lane")
 	project := "hold-project"
 	decided := laneCheckTriageIntake(t, s, "decided-1", "decided intake", &project, 48*time.Hour)
@@ -718,7 +690,7 @@ func TestLaneCheckTriageStaleSkipsOpenDecisionAndWait(t *testing.T) {
 // project, and nowhere else.
 func TestLaneCheckTriageStaleOwnerIsEffectiveProjectOwner(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_triage_pin")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "pin-project", "pin-lane")
 	if _, err := s.AddTaskProject(ctx, "pin-unowned", "tester"); err != nil {
 		t.Fatal(err)
@@ -746,16 +718,14 @@ func TestLaneCheckTriageStaleOwnerIsEffectiveProjectOwner(t *testing.T) {
 // triage_stale alone, even while one of its own backlog tasks is kept_backlog.
 func TestLaneCheckOperatorDeskHoldsOnlyTriageStale(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_triage_desk")
+	s := mysqlSchemaStore(t)
 	if _, err := s.AddTaskProject(ctx, "desk-owner-project", "tester"); err != nil {
 		t.Fatal(err)
 	}
 	project := "desk-owner-project"
 	intake := laneCheckTriageIntake(t, s, "desk-1", "desk intake", &project, 48*time.Hour)
 	kept := laneCheckTask(t, s, project, OperatorDeskLane, "desk kept work", 2)
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1`, kept.ID, time.Now().UTC().Add(-48*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, time.Now().UTC().Add(-48*time.Hour), kept.ID)
 	c := laneCheckFindings(t, s, OperatorDeskLane, time.Now().UTC())
 	if len(c.Findings) != 1 || c.Findings[0].Name != LaneFindingTriageStale || !slices.Equal(c.Findings[0].TaskIDs, []int64{intake.ID}) {
 		t.Fatalf("operator-desk findings = %+v, want only triage_stale [%d]", c.Findings, intake.ID)
@@ -766,14 +736,12 @@ func TestLaneCheckOperatorDeskHoldsOnlyTriageStale(t *testing.T) {
 // once, by its parent; its children, also in triage, are not named.
 func TestLaneCheckTriageStaleSetChildNotListed(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_triage_set")
+	s := mysqlSchemaStore(t)
 	set, _, err := s.EmitTicketSet(ctx, ticketSetFixture("triage-stale"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET created_at=$2 WHERE id=$1 OR parent_id=$1`, set.ParentID, time.Now().UTC().Add(-48*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=? OR parent_id=?`, time.Now().UTC().Add(-48*time.Hour), set.ParentID, set.ParentID)
 	got := laneCheckFinding(laneCheckFindings(t, s, OperatorDeskLane, time.Now().UTC()), LaneFindingTriageStale)
 	if !slices.Equal(got.TaskIDs, []int64{set.ParentID}) {
 		t.Fatalf("triage_stale ids = %v, want the set parent [%d] only", got.TaskIDs, set.ParentID)
@@ -784,7 +752,7 @@ func TestLaneCheckTriageStaleSetChildNotListed(t *testing.T) {
 // dropped) remove the finding.
 func TestLaneCheckTriageStaleLeavesWithTriage(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_triage_exit")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "exit-project", "exit-lane")
 	project := "exit-project"
 	sorted := laneCheckTriageIntake(t, s, "exit-1", "exit intake one", &project, 48*time.Hour)
@@ -809,7 +777,7 @@ func TestLaneCheckTriageStaleLeavesWithTriage(t *testing.T) {
 // new state and is noticed.
 func TestLaneCheckTriageStaleLookSilencesAndNewIntakeRenotices(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_triage_look")
+	s := mysqlSchemaStore(t)
 	laneCheckFixture(t, s, "look-triage-project", "look-triage-lane")
 	project := "look-triage-project"
 	laneCheckTriageIntake(t, s, "look-1", "first stale intake", &project, 48*time.Hour)
@@ -1016,7 +984,7 @@ func laneCheckCommentsBlockedAssert(t *testing.T, s *Store, now time.Time, want 
 // an agreeing binding are not, an empty project bound to an unmapped YouTrack
 // project is not, terminal and discussion tasks are not.
 func TestLaneCheckCommentsBlocked(t *testing.T) {
-	s := schemaStore(t, "lane_comments_blocked")
+	s := mysqlSchemaStore(t)
 	now := time.Now().UTC()
 	fix := laneCheckCommentsBlockedFixture(t, s, now)
 	laneCheckCommentsBlockedAssert(t, s, now, fix.want)
@@ -1027,7 +995,7 @@ func TestLaneCheckCommentsBlocked(t *testing.T) {
 // names operator-desk; the task's project and lane play no part.
 func TestLaneCheckCommentsBlockedOwner(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_comments_owner")
+	s := mysqlSchemaStore(t)
 	now := time.Now().UTC()
 	if _, err := s.SetProjectDesignLane(ctx, "handoffkeep", "handoffkeep-design", "tester", "owner test"); err != nil {
 		t.Fatal(err)
@@ -1110,7 +1078,7 @@ func TestLaneCheckCommentsBlockedNoticeText(t *testing.T) {
 // notice silences the finding, and a new id re-notices even inside the bucket.
 func TestLaneCheckCommentsBlockedLookSilencesUntilIDsChange(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "lane_comments_look")
+	s := mysqlSchemaStore(t)
 	now := time.Now().UTC()
 	fix := laneCheckCommentsBlockedFixture(t, s, now)
 	if wrote, err := s.RunLaneCheck(ctx, now); err != nil || wrote != 1 {

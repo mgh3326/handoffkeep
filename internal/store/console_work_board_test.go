@@ -19,7 +19,7 @@ func workBoardTask(t *testing.T, st *Store, refs TaskRefs) Task {
 // (hk 4425): sessions come from placed decisions, a terminal job ends its
 // session, PR and head come from the task's refs.
 func TestReadTaskWorkBoards(t *testing.T) {
-	st := schemaStore(t, "console_work_board")
+	st := mysqlSchemaStore(t)
 	owner := workBoardTask(t, st, TaskRefs{PR: "https://github.com/example/project/pull/42", HeadSHA: "abc1234"})
 	reviewTask := workBoardTask(t, st, TaskRefs{})
 	at := time.Now().UTC().Add(-time.Minute)
@@ -72,7 +72,7 @@ func TestReadTaskWorkBoards(t *testing.T) {
 }
 
 func TestReadTaskWorkBoardsNarrowReadsMatchOverlay(t *testing.T) {
-	st := schemaStore(t, "console_work_board_narrow")
+	st := mysqlSchemaStore(t)
 	base := time.Now().UTC().Add(-2 * time.Minute).Truncate(time.Microsecond)
 	task := workBoardTask(t, st, TaskRefs{PR: "https://github.com/example/project/pull/9", HeadSHA: "narrowhead"})
 	record := func(target Task, job string, attempt int, at time.Time, host, outcome, family, model, role string) {
@@ -177,7 +177,7 @@ func TestReadTaskWorkBoardsNarrowReadsMatchOverlay(t *testing.T) {
 }
 
 func TestReadTaskWorkBoardsEndsReplacedJobsFromTaskEvents(t *testing.T) {
-	st := schemaStore(t, "console_work_board_rebind")
+	st := mysqlSchemaStore(t)
 	rebound := workBoardTask(t, st, TaskRefs{})
 	if _, err := st.ClaimTask(t.Context(), rebound.ID, "old-worker", "old-job", ""); err != nil {
 		t.Fatal(err)
