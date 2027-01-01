@@ -243,7 +243,8 @@ func tasksSearchUsage() string {
 	return `usage: tasks search <words...> [--project P] [--state S | --open] [--lane L] [--limit N]
   Finds tasks by words across every state: the duplicate check before tasks add.
   Results come back by relevance, newest first within equal rank; no match exits 0 with {"tasks":[]}.
-  Words match titles (plus Korean title translations, translated bodies and comment bodies).
+  Searches the title, the body and each comment, also in their Korean translations.
+  Words may be in any order and any letter case, all in one of those; more than 8 words are one phrase.
   --limit accepts 1..50 (default 20).
   --state accepts: ` + strings.Join(store.AcceptedStateNames(), ", ") + `.
   --open keeps only unfinished tasks (everything but merged, deployed, completed, dropped and duplicate) and is exclusive with --state.`

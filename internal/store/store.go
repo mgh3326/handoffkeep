@@ -953,8 +953,9 @@ type SearchResult struct {
 	// Truncated is set on every row of a page that was cut at the result cap,
 	// so a truncated page is never presented as the complete result set.
 	Truncated bool `json:"truncated,omitempty"`
-	// Partial and TimedOut identify rows returned by an all-scope search whose
-	// YouTrack lane exceeded its deadline. They are additive wire fields.
+	// Partial and TimedOut identify rows of a search part of which exceeded its
+	// deadline: a YouTrack lane, or the documents part of the hk search. They are
+	// additive wire fields.
 	Partial   bool      `json:"partial,omitempty"`
 	TimedOut  bool      `json:"timed_out,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
@@ -4974,48 +4975,118 @@ func (s *Store) search(ctx context.Context, q, scope, session string, limit int)
 	if limit > 100 {
 		limit = 100
 	}
-	if scope == "ctx" {
+	switch scope {
+	case "ctx":
 		return s.searchCtx(ctx, q, session, limit)
-	}
-	if scope == "tasks" {
+	case "tasks":
 		return s.searchTasks(ctx, q, session, limit)
+	case "docs":
+		out, _, err := s.searchDocs(ctx, q, session, limit)
+		return out, err
 	}
-	out := []SearchResult{}
+	return s.searchAll(ctx, q, session, limit)
+}
+
+// searchAll is scope "all": tasks and documents, interleaved so neither starves
+// the other, under one page limit. A document whose key is the query leads. The
+// tasks are read first; when the time ends in the documents part, the tasks
+// found are the partial answer.
+func (s *Store) searchAll(ctx context.Context, q, session string, limit int) ([]SearchResult, error) {
+	tasks, err := s.searchTasks(ctx, q, session, limit)
+	if err != nil {
+		return nil, err
+	}
+	docs, keyFirst, err := s.searchDocs(ctx, q, session, limit)
+	late := false
+	if err != nil {
+		if len(tasks) == 0 || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, err
+		}
+		docs, late = nil, true
+	}
+	truncated := false
+	for _, lane := range [][]SearchResult{tasks, docs} {
+		for _, x := range lane {
+			truncated = truncated || x.Truncated
+			late = late || x.Partial
+		}
+	}
+	out := make([]SearchResult, 0, len(tasks)+len(docs))
+	if keyFirst {
+		out, docs = append(out, docs[0]), docs[1:]
+	}
+	for i := 0; i < len(tasks) || i < len(docs); i++ {
+		if i < len(tasks) {
+			out = append(out, tasks[i])
+		}
+		if i < len(docs) {
+			out = append(out, docs[i])
+		}
+	}
+	if len(out) > limit {
+		out, truncated = out[:limit], true
+	}
+	for i := range out {
+		out[i].Truncated = truncated
+		if late {
+			out[i].Partial, out[i].TimedOut = true, true
+		}
+	}
+	return out, nil
+}
+
+// taskDocsLinkTimeout bounds the task-link read of the documents part, which
+// runs even when the search's own time is up.
+const taskDocsLinkTimeout = time.Second
+
+// searchDocs is scope "docs" and the documents part of scope "all". keyFirst
+// reports that the first row is the document whose key is the query. When the
+// deadline ends the read and rows were found, they are returned marked Partial
+// and TimedOut.
+func (s *Store) searchDocs(ctx context.Context, q, session string, limit int) (out []SearchResult, keyFirst bool, err error) {
+	out = []SearchResult{}
 	// "#<n>" and bare-number queries are document-id lookups in the scopes
 	// that contain documents (all, docs), the same way scope "tasks" resolves
 	// task ids. The exact match always leads the page and a missing id yields
 	// an empty result set rather than rows that merely mention the digits.
 	exactDocKey := ""
-	if scope == "all" || scope == "docs" {
-		if NumericIDQuery(q) {
-			m := numericIDQuery.FindStringSubmatch(strings.TrimSpace(q))
-			id, e := strconv.ParseInt(m[1], 10, 64)
-			if e != nil {
-				return out, nil
-			}
-			docArgs := []any{session, id}
-			if s.dialect == mysqlDialect {
-				docArgs = []any{id, session, session}
-			}
-			row := s.db().QueryRow(ctx, sqlFor(s, `SELECT key,session,kind,left(body,160),created_at FROM documents WHERE id=$2 AND ($1='' OR session=$1)`, docExactMySQL), docArgs...)
-			var x SearchResult
-			switch e := row.Scan(&x.Key, &x.Session, &x.Kind, &x.Snippet, &x.CreatedAt); {
-			case e == nil:
-				x.Scope, x.Title = "docs", x.Key
-				out = append(out, x)
-				exactDocKey = x.Key
-			case errors.Is(e, ErrNoRows):
-				return out, nil
-			default:
-				return nil, fmt.Errorf("search docs exact: %w", e)
-			}
+	if NumericIDQuery(q) {
+		m := numericIDQuery.FindStringSubmatch(strings.TrimSpace(q))
+		id, e := strconv.ParseInt(m[1], 10, 64)
+		if e != nil {
+			return out, false, nil
+		}
+		docArgs := []any{session, id}
+		if s.dialect == mysqlDialect {
+			docArgs = []any{id, session, session}
+		}
+		row := s.db().QueryRow(ctx, sqlFor(s, `SELECT key,session,kind,left(body,160),created_at FROM documents WHERE id=$2 AND ($1='' OR session=$1)`, docExactMySQL), docArgs...)
+		var x SearchResult
+		switch e := row.Scan(&x.Key, &x.Session, &x.Kind, &x.Snippet, &x.CreatedAt); {
+		case e == nil:
+			x.Scope, x.Title = "docs", x.Key
+			out = append(out, x)
+			exactDocKey = x.Key
+		case errors.Is(e, ErrNoRows):
+			return out, false, nil
+		default:
+			return nil, false, fmt.Errorf("search docs exact: %w", e)
+		}
+	} else {
+		hits, found, e := s.ExactDocHit(ctx, strings.TrimSpace(q), session)
+		if e != nil {
+			return nil, false, e
+		}
+		if found {
+			out, keyFirst, exactDocKey = append(out, hits...), true, hits[0].Key
 		}
 	}
-	parts := []string{}
-	if scope == "all" || scope == "docs" {
-		parts = append(parts, `(SELECT 'docs' scope,key,session,key title,created_at,id row_id FROM documents WHERE ($1='' OR session=$1) AND (to_tsvector('simple',key || ' ' || body) @@ plainto_tsquery('simple',$2) OR key || ' ' || body ILIKE '%' || $4 || '%' ESCAPE '\') ORDER BY created_at DESC,key,session,title LIMIT $3)`)
-	}
-	mainSQL := `WITH candidates AS (` + strings.Join(parts, " UNION ALL ") + `), page AS MATERIALIZED (
+	var hits []SearchResult
+	if s.dialect == mysqlDialect {
+		hits, err = s.scanDocsMySQL(ctx, q, session, limit+1)
+	} else {
+		parts := []string{`(SELECT 'docs' scope,key,session,key title,created_at,id row_id FROM documents WHERE ($1='' OR session=$1) AND (to_tsvector('simple',key || ' ' || body) @@ plainto_tsquery('simple',$2) OR key || ' ' || body ILIKE '%' || $4 || '%' ESCAPE '\') ORDER BY created_at DESC,key,session,title LIMIT $3)`}
+		mainSQL := `WITH candidates AS (` + strings.Join(parts, " UNION ALL ") + `), page AS MATERIALIZED (
 		SELECT scope,key,session,title,created_at,row_id FROM candidates
 		ORDER BY created_at DESC,scope,key,session,title LIMIT $3
 	)
@@ -5027,45 +5098,63 @@ func (s *Store) search(ctx context.Context, q, scope, session string, limit int)
 	FROM page p
 	LEFT JOIN documents d ON p.scope='docs' AND d.id=p.row_id
 	ORDER BY p.created_at DESC,p.scope,p.key,p.session,p.title`
-	mainArgs := []any{session, q, limit + 1, pgLikeEscaper.Replace(q)}
-	if s.dialect == mysqlDialect {
-		mainSQL, mainArgs = docsSearchMySQL(q, session, limit+1)
+		hits, err = s.queryDocHits(ctx, mainSQL, []any{session, q, limit + 1, pgLikeEscaper.Replace(q)})
 	}
+	for _, x := range hits {
+		if x.Key != exactDocKey {
+			out = append(out, x)
+		}
+	}
+	late := false
+	if err != nil {
+		if len(out) == 0 || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, false, err
+		}
+		late, err = true, nil
+	}
+	truncated := len(out) > limit
+	if truncated {
+		out = out[:limit]
+	}
+	for i := range out {
+		out[i].Truncated = truncated
+		if late {
+			out[i].Partial, out[i].TimedOut = true, true
+		}
+	}
+	linkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskDocsLinkTimeout)
+	defer cancel()
+	if err = s.linkTaskDocs(linkCtx, out); err != nil {
+		return nil, false, err
+	}
+	return out, keyFirst, nil
+}
+
+// queryDocHits runs a statement whose columns are a docs SearchResult. The rows
+// read before an error are returned with it.
+func (s *Store) queryDocHits(ctx context.Context, sql string, args []any) ([]SearchResult, error) {
 	if capture, ok := ctx.Value(searchCaptureKey{}).(searchCapture); ok {
-		capture(mainSQL, mainArgs)
+		capture(sql, args)
 	}
-	rows, e := s.db().Query(ctx, mainSQL, mainArgs...)
-	if e != nil {
-		return nil, fmt.Errorf("search: %w", e)
+	rows, err := s.db().Query(ctx, sql, args...)
+	if err != nil {
+		return nil, fmt.Errorf("search: %w", err)
 	}
 	defer rows.Close()
+	out := []SearchResult{}
 	for rows.Next() {
 		var x SearchResult
 		var refs []byte
-		if e = rows.Scan(&x.Scope, &x.Key, &x.Session, &x.Kind, &x.Title, &x.Snippet, &refs, &x.CreatedAt); e != nil {
-			return nil, e
+		if err = rows.Scan(&x.Scope, &x.Key, &x.Session, &x.Kind, &x.Title, &x.Snippet, &refs, &x.CreatedAt); err != nil {
+			return out, err
 		}
-		if e = json.Unmarshal(refs, &x.Refs); e != nil {
-			return nil, e
-		}
-		if x.Scope == "docs" && x.Key == exactDocKey {
-			continue
+		if err = json.Unmarshal(refs, &x.Refs); err != nil {
+			return out, err
 		}
 		out = append(out, x)
 	}
-	if e = rows.Err(); e != nil {
-		return nil, e
-	}
-	if len(out) > limit {
-		out = out[:limit]
-		for i := range out {
-			out[i].Truncated = true
-		}
-	}
-	if scope == "all" || scope == "docs" {
-		if e = s.linkTaskDocs(ctx, out); e != nil {
-			return nil, e
-		}
+	if err = rows.Err(); err != nil {
+		return out, fmt.Errorf("search: %w", err)
 	}
 	return out, nil
 }

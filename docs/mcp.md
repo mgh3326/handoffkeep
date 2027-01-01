@@ -417,7 +417,7 @@ attachment id) is untouched.
 
 | Tool | Kind | Arguments | Result |
 | --- | --- | --- | --- |
-| `task_search` | read | `query`, optional `state`/`lane`/`project`, `limit` ≤ 50 | Task summaries from the console search path, including Korean translations |
+| `task_search` | read | `query`, optional `state`/`lane`/`project`, `limit` ≤ 50 | Task summaries for words in the title, body or comments, including Korean translations ([What search reads](#what-search-reads)) |
 | `task_show` | read | `id` | Title (with `title_ko` when present), state, priority, lane, project, `refs.pr`, last 20 comments, last 10 events |
 | `task_get` | read | `id` | One task in full: body, state, priority, kind, lane, project, area, `claimed_by`, `refs`, parent, children, relations and blockers, `project_owner`, translations, YouTrack link, timestamps, `console_url`, `attachments`, `external_links`, `field_sync`, `field_sources`; comments and events are a five-item preview |
 | `task_list` | read | optional `state`/`lane`/`project`/`milestone_id`, `limit` ≤ 100, `cursor`, `updated_since` | Task summaries; paged calls also carry `next_cursor` |
@@ -500,6 +500,32 @@ below 1 uses the default.
 `check_runs_list`는 예외입니다. `limit`을 생략하거나 0을 주면 20건을 조회하고, 1~100 범위를 벗어난 나머지 값은 거절합니다. `number`를 지정하면 1 이상이어야 합니다.
 
 `web_builds_list`도 예외입니다. `limit`을 생략하거나 0을 주면 50건을 조회하고, 1~100 범위를 벗어난 값은 `/v1`처럼 거절합니다.
+
+## What search reads
+
+This is hk's own search (`task_search`, `search_context`, `/v1/search`, `tasks
+search` and the console) on MySQL. A server set to
+`HANDOFFKEEP_SEARCH_BACKEND=youtrack` answers `/v1/search`, `search_context`
+and task search from YouTrack instead, by YouTrack's rules.
+
+- Tasks: the title, the body (the document `body_doc` names) and each comment,
+  each as written or in its Korean translation.
+- Documents: the key and body. The bodies of automatic review prompts (keys
+  `briefs/mwr-*` and `review/mwr-*`) are not searched; their keys are.
+- Words: the query is split at white space and every word must be found, in any
+  order and without regard to case. All words must be in one title, one body,
+  one comment or one document. A query of more than 8 words is matched as one
+  phrase. `%` and `_` are ordinary characters.
+- Scope `all` returns tasks and documents in turn under one limit. A document
+  whose key is the query comes first, as does an exact id.
+- Documents are read newest first by id. When the 5 second limit
+  (`HANDOFFKEEP_SEARCH_TIMEOUT`) ends first, the rows found are returned with
+  `partial` and `timed_out`; with no row the search fails with
+  `search_timeout`.
+
+A PostgreSQL server differs: it also matches by full-text words, searches a
+task body only in translation, searches review prompt bodies, has no 8 word
+rule, orders documents by creation time and does not read them in ranges.
 
 ## Field ownership
 

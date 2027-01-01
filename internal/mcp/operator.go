@@ -44,7 +44,7 @@ func registerOperatorTools(s *gmcp.Server, service api.Service, p principal) {
 	o := operatorTools{service: service, principal: p}
 	gmcp.AddTool(s, &gmcp.Tool{
 		Name:        "task_search",
-		Description: "Search hk tasks by text, using the console search path including Korean translations. Optional state, lane and project filters narrow the result. Returns JSON task summaries with console_url and the YouTrack id when the task is mirrored.",
+		Description: "Search hk tasks by words in the title, body or a comment, also in their Korean translations; words may be in any order, all in one of those, and more than 8 words are matched as one phrase. Optional state, lane and project filters narrow the result. Returns JSON task summaries with console_url and the YouTrack id when the task is mirrored.",
 		Annotations: readOnlyAnnotations(),
 	}, o.taskSearch)
 	gmcp.AddTool(s, &gmcp.Tool{
@@ -274,7 +274,7 @@ func stateMatches(task store.Task, filter store.StateFilter) bool {
 }
 
 type taskSearchInput struct {
-	Query   string `json:"query" jsonschema:"Required. Text to search in task titles, bodies and Korean translations; blank is refused. Example: inbox."`
+	Query   string `json:"query" jsonschema:"Required. Words to search in task titles, bodies, comments and Korean translations, in any order; blank is refused. Example: inbox."`
 	State   string `json:"state,omitempty" jsonschema:"Optional. State filter; allowed values: triage, backlog, unstarted, researching, developing, reviewing, merged, deployed, completed, dropped, duplicate, icebox; legacy aliases claimed, in_progress, verifying, join, hold, needs_decision and reopened are accepted; empty means every state. Example: backlog."`
 	Lane    string `json:"lane,omitempty" jsonschema:"Optional. Restrict to tasks in this lane; empty means every lane. Example: agent-requests."`
 	Project string `json:"project,omitempty" jsonschema:"Optional. Restrict to tasks in this project name; empty means every project. Example: handoffkeep."`
