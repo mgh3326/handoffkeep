@@ -26,6 +26,7 @@ func TestParseOriginTable(t *testing.T) {
 		{name: "fragment", raw: "https://files.example.com/#x", bad: true},
 		{name: "empty fragment marker", raw: "https://files.example.com/#", bad: true},
 		{name: "empty hostname with port", raw: "https://:443", bad: true},
+		{name: "empty port", raw: "https://files.example.com:", bad: true},
 		{name: "user", raw: "https://user@files.example.com", bad: true},
 		{name: "bad port", raw: "https://files.example.com:bad", bad: true},
 	} {
