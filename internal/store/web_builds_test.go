@@ -158,10 +158,10 @@ func TestWebBuildJSONHasNoAddress(t *testing.T) {
 	}
 }
 
-func TestWebBuilds(t *testing.T) { exerciseWebBuilds(t, schemaStore(t, "webbuilds")) }
+func TestWebBuilds(t *testing.T) { exerciseWebBuilds(t, mysqlSchemaStore(t)) }
 
 func TestWebBuildsConcurrent(t *testing.T) {
-	exerciseWebBuildsConcurrent(t, schemaStore(t, "webbuildsrace"))
+	exerciseWebBuildsConcurrent(t, mysqlSchemaStore(t))
 }
 
 func webTestTask(t *testing.T, s *Store) int64 {
