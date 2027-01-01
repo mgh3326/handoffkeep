@@ -20,7 +20,7 @@ type sqlDialect struct {
 	system string
 	// relation matches the first table of a statement.
 	relation *regexp.Regexp
-	// mysql selects MySQL's quoting and comment rules in normalizeSQL.
+	// mysql selects MySQL's quoting and comment rules in normalizeStatement.
 	mysql bool
 }
 
@@ -196,9 +196,6 @@ func (spans querySpans) end(rowsAffected int64, failed bool) {
 }
 
 var numberLiteral = regexp.MustCompile(`(?i)^(?:0x[0-9a-f_]+|0o[0-7_]+|0b[01_]+|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:e[+-]?[0-9_]+)?)`)
-
-// normalizeSQL is normalizeStatement for PostgreSQL text.
-func normalizeSQL(sql string) string { return normalizeStatement(sql, false) }
 
 // normalizeStatement removes values even from SQL that didn't use bind
 // parameters. Quoted identifiers are also removed: dynamic identifiers can

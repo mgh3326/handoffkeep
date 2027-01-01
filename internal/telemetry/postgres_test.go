@@ -88,11 +88,11 @@ func TestNormalizeSQL(t *testing.T) {
 		{"SELECT " + strings.Repeat("x", 16<<10), "[filtered statement]"},
 	} {
 		t.Run(test.want, func(t *testing.T) {
-			got := normalizeSQL(test.sql)
+			got := normalizeStatement(test.sql, false)
 			if got != test.want {
 				t.Fatalf("got %q want %q", got, test.want)
 			}
-			if twice := normalizeSQL(got); twice != got {
+			if twice := normalizeStatement(got, false); twice != got {
 				t.Fatalf("normalization not idempotent: %q -> %q", got, twice)
 			}
 		})
