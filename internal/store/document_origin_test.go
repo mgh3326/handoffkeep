@@ -6,10 +6,10 @@ import (
 )
 
 func TestDocumentTaskAndOrigin(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	taskA := seedTaskRow(t, pool, "doc-origin", "task a", "backlog")
-	taskB := seedTaskRow(t, pool, "doc-origin", "task b", "backlog")
+	taskA := docsSeedTaskRow(t, s, "doc-origin", "task a", "backlog")
+	taskB := docsSeedTaskRow(t, s, "doc-origin", "task b", "backlog")
 	put := func(key, body string, task *int64, class string) (Document, bool) {
 		t.Helper()
 		d, changed, err := s.PutDocument(ctx, Document{Key: key, Kind: "design", Body: body, CreatedBy: "tester", TaskID: task, OriginClass: class})
@@ -26,7 +26,7 @@ func TestDocumentTaskAndOrigin(t *testing.T) {
 		t.Fatalf("old-shape put: %+v changed=%t err=%v", got, changed, err)
 	}
 	var nullClass bool
-	if err := pool.QueryRow(ctx, `SELECT origin_class IS NULL AND task_id IS NULL FROM documents WHERE key=$1`, old.Key).Scan(&nullClass); err != nil || !nullClass {
+	if err := s.db().QueryRow(ctx, "SELECT origin_class IS NULL AND task_id IS NULL FROM documents WHERE `key`=?", old.Key).Scan(&nullClass); err != nil || !nullClass {
 		t.Fatalf("old-shape row stores NULLs: %t err=%v", nullClass, err)
 	}
 

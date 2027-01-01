@@ -10,15 +10,16 @@ import (
 // A "#<n>" or bare-number query in a scope that contains documents resolves
 // the document id first, exactly like scope "tasks" resolves task ids: the
 // exact match leads the page and a document whose key or body merely contains
-// the digits must never outrank it (#551).
+// the digits must never outrank it (#551). MySQL matches "#<n>" as written, so
+// the mentioning document cites both forms.
 func TestSearchDocsExactIDLeads(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	target, _, err := s.PutDocument(ctx, Document{Key: "k/id-target", Kind: "note", Body: "plain body", CreatedBy: "t"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = s.PutDocument(ctx, Document{Key: "k/mentions-" + strconv.FormatInt(target.ID, 10), Kind: "note", Body: "body cites " + strconv.FormatInt(target.ID, 10), CreatedBy: "t"}); err != nil {
+	if _, _, err = s.PutDocument(ctx, Document{Key: "k/mentions-" + strconv.FormatInt(target.ID, 10), Kind: "note", Body: "body cites " + strconv.FormatInt(target.ID, 10) + " as #" + strconv.FormatInt(target.ID, 10), CreatedBy: "t"}); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{"#" + strconv.FormatInt(target.ID, 10), strconv.FormatInt(target.ID, 10)} {
@@ -77,41 +78,44 @@ func TestSearchDocsExactIDLeads(t *testing.T) {
 	}
 }
 
-// hk 6202: LIKE wildcards (_ and %) in doc search queries match literally on
-// PostgreSQL, matching MySQL's docsSearchMySQL behavior.
+// hk 6202: LIKE wildcards (_ and %) in doc search queries match literally, with
+// and without a session filter.
 func TestSearchDocsWildcardsAreLiteral(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
-	under, _, err := s.PutDocument(ctx, Document{Key: "k/under", Kind: "note", Body: "a_c literal match", CreatedBy: "t"})
+	const session = "wildcards"
+	under, _, err := s.PutDocument(ctx, Document{Key: "k/under", Kind: "note", Session: session, Body: "a_c literal match", CreatedBy: "t"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = s.PutDocument(ctx, Document{Key: "k/under-decoy", Kind: "note", Body: "abc decoy match", CreatedBy: "t"}); err != nil {
+	if _, _, err = s.PutDocument(ctx, Document{Key: "k/under-decoy", Kind: "note", Session: session, Body: "abc decoy match", CreatedBy: "t"}); err != nil {
 		t.Fatal(err)
 	}
-	pct, _, err := s.PutDocument(ctx, Document{Key: "k/pct", Kind: "note", Body: "100% complete", CreatedBy: "t"})
+	pct, _, err := s.PutDocument(ctx, Document{Key: "k/pct", Kind: "note", Session: session, Body: "100% complete", CreatedBy: "t"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = s.PutDocument(ctx, Document{Key: "k/pct-decoy", Kind: "note", Body: "100x complete", CreatedBy: "t"}); err != nil {
+	if _, _, err = s.PutDocument(ctx, Document{Key: "k/pct-decoy", Kind: "note", Session: session, Body: "100x complete", CreatedBy: "t"}); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, scope := range []string{"docs", "all"} {
-		xs, err := s.Search(ctx, "a_c", scope, "", 10)
-		if err != nil {
-			t.Fatalf("search a_c scope=%s: %v", scope, err)
-		}
-		if len(xs) != 1 || xs[0].Key != under.Key {
-			t.Fatalf("search a_c scope=%s: got %v, want [%s]", scope, resultKeys(xs), under.Key)
-		}
+	for _, filter := range []string{"", session} {
+		for _, scope := range []string{"docs", "all"} {
+			xs, err := s.Search(ctx, "a_c", scope, filter, 10)
+			if err != nil {
+				t.Fatalf("search a_c session=%q scope=%s: %v", filter, scope, err)
+			}
+			if len(xs) != 1 || xs[0].Key != under.Key {
+				t.Fatalf("search a_c session=%q scope=%s: got %v, want [%s]", filter, scope, resultKeys(xs), under.Key)
+			}
 
-		xs, err = s.Search(ctx, "100%", scope, "", 10)
-		if err != nil {
-			t.Fatalf("search 100%% scope=%s: %v", scope, err)
-		}
-		if len(xs) != 1 || xs[0].Key != pct.Key {
-			t.Fatalf("search 100%% scope=%s: got %v, want [%s]", scope, resultKeys(xs), pct.Key)
+			xs, err = s.Search(ctx, "100%", scope, filter, 10)
+			if err != nil {
+				t.Fatalf("search 100%% session=%q scope=%s: %v", filter, scope, err)
+			}
+			if len(xs) != 1 || xs[0].Key != pct.Key {
+				t.Fatalf("search 100%% session=%q scope=%s: got %v, want [%s]", filter, scope, resultKeys(xs), pct.Key)
+			}
 		}
 	}
 }
@@ -119,7 +123,7 @@ func TestSearchDocsWildcardsAreLiteral(t *testing.T) {
 // Scopes other than tasks also mark a page cut at the cap: every returned row
 // carries truncated=true, and a page that fits reports no truncation (#551).
 func TestSearchScopesCapAndTruncated(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	for i := 0; i < 7; i++ {
 		if _, _, err := s.PutDocument(ctx, Document{Key: fmt.Sprintf("capprobe/%d", i), Kind: "note", Body: "x", CreatedBy: "t"}); err != nil {
@@ -181,7 +185,7 @@ func TestSearchScopesCapAndTruncated(t *testing.T) {
 }
 
 func TestGetDocumentByID(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	put, _, err := s.PutDocument(ctx, Document{Key: "k/by-id", Kind: "note", Body: "by id body", CreatedBy: "t"})
 	if err != nil {
