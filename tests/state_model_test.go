@@ -57,7 +57,7 @@ func stateModelTask(t *testing.T, raw []byte) store.Task {
 func stateModelForce(t *testing.T, s *store.Store, id int64, state string) {
 	t.Helper()
 	pool := benchPool(t)
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET state=$2, claimed_by='seed-worker', refs=refs||'{"job_id":"seed-job"}'::jsonb WHERE id=$1`, id, state); err != nil {
+	if _, err := pool.ExecContext(t.Context(), `UPDATE tasks SET state=?, claimed_by='seed-worker', refs=JSON_SET(refs,'$.job_id','seed-job') WHERE id=?`, state, id); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -165,7 +165,7 @@ func TestOldStateNamesInFilters(t *testing.T) {
 		x := stateModelKind(t, s, lane, state, "implement")
 		stateModelForce(t, s, x.ID, state)
 		if flagged {
-			if _, err := benchPool(t).Exec(t.Context(), `UPDATE tasks SET awaiting_decision=true WHERE id=$1`, x.ID); err != nil {
+			if _, err := benchPool(t).ExecContext(t.Context(), `UPDATE tasks SET awaiting_decision=true WHERE id=?`, x.ID); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -291,7 +291,7 @@ func TestHierarchyRoutes(t *testing.T) {
 	// The triage gate over HTTP.
 	triage := stateModelKind(t, s, lane, "triage", "implement")
 	stateModelForce(t, s, triage.ID, "triage")
-	if _, err := benchPool(t).Exec(t.Context(), `UPDATE tasks SET priority=0 WHERE id=$1`, triage.ID); err != nil {
+	if _, err := benchPool(t).ExecContext(t.Context(), `UPDATE tasks SET priority=0 WHERE id=?`, triage.ID); err != nil {
 		t.Fatal(err)
 	}
 	status, raw = stateModelCall(t, h, "POST", fmt.Sprintf("/v1/tasks/%d/transition", triage.ID), map[string]any{"to": "backlog", "note": "accept"})

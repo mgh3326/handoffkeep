@@ -14,8 +14,21 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/remote"
 	"github.com/mgh3326/handoffkeep/internal/store"
+	"github.com/mgh3326/handoffkeep/internal/testdb"
 	"github.com/mgh3326/handoffkeep/internal/ytwrite"
 )
+
+// pgStore opens a store on PostgreSQL. Tests of the copy to YouTrack stay on
+// PostgreSQL until whether that code stays is decided separately.
+func pgStore(t *testing.T) *store.Store {
+	t.Helper()
+	s, err := store.Open(t.Context(), testdb.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s
+}
 
 func ytEnroll(t *testing.T, s *store.Store, task int64) {
 	t.Helper()
@@ -44,7 +57,7 @@ func ytOps(t *testing.T, s *store.Store, task int64) []ytwrite.Op {
 // youtrack_projection: the op that will copy the comment, never a claim that
 // YouTrack has it.
 func TestAllAuthorizedCommentEntrypointsEnqueue(t *testing.T) {
-	s := taskTestStore(t)
+	s := pgStore(t)
 	s.SetYTCommentsMode(store.YTCommentsCanary)
 	task := newTask(t, s, taskLane(t), "yt canary entry points", 0)
 	ytEnroll(t, s, task.ID)
@@ -100,7 +113,7 @@ func TestAllAuthorizedCommentEntrypointsEnqueue(t *testing.T) {
 		t.Fatalf("projection outside the canary = %d %v", status, body)
 	}
 
-	us := uiStore(t)
+	us := pgStore(t)
 	us.SetYTCommentsMode(store.YTCommentsCanary)
 	fixture := newUIJWTFixture(t)
 	hub := newFakeIngressHub(t)
@@ -122,7 +135,7 @@ func TestAllAuthorizedCommentEntrypointsEnqueue(t *testing.T) {
 // The op view shows what the operator needs and nothing else: no body, no raw
 // error, no key; every unresolved state reads as pending.
 func TestOpsViewUsesSafeDTO(t *testing.T) {
-	s := taskTestStore(t)
+	s := pgStore(t)
 	s.SetYTCommentsMode(store.YTCommentsCanary)
 	task := newTask(t, s, taskLane(t), "yt ops view", 0)
 	ytEnroll(t, s, task.ID)

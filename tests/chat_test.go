@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,20 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
-func chatPool(t *testing.T) *pgxpool.Pool {
+func chatPool(t *testing.T) *sql.DB {
 	t.Helper()
-	url := testdb.URL(t)
-	p, err := pgxpool.New(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(p.Close)
-	return p
+	return openTestDB(t, testDatabase(t))
 }
 
 func chatQuestionID(t *testing.T, n int) string {
@@ -411,14 +404,14 @@ func TestChatPostAtomicReplayAndDeskIsolation(t *testing.T) {
 		t.Fatalf("explicit resolution Q=%+v err=%v", q, err)
 	}
 	p := chatPool(t)
-	if _, err := p.Exec(t.Context(), `UPDATE chat_messages SET created_at=now()-interval '2 years' WHERE id=$1`, first.ID); err != nil {
+	if _, err := p.ExecContext(t.Context(), `UPDATE chat_messages SET created_at=DATE_SUB(NOW(), INTERVAL 2 YEAR) WHERE id=?`, first.ID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.PruneChat(t.Context(), 100); err != nil {
 		t.Fatal(err)
 	}
 	var retained int
-	if err := p.QueryRow(t.Context(), `SELECT count(*) FROM chat_messages WHERE id=$1`, first.ID).Scan(&retained); err != nil || retained != 1 {
+	if err := p.QueryRowContext(t.Context(), `SELECT count(*) FROM chat_messages WHERE id=?`, first.ID).Scan(&retained); err != nil || retained != 1 {
 		t.Fatalf("desk pruned: count=%d err=%v", retained, err)
 	}
 }
@@ -429,7 +422,7 @@ func TestChatPostCrossConversationAndSecretRejected(t *testing.T) {
 	defer h.Close()
 	q := chatQuestionID(t, 91)
 	p := chatPool(t)
-	if _, err := p.Exec(t.Context(), `INSERT INTO chat_questions(id,conversation_id,lane,body,state,created_at,updated_at) VALUES($1,'other-desk','other-lane','foreign','pending',now(),now())`, q); err != nil {
+	if _, err := p.ExecContext(t.Context(), `INSERT INTO chat_questions(id,conversation_id,lane,body,state,created_at,updated_at) VALUES(?,'other-desk','other-lane','foreign','pending',now(),now())`, q); err != nil {
 		t.Fatal(err)
 	}
 	base := map[string]any{"conversation_id": store.ChatConversationID, "body": "answer", "source_channel": "web", "origin_event_id": fmt.Sprintf("cross-%d", time.Now().UnixNano()), "question_ids": []string{q}}
@@ -523,49 +516,53 @@ func TestChatCheckConstraintsRejectInvalidRows(t *testing.T) {
 	taskTestStore(t)
 	p := chatPool(t)
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano()%100000000)
-	if _, err := p.Exec(t.Context(), `INSERT INTO chat_questions(id,lane,body,state,created_at,updated_at) VALUES($1,'lane-a','x','bogus',now(),now())`, "Q-20260101-"+suffix[:2]); err == nil {
+	if _, err := p.ExecContext(t.Context(), `INSERT INTO chat_questions(id,lane,body,state,created_at,updated_at) VALUES(?,'lane-a','x','bogus',now(),now())`, "Q-20260101-"+suffix[:2]); err == nil {
 		t.Fatal("bogus state insert succeeded")
 	}
-	if _, err := p.Exec(t.Context(), `INSERT INTO chat_messages(author,body,relay_state,created_at) VALUES('director','x','stored',now())`); err == nil {
+	if _, err := p.ExecContext(t.Context(), `INSERT INTO chat_messages(author,body,relay_state,created_at) VALUES('director','x','stored',now())`); err == nil {
 		t.Fatal("director author insert succeeded")
 	}
-	if _, err := p.Exec(t.Context(), `INSERT INTO chat_messages(author,body,relay_state,created_at) VALUES('operator','x','bogus',now())`); err == nil {
+	if _, err := p.ExecContext(t.Context(), `INSERT INTO chat_messages(author,body,relay_state,created_at) VALUES('operator','x','bogus',now())`); err == nil {
 		t.Fatal("bogus relay_state insert succeeded")
 	}
-	if _, err := p.Exec(t.Context(), `INSERT INTO chat_questions(id,lane,body,state,created_at,updated_at) VALUES('X-20260101-01','lane-a','x','pending',now(),now())`); err == nil {
+	if _, err := p.ExecContext(t.Context(), `INSERT INTO chat_questions(id,lane,body,state,created_at,updated_at) VALUES('X-20260101-01','lane-a','x','pending',now(),now())`); err == nil {
 		t.Fatal("bad id format insert succeeded")
 	}
 }
 
-func clearExpiredChatRows(t *testing.T, p *pgxpool.Pool) {
+func clearExpiredChatRows(t *testing.T, p *sql.DB) {
 	t.Helper()
 	for _, table := range []string{"chat_questions", "chat_messages"} {
-		if _, err := p.Exec(t.Context(), `DELETE FROM `+table+` WHERE created_at < now() - interval '1 year'`); err != nil {
+		if _, err := p.ExecContext(t.Context(), `DELETE FROM `+table+` WHERE created_at < DATE_SUB(NOW(), INTERVAL 1 YEAR)`); err != nil {
 			t.Fatal(err)
 		}
 	}
 }
 
-func insertChatQuestion(t *testing.T, p *pgxpool.Pool, id, state, age string) {
+func insertChatQuestion(t *testing.T, p *sql.DB, id, state string, ageDays int) {
 	t.Helper()
-	if _, err := p.Exec(t.Context(), `INSERT INTO chat_questions(id,lane,body,state,created_at,updated_at) VALUES($1,'lane-a','retention',$2,now()-$3::interval,now())`, id, state, age); err != nil {
+	if _, err := p.ExecContext(t.Context(), `INSERT INTO chat_questions(id,lane,body,state,created_at,updated_at) VALUES(?,'lane-a','retention',?,DATE_SUB(NOW(), INTERVAL ? DAY),now())`, id, state, ageDays); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func insertChatMessage(t *testing.T, p *pgxpool.Pool, body, relayState, age string) int64 {
+func insertChatMessage(t *testing.T, p *sql.DB, body, relayState string, ageDays int) int64 {
 	t.Helper()
-	var id int64
-	if err := p.QueryRow(t.Context(), `INSERT INTO chat_messages(author,body,relay_state,created_at,delivered_at) VALUES('operator',$1,$2,now()-$3::interval,CASE WHEN $2='delivered' THEN now()-$3::interval END) RETURNING id`, body, relayState, age).Scan(&id); err != nil {
+	res, err := p.ExecContext(t.Context(), `INSERT INTO chat_messages(author,body,relay_state,created_at,delivered_at) VALUES('operator',?,?,DATE_SUB(NOW(), INTERVAL ? DAY),CASE WHEN ?='delivered' THEN DATE_SUB(NOW(), INTERVAL ? DAY) END)`, body, relayState, ageDays, relayState, ageDays)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
 		t.Fatal(err)
 	}
 	return id
 }
 
-func chatRowCount(t *testing.T, p *pgxpool.Pool, query string, arg any, want int) {
+func chatRowCount(t *testing.T, p *sql.DB, query string, arg any, want int) {
 	t.Helper()
 	var n int
-	if err := p.QueryRow(t.Context(), query, arg).Scan(&n); err != nil {
+	if err := p.QueryRowContext(t.Context(), query, arg).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != want {
@@ -579,17 +576,17 @@ func TestChatRetentionPreservesExpiredNonTerminalRows(t *testing.T) {
 	clearExpiredChatRows(t, p)
 	nano := time.Now().UnixNano()
 	pendingID := fmt.Sprintf("Q-20260101-%d", nano)
-	insertChatQuestion(t, p, pendingID, "pending", "1 year 1 day")
+	insertChatQuestion(t, p, pendingID, "pending", 366)
 	prefix := fmt.Sprintf("keep-%d-", nano)
-	storedID := insertChatMessage(t, p, prefix+"stored", "stored", "1 year 1 day")
-	failedID := insertChatMessage(t, p, prefix+"failed", "failed", "1 year 1 day")
+	storedID := insertChatMessage(t, p, prefix+"stored", "stored", 366)
+	failedID := insertChatMessage(t, p, prefix+"failed", "failed", 366)
 	deleted, err := s.PruneChat(t.Context(), store.ChatPruneMaxDelete)
 	if err != nil || deleted != 0 {
 		t.Fatalf("deleted=%d err=%v — non-terminal rows must never be pruned", deleted, err)
 	}
-	chatRowCount(t, p, `SELECT count(*) FROM chat_questions WHERE id=$1`, pendingID, 1)
-	chatRowCount(t, p, `SELECT count(*) FROM chat_messages WHERE id=$1`, storedID, 1)
-	chatRowCount(t, p, `SELECT count(*) FROM chat_messages WHERE id=$1`, failedID, 1)
+	chatRowCount(t, p, `SELECT count(*) FROM chat_questions WHERE id=?`, pendingID, 1)
+	chatRowCount(t, p, `SELECT count(*) FROM chat_messages WHERE id=?`, storedID, 1)
+	chatRowCount(t, p, `SELECT count(*) FROM chat_messages WHERE id=?`, failedID, 1)
 }
 
 func TestChatRetentionDeletesExpiredTerminalRows(t *testing.T) {
@@ -599,17 +596,17 @@ func TestChatRetentionDeletesExpiredTerminalRows(t *testing.T) {
 	nano := time.Now().UnixNano()
 	resolvedID := fmt.Sprintf("Q-20260101-%d", nano)
 	withdrawnID := fmt.Sprintf("Q-20260101-%d", nano+1)
-	insertChatQuestion(t, p, resolvedID, "resolved", "1 year 1 day")
-	insertChatQuestion(t, p, withdrawnID, "withdrawn", "1 year 1 day")
+	insertChatQuestion(t, p, resolvedID, "resolved", 366)
+	insertChatQuestion(t, p, withdrawnID, "withdrawn", 366)
 	prefix := fmt.Sprintf("gone-%d-", nano)
-	deliveredID := insertChatMessage(t, p, prefix+"delivered", "delivered", "1 year 1 day")
+	deliveredID := insertChatMessage(t, p, prefix+"delivered", "delivered", 366)
 	deleted, err := s.PruneChat(t.Context(), store.ChatPruneMaxDelete)
 	if err != nil || deleted != 3 {
 		t.Fatalf("deleted=%d err=%v", deleted, err)
 	}
-	chatRowCount(t, p, `SELECT count(*) FROM chat_questions WHERE id=$1`, resolvedID, 0)
-	chatRowCount(t, p, `SELECT count(*) FROM chat_questions WHERE id=$1`, withdrawnID, 0)
-	chatRowCount(t, p, `SELECT count(*) FROM chat_messages WHERE id=$1`, deliveredID, 0)
+	chatRowCount(t, p, `SELECT count(*) FROM chat_questions WHERE id=?`, resolvedID, 0)
+	chatRowCount(t, p, `SELECT count(*) FROM chat_questions WHERE id=?`, withdrawnID, 0)
+	chatRowCount(t, p, `SELECT count(*) FROM chat_messages WHERE id=?`, deliveredID, 0)
 }
 
 func TestChatRetentionKeepsFreshRowsAnyState(t *testing.T) {
@@ -618,22 +615,22 @@ func TestChatRetentionKeepsFreshRowsAnyState(t *testing.T) {
 	clearExpiredChatRows(t, p)
 	nano := time.Now().UnixNano()
 	for i, state := range []string{"pending", "resolved", "withdrawn"} {
-		insertChatQuestion(t, p, fmt.Sprintf("Q-20260101-%d", nano+int64(i)), state, "11 months")
+		insertChatQuestion(t, p, fmt.Sprintf("Q-20260101-%d", nano+int64(i)), state, 330)
 	}
 	prefix := fmt.Sprintf("fresh-%d-", nano)
 	messageIDs := map[string]int64{}
 	for _, state := range []string{"stored", "delivered", "failed"} {
-		messageIDs[state] = insertChatMessage(t, p, prefix+state, state, "11 months")
+		messageIDs[state] = insertChatMessage(t, p, prefix+state, state, 330)
 	}
 	deleted, err := s.PruneChat(t.Context(), store.ChatPruneMaxDelete)
 	if err != nil || deleted != 0 {
 		t.Fatalf("deleted=%d err=%v — fresh rows must survive regardless of state", deleted, err)
 	}
 	for i := range 3 {
-		chatRowCount(t, p, `SELECT count(*) FROM chat_questions WHERE id=$1`, fmt.Sprintf("Q-20260101-%d", nano+int64(i)), 1)
+		chatRowCount(t, p, `SELECT count(*) FROM chat_questions WHERE id=?`, fmt.Sprintf("Q-20260101-%d", nano+int64(i)), 1)
 	}
 	for _, id := range messageIDs {
-		chatRowCount(t, p, `SELECT count(*) FROM chat_messages WHERE id=$1`, id, 1)
+		chatRowCount(t, p, `SELECT count(*) FROM chat_messages WHERE id=?`, id, 1)
 	}
 }
 
@@ -641,19 +638,27 @@ func TestChatRetentionLeavesExistingTablesAlone(t *testing.T) {
 	s := taskTestStore(t)
 	p := chatPool(t)
 	nano := time.Now().UnixNano()
-	var docID int64
-	if err := p.QueryRow(t.Context(), `INSERT INTO documents(key,kind,body,sha256,created_by,created_at,updated_at) VALUES($1,'note','old doc','x','test',now()-interval '2 years',now()) RETURNING id`, fmt.Sprintf("retention-doc-%d", nano)).Scan(&docID); err != nil {
+	res, err := p.ExecContext(t.Context(), "INSERT INTO documents(`key`,kind,body,sha256,created_by,created_at,updated_at) VALUES(?,'note','old doc','x','test',DATE_SUB(NOW(), INTERVAL 2 YEAR),now())", fmt.Sprintf("retention-doc-%d", nano))
+	if err != nil {
 		t.Fatal(err)
 	}
-	var relayID int64
-	if err := p.QueryRow(t.Context(), `INSERT INTO relay_events(kind,job_id,epoch,owner_lane,received_at) VALUES('job.escalate',$1,0,'lane-a',now()-interval '2 years') RETURNING id`, fmt.Sprintf("retention-job-%d", nano)).Scan(&relayID); err != nil {
+	docID, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err = p.ExecContext(t.Context(), `INSERT INTO relay_events(kind,job_id,epoch,owner_lane,received_at) VALUES('job.escalate',?,0,'lane-a',DATE_SUB(NOW(), INTERVAL 2 YEAR))`, fmt.Sprintf("retention-job-%d", nano))
+	if err != nil {
+		t.Fatal(err)
+	}
+	relayID, err := res.LastInsertId()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.PruneChat(t.Context(), store.ChatPruneMaxDelete); err != nil {
 		t.Fatal(err)
 	}
-	chatRowCount(t, p, `SELECT count(*) FROM documents WHERE id=$1`, docID, 1)
-	chatRowCount(t, p, `SELECT count(*) FROM relay_events WHERE id=$1`, relayID, 1)
+	chatRowCount(t, p, `SELECT count(*) FROM documents WHERE id=?`, docID, 1)
+	chatRowCount(t, p, `SELECT count(*) FROM relay_events WHERE id=?`, relayID, 1)
 }
 
 func TestChatRetentionHonorsDeleteCap(t *testing.T) {
@@ -662,24 +667,24 @@ func TestChatRetentionHonorsDeleteCap(t *testing.T) {
 	clearExpiredChatRows(t, p)
 	prefix := fmt.Sprintf("prunecap-%d-", time.Now().UnixNano())
 	for i := range 10 {
-		insertChatMessage(t, p, fmt.Sprintf("%s%d", prefix, i), "delivered", "1 year 1 day")
+		insertChatMessage(t, p, fmt.Sprintf("%s%d", prefix, i), "delivered", 366)
 	}
 	deleted, err := s.PruneChat(t.Context(), 4)
 	if err != nil || deleted != 4 {
 		t.Fatalf("deleted=%d err=%v", deleted, err)
 	}
 	var remaining int
-	if err := p.QueryRow(t.Context(), `SELECT count(*) FROM chat_messages WHERE body LIKE $1`, prefix+"%").Scan(&remaining); err != nil || remaining != 6 {
+	if err := p.QueryRowContext(t.Context(), `SELECT count(*) FROM chat_messages WHERE body LIKE ?`, prefix+"%").Scan(&remaining); err != nil || remaining != 6 {
 		t.Fatalf("remaining=%d err=%v", remaining, err)
 	}
 	deleted, err = s.PruneChat(t.Context(), 4)
 	if err != nil || deleted != 4 {
 		t.Fatalf("second deleted=%d err=%v", deleted, err)
 	}
-	if err := p.QueryRow(t.Context(), `SELECT count(*) FROM chat_messages WHERE body LIKE $1`, prefix+"%").Scan(&remaining); err != nil || remaining != 2 {
+	if err := p.QueryRowContext(t.Context(), `SELECT count(*) FROM chat_messages WHERE body LIKE ?`, prefix+"%").Scan(&remaining); err != nil || remaining != 2 {
 		t.Fatalf("second remaining=%d err=%v", remaining, err)
 	}
-	if _, err := p.Exec(t.Context(), `DELETE FROM chat_messages WHERE body LIKE $1`, prefix+"%"); err != nil {
+	if _, err := p.ExecContext(t.Context(), `DELETE FROM chat_messages WHERE body LIKE ?`, prefix+"%"); err != nil {
 		t.Fatal(err)
 	}
 }

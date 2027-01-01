@@ -7,23 +7,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestUIWorkRecords(t *testing.T) {
-	_, url := testdb.Schema(t, "ui_work")
+	url := testDatabase(t)
 	s, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
-	pool, err := pgxpool.New(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	pool := openTestDB(t, url)
 	suffix := fmt.Sprint(time.Now().UnixNano())
 	projects := []string{"work-a-" + suffix, "work-b-" + suffix}
 	var tasks []store.Task
@@ -50,14 +44,18 @@ func TestUIWorkRecords(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var changeID int64
-	if err := pool.QueryRow(t.Context(), `INSERT INTO changes(repo,pr_number,state,opened_at,created_at,updated_at) VALUES('example/repo',42,'open',now(),now(),now()) RETURNING id`).Scan(&changeID); err != nil {
+	changeRes, err := pool.ExecContext(t.Context(), `INSERT INTO changes(repo,pr_number,state,opened_at,created_at,updated_at) VALUES('example/repo',42,'open',now(),now(),now())`)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(t.Context(), `INSERT INTO change_tasks(change_id,task_id,relation,created_at) VALUES($1,$2,'implements',now())`, changeID, task.ID); err != nil {
+	changeID, err := changeRes.LastInsertId()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(t.Context(), `INSERT INTO reviews(change_id,reviewed_head,round,pass,lens,high,recorded_at) VALUES($1,'head',1,1,'security',NULL,now()),($1,'head',1,1,'correctness',2,now())`, changeID); err != nil {
+	if _, err := pool.ExecContext(t.Context(), `INSERT INTO change_tasks(change_id,task_id,relation,created_at) VALUES(?,?,'implements',now())`, changeID, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ExecContext(t.Context(), `INSERT INTO reviews(change_id,reviewed_head,round,pass,lens,high,recorded_at) VALUES(?,'head',1,1,'security',NULL,now()),(?,'head',1,1,'correctness',2,now())`, changeID, changeID); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 101; i++ {
@@ -65,7 +63,7 @@ func TestUIWorkRecords(t *testing.T) {
 		if _, _, err := s.ClaimJob(t.Context(), store.Job{JobID: id, TaskID: &task.ID, Host: "test-host", CreatedBy: "test"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(t.Context(), `UPDATE jobs SET skills='[{"name":"test","source":"local","version_or_hash":"v1","calls":2}]'::jsonb, skills_supported=true WHERE job_id=$1`, id); err != nil {
+		if _, err := pool.ExecContext(t.Context(), `UPDATE jobs SET skills='[{"name":"test","source":"local","version_or_hash":"v1","calls":2}]', skills_supported=true WHERE job_id=?`, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -124,7 +122,7 @@ func TestUIWorkRecords(t *testing.T) {
 			t.Fatal("missing skills")
 		}
 	}
-	if _, err := pool.Exec(t.Context(), `ALTER TABLE task_origins RENAME COLUMN provider TO invalid_provider`); err != nil {
+	if _, err := pool.ExecContext(t.Context(), `ALTER TABLE task_origins RENAME COLUMN provider TO invalid_provider`); err != nil {
 		t.Fatal(err)
 	}
 	res := uiRequest(t, h.Client(), http.MethodGet, path, assertion, "")

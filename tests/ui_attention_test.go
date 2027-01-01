@@ -4,6 +4,7 @@ package tests
 // database alone.
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,8 +14,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 func getAttention(t *testing.T, client *http.Client, base, assertion string) (int, map[string]any) {
@@ -50,22 +49,22 @@ func wantKeys(t *testing.T, what string, value any, want ...string) {
 	}
 }
 
-func execAttention(t *testing.T, db *pgx.Conn, sql string, args ...any) {
+func execAttention(t *testing.T, db *sql.DB, sql string, args ...any) {
 	t.Helper()
-	if _, err := db.Exec(t.Context(), sql, args...); err != nil {
+	if _, err := db.ExecContext(t.Context(), sql, args...); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestUIAttentionShape(t *testing.T) {
-	s, db := attentionSchemaStore(t, "ui_attention")
+	s, db := attentionSchemaStore(t)
 	seedDeployGolden(t, s, db)
 	now := time.Now().UTC()
 	execAttention(t, db, `INSERT INTO decision_requests(source,source_ref,lane,question,due_at,status,created_at,updated_at)
-		VALUES('chat','req-1','desk','Ship the console?',$1,'open',$2,$2)`, now.Add(-time.Minute), now.Add(-time.Hour))
+		VALUES('chat','req-1','desk','Ship the console?',?,'open',?,?)`, now.Add(-time.Minute), now.Add(-time.Hour), now.Add(-time.Hour))
 	execAttention(t, db, `INSERT INTO tasks(lane,title,kind,state,awaiting_decision,created_by,created_at,updated_at)
-		VALUES('desk','Waiting task','implement','developing',true,'test',$1,$1),
-		      ('desk','Stalled task','implement','reviewing',false,'test',$2,$2)`, now.Add(-2*time.Hour), now.Add(-72*time.Hour))
+		VALUES('desk','Waiting task','implement','developing',true,'test',?,?),
+		      ('desk','Stalled task','implement','reviewing',false,'test',?,?)`, now.Add(-2*time.Hour), now.Add(-2*time.Hour), now.Add(-72*time.Hour), now.Add(-72*time.Hour))
 
 	fixture := newUIJWTFixture(t)
 	h := newUITestServer(t, s, fixture, "", "", 0)
@@ -148,7 +147,7 @@ func TestUIAttentionShape(t *testing.T) {
 }
 
 func TestUIAttentionEmptyListsAreArrays(t *testing.T) {
-	s, _ := attentionSchemaStore(t, "ui_attention_empty")
+	s := taskTestStore(t)
 	fixture := newUIJWTFixture(t)
 	h := newUITestServer(t, s, fixture, "", "", 0)
 	defer h.Close()
@@ -166,7 +165,7 @@ func TestUIAttentionEmptyListsAreArrays(t *testing.T) {
 }
 
 func TestUIAttentionAuthBoundary(t *testing.T) {
-	s, _ := attentionSchemaStore(t, "ui_attention_auth")
+	s := taskTestStore(t)
 	fixture := newUIJWTFixture(t)
 	h := newUITestServer(t, s, fixture, "", "", 0)
 	defer h.Close()
@@ -196,7 +195,7 @@ func TestUIAttentionAuthBoundary(t *testing.T) {
 }
 
 func TestUIAttentionStoreFailure(t *testing.T) {
-	s, _ := attentionSchemaStore(t, "ui_attention_fail")
+	s := taskTestStore(t)
 	fixture := newUIJWTFixture(t)
 	h := newUITestServer(t, s, fixture, "", "", 0)
 	defer h.Close()
@@ -219,7 +218,7 @@ func (c *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 // The attention route never calls the hub; the glance route does. The second
 // half is what shows the counter is wired to the hub client.
 func TestUIAttentionMakesNoHubCalls(t *testing.T) {
-	s, _ := attentionSchemaStore(t, "ui_attention_hub")
+	s := taskTestStore(t)
 	fixture := newUIJWTFixture(t)
 	counter := &countingTransport{}
 	h := newUITestServerWithClient(t, s, fixture, "http://hub.invalid", "hub-token", 0, &http.Client{Transport: counter})

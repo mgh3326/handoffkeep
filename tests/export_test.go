@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
@@ -64,17 +63,14 @@ func exportDecode(t *testing.T, resp *http.Response) exportResponse {
 
 func exportRecount(t *testing.T, dbURL, where string, args ...any) (int, map[string]int, map[string]int) {
 	t.Helper()
-	db, err := pgx.Connect(t.Context(), dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close(t.Context())
+	db := openTestDB(t, dbURL)
+	defer db.Close()
 	var total int
-	if err := db.QueryRow(t.Context(), `SELECT COUNT(*) FROM tasks WHERE `+where, args...).Scan(&total); err != nil {
+	if err := db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM tasks WHERE `+where, args...).Scan(&total); err != nil {
 		t.Fatal(err)
 	}
 	byState, byLane := map[string]int{}, map[string]int{}
-	rows, err := db.Query(t.Context(), `SELECT state,lane FROM tasks WHERE `+where, args...)
+	rows, err := db.QueryContext(t.Context(), `SELECT state,lane FROM tasks WHERE `+where, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +227,7 @@ func TestExportRouteAuthAndValidation(t *testing.T) {
 // three lanes, then compares the export's counts and rows against an
 // independent recount over the same tables.
 func TestExportCountsAndFilters(t *testing.T) {
-	s, dbURL := schemaTestStore(t, "export_counts")
+	s, dbURL := testStoreAndDatabase(t)
 	h := taskHTTP(s)
 	defer h.Close()
 	laneA, laneB, laneC := taskLane(t), taskLane(t), taskLane(t)
@@ -326,12 +322,12 @@ func TestExportCountsAndFilters(t *testing.T) {
 		query, where string
 		args         []any
 	}{
-		{"?lane=" + laneA, "lane=$1", []any{laneA}},
-		{"?lane=" + laneB, "lane=$1", []any{laneB}},
-		{"?state=merged", "state=$1", []any{"merged"}},
-		{"?state=dropped", "state=$1", []any{"dropped"}},
-		{"?parent_lane=" + laneA, "parent_lane=$1", []any{laneA}},
-		{"?lane=" + laneA + "&state=backlog", "lane=$1 AND state=$2", []any{laneA, "backlog"}},
+		{"?lane=" + laneA, "lane=?", []any{laneA}},
+		{"?lane=" + laneB, "lane=?", []any{laneB}},
+		{"?state=merged", "state=?", []any{"merged"}},
+		{"?state=dropped", "state=?", []any{"dropped"}},
+		{"?parent_lane=" + laneA, "parent_lane=?", []any{laneA}},
+		{"?lane=" + laneA + "&state=backlog", "lane=? AND state=?", []any{laneA, "backlog"}},
 	} {
 		wantTotal, wantByState, wantByLane := exportRecount(t, dbURL, tc.where, tc.args...)
 		resp = exportGet(t, h, "node-token", tc.query+"&limit=10000")

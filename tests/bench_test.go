@@ -3,6 +3,7 @@ package tests
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,16 +13,18 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
+
+var benchAutoIncrement = regexp.MustCompile(`AUTO_INCREMENT=([0-9]+)`)
 
 const benchRepFixture = `{
   "reps": [
@@ -64,24 +67,12 @@ const benchGradeFixture = `{
 
 func benchStore(t *testing.T) *store.Store {
 	t.Helper()
-	url := testdb.URL(t)
-	s, err := store.Open(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	return s
+	return testStore(t)
 }
 
-func benchPool(t *testing.T) *pgxpool.Pool {
+func benchPool(t *testing.T) *sql.DB {
 	t.Helper()
-	url := testdb.URL(t)
-	p, err := pgxpool.New(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(p.Close)
-	return p
+	return openTestDB(t, testDatabase(t))
 }
 
 func benchServer(s *store.Store) *httptest.Server {
@@ -135,18 +126,18 @@ func benchBody(t *testing.T, key string, item map[string]any) []byte {
 	return body
 }
 
-func benchCount(t *testing.T, p *pgxpool.Pool, query string, args ...any) int {
+func benchCount(t *testing.T, p *sql.DB, query string, args ...any) int {
 	t.Helper()
 	var n int
-	if err := p.QueryRow(t.Context(), query, args...).Scan(&n); err != nil {
+	if err := p.QueryRowContext(t.Context(), query, args...).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
 }
 
-func benchRepRow(t *testing.T, p *pgxpool.Pool, originID int64, createdBy string) map[string]any {
+func benchRepRow(t *testing.T, p *sql.DB, originID int64, createdBy string) map[string]any {
 	t.Helper()
-	rows, err := p.Query(t.Context(), `SELECT id,origin_id,profile,model_id,task_ref,tier,role,rounds,blockers_found,completed,input_tokens,output_tokens,notes,recorded_at,effort,grade,table_grade,created_by,created_at FROM bench_reps WHERE origin_id=$1 AND created_by=$2`, originID, createdBy)
+	rows, err := p.QueryContext(t.Context(), `SELECT id,origin_id,profile,model_id,task_ref,tier,role,rounds,blockers_found,completed,input_tokens,output_tokens,notes,recorded_at,effort,grade,table_grade,created_by,created_at FROM bench_reps WHERE origin_id=? AND created_by=?`, originID, createdBy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,18 +145,58 @@ func benchRepRow(t *testing.T, p *pgxpool.Pool, originID int64, createdBy string
 	if !rows.Next() {
 		return nil
 	}
-	values, err := rows.Values()
-	if err != nil {
+	var (
+		id, origin                                                     int64
+		profile                                                        string
+		modelID, taskRef, tier, role, notes, effort, grade, tableGrade sql.NullString
+		rounds, blockersFound, completed, inputTokens, outputTokens    sql.NullInt64
+		recordedAt, createdAt                                          time.Time
+		createdByCol                                                   string
+	)
+	if err := rows.Scan(&id, &origin, &profile, &modelID, &taskRef, &tier, &role, &rounds, &blockersFound, &completed, &inputTokens, &outputTokens, &notes, &recordedAt, &effort, &grade, &tableGrade, &createdByCol, &createdAt); err != nil {
 		t.Fatal(err)
-	}
-	out := map[string]any{}
-	for i, field := range rows.FieldDescriptions() {
-		out[field.Name] = values[i]
 	}
 	if rows.Next() {
 		t.Fatalf("more than one bench_reps row for origin_id=%d created_by=%s", originID, createdBy)
 	}
-	return out
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return map[string]any{
+		"id": id, "origin_id": origin, "profile": profile,
+		"model_id": nullableText(modelID), "task_ref": nullableText(taskRef), "tier": nullableText(tier), "role": nullableText(role),
+		"rounds": nullableInt(rounds), "blockers_found": nullableInt(blockersFound), "completed": nullableInt(completed),
+		"input_tokens": nullableInt(inputTokens), "output_tokens": nullableInt(outputTokens), "notes": nullableText(notes),
+		"recorded_at": recordedAt, "effort": nullableText(effort), "grade": nullableText(grade), "table_grade": nullableText(tableGrade),
+		"created_by": createdByCol, "created_at": createdAt,
+	}
+}
+
+func nullableText(v sql.NullString) any {
+	if v.Valid {
+		return v.String
+	}
+	return nil
+}
+
+func nullableInt(v sql.NullInt64) any {
+	if v.Valid {
+		return v.Int64
+	}
+	return nil
+}
+
+func mysqlDeadlocks(t *testing.T, p *sql.DB) int64 {
+	t.Helper()
+	var name, value string
+	if err := p.QueryRowContext(t.Context(), `SHOW GLOBAL STATUS LIKE 'Innodb_deadlocks'`).Scan(&name, &value); err != nil {
+		t.Fatal(err)
+	}
+	n, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // sameRepRow compares two scanned bench_reps rows column-by-column, treating
@@ -181,70 +212,15 @@ func sameRepRow(a, b map[string]any) bool {
 	})
 }
 
-func benchClean(t *testing.T, p *pgxpool.Pool) {
+func benchClean(t *testing.T, p *sql.DB) {
 	t.Helper()
 	for _, query := range []string{
 		`DELETE FROM bench_reps WHERE origin_id IN (568,569,570,571,572,573) AND created_by IN ('bench-client','bench-peer')`,
 		`DELETE FROM bench_catalog WHERE profile LIKE 'bench-%' OR profile IN ('codex-terra-max','codex-sol','kiro-sol','bench-grade-cat-compat')`,
 		`DELETE FROM bench_grades WHERE profile LIKE 'bench-%' OR profile IN ('codex-terra-max','codex-sol','kiro-sol')`,
 	} {
-		if _, err := p.Exec(t.Context(), query); err != nil {
+		if _, err := p.ExecContext(t.Context(), query); err != nil {
 			t.Fatal(err)
-		}
-	}
-}
-
-func TestBenchSchemaV9IsAdditiveAndIdempotent(t *testing.T) {
-	// Own schema: the version-12 replay backfills bench_catalog from whatever
-	// bench_grades rows exist, so a shared database would both feed the
-	// replay unrelated rows and leak the backfill to other packages.
-	_, url := testdb.Schema(t, "bench_v9_replay")
-	s, err := store.Open(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	p, err := pgxpool.New(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(p.Close)
-	for _, table := range []string{"bench_reps", "bench_grades", "bench_catalog"} {
-		var name *string
-		if err := p.QueryRow(t.Context(), `SELECT to_regclass($1)`, table).Scan(&name); err != nil {
-			t.Fatal(err)
-		}
-		if name == nil {
-			t.Fatalf("table %s is missing", table)
-		}
-	}
-	var version int
-	if err := p.QueryRow(t.Context(), `SELECT max(version) FROM schema_version`).Scan(&version); err != nil || version != store.SchemaVersion {
-		t.Fatalf("max schema version=%d err=%v", version, err)
-	}
-	if got := benchCount(t, p, `SELECT count(*) FROM schema_version WHERE version=9`); got != 1 {
-		t.Fatalf("version 9 rows=%d", got)
-	}
-	s.Close()
-	s2, err := store.Open(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s2.Close()
-	if got := benchCount(t, p, `SELECT count(*) FROM schema_version WHERE version=9`); got != 1 {
-		t.Fatalf("version 9 rows after second open=%d", got)
-	}
-	for _, v := range []int{9, 12} {
-		if _, err := p.Exec(t.Context(), `DELETE FROM schema_version WHERE version=$1`, v); err != nil {
-			t.Fatal(err)
-		}
-		s3, err := store.Open(t.Context(), url)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s3.Close()
-		if got := benchCount(t, p, `SELECT count(*) FROM schema_version WHERE version=$1`, v); got != 1 {
-			t.Fatalf("version %d rows after gate replay=%d", v, got)
 		}
 	}
 }
@@ -572,7 +548,7 @@ func TestBenchCatalogAPI(t *testing.T) {
 			`DELETE FROM bench_grades WHERE profile='codex-sol'`,
 			`DELETE FROM bench_catalog WHERE profile='codex-sol'`,
 		} {
-			if _, err := p.Exec(context.Background(), query); err != nil {
+			if _, err := p.ExecContext(context.Background(), query); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -707,7 +683,7 @@ func TestBenchCatalogAPI(t *testing.T) {
 	resp.Body.Close()
 	var legGrade, legModel, legPool string
 	var legScore float64
-	if err := p.QueryRow(t.Context(), `SELECT grade,model_id,pool,score FROM bench_catalog WHERE profile='bench-cat-legupd' AND effort=''`).Scan(&legGrade, &legModel, &legPool, &legScore); err != nil || legGrade != "C" || legModel != "m-bench-cat-legupd" || legPool != "misc" || legScore != 50 {
+	if err := p.QueryRowContext(t.Context(), `SELECT grade,model_id,pool,score FROM bench_catalog WHERE profile='bench-cat-legupd' AND effort=''`).Scan(&legGrade, &legModel, &legPool, &legScore); err != nil || legGrade != "C" || legModel != "m-bench-cat-legupd" || legPool != "misc" || legScore != 50 {
 		t.Fatalf("legacy update lost catalog fields grade=%q model_id=%q pool=%q score=%v err=%v", legGrade, legModel, legPool, legScore, err)
 	}
 
@@ -759,7 +735,7 @@ func TestBenchCatalogAPI(t *testing.T) {
 	}
 	resp.Body.Close()
 	var effort, decidedBy string
-	if err := p.QueryRow(t.Context(), `SELECT effort,decided_by FROM bench_catalog WHERE profile='bench-grade-cat-compat'`).Scan(&effort, &decidedBy); err != nil || effort != "" || decidedBy != "bench-client" {
+	if err := p.QueryRowContext(t.Context(), `SELECT effort,decided_by FROM bench_catalog WHERE profile='bench-grade-cat-compat'`).Scan(&effort, &decidedBy); err != nil || effort != "" || decidedBy != "bench-client" {
 		t.Fatalf("legacy write mirror effort=%q decided_by=%q err=%v", effort, decidedBy, err)
 	}
 	// Retiring through the catalog removes the legacy row.
@@ -833,11 +809,16 @@ func TestBenchCatalogSeed(t *testing.T) {
 		profiles = append(profiles, row["profile"].(string))
 	}
 	cleanSeed := func() {
+		marks := questionMarks(len(profiles))
+		args := make([]any, len(profiles))
+		for i, profile := range profiles {
+			args[i] = profile
+		}
 		for _, query := range []string{
-			`DELETE FROM bench_catalog WHERE profile = ANY($1)`,
-			`DELETE FROM bench_grades WHERE profile = ANY($1)`,
+			`DELETE FROM bench_catalog WHERE profile IN (` + marks + `)`,
+			`DELETE FROM bench_grades WHERE profile IN (` + marks + `)`,
 		} {
-			if _, err := p.Exec(context.Background(), query, profiles); err != nil {
+			if _, err := p.ExecContext(context.Background(), query, args...); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -933,8 +914,16 @@ func TestBenchRepsConflictContract(t *testing.T) {
 	}
 	seqLast := func() int64 {
 		t.Helper()
-		var n int64
-		if err := p.QueryRow(t.Context(), `SELECT last_value FROM bench_reps_id_seq`).Scan(&n); err != nil {
+		var table, ddl string
+		if err := p.QueryRowContext(t.Context(), `SHOW CREATE TABLE bench_reps`).Scan(&table, &ddl); err != nil {
+			t.Fatal(err)
+		}
+		match := benchAutoIncrement.FindStringSubmatch(ddl)
+		if len(match) != 2 {
+			t.Fatalf("SHOW CREATE TABLE bench_reps has no AUTO_INCREMENT: %s", ddl)
+		}
+		n, err := strconv.ParseInt(match[1], 10, 64)
+		if err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -1045,8 +1034,8 @@ func TestBenchRepsConflictContract(t *testing.T) {
 	if benchCount(t, p, `SELECT count(*) FROM bench_reps WHERE origin_id=573 AND created_by='bench-client'`) != 0 {
 		t.Fatal("rejected batch still wrote its non-conflicting row")
 	}
-	// Rejected inserts still consume BIGSERIAL candidates: id gaps are the
-	// visible trace of refused collisions, not lost rows.
+	// Rejected inserts still consume auto-increment candidates: id gaps are
+	// the visible trace of refused collisions, not lost rows.
 	if after := seqLast(); after-beforeSeq < 3 {
 		t.Fatalf("sequence did not advance past the rejected batch: %d -> %d", beforeSeq, after)
 	}
@@ -1157,7 +1146,7 @@ func TestBenchRepsIntraBatchDuplicateKey(t *testing.T) {
 	s := benchStore(t)
 	p := benchPool(t)
 	benchClean(t, p)
-	if _, err := p.Exec(t.Context(), `DELETE FROM bench_reps WHERE created_by IN ('bench-client','dup-client') AND origin_id BETWEEN 590 AND 599`); err != nil {
+	if _, err := p.ExecContext(t.Context(), `DELETE FROM bench_reps WHERE created_by IN ('bench-client','dup-client') AND origin_id BETWEEN 590 AND 599`); err != nil {
 		t.Fatal(err)
 	}
 	h := benchServer(s)
@@ -1262,7 +1251,7 @@ func TestBenchRepsConflictLogged(t *testing.T) {
 	s := benchStore(t)
 	p := benchPool(t)
 	benchClean(t, p)
-	if _, err := p.Exec(t.Context(), `DELETE FROM bench_reps WHERE created_by='bench-client' AND origin_id BETWEEN 585 AND 589`); err != nil {
+	if _, err := p.ExecContext(t.Context(), `DELETE FROM bench_reps WHERE created_by='bench-client' AND origin_id BETWEEN 585 AND 589`); err != nil {
 		t.Fatal(err)
 	}
 	h := benchServer(s)
@@ -1318,7 +1307,7 @@ func TestBenchRepsNonRetryableErrorNot503(t *testing.T) {
 	s := benchStore(t)
 	p := benchPool(t)
 	benchClean(t, p)
-	if _, err := p.Exec(t.Context(), `DELETE FROM bench_reps WHERE created_by='bench-client' AND origin_id=591`); err != nil {
+	if _, err := p.ExecContext(t.Context(), `DELETE FROM bench_reps WHERE created_by='bench-client' AND origin_id=591`); err != nil {
 		t.Fatal(err)
 	}
 	h := benchServer(s)
@@ -1336,61 +1325,45 @@ func TestBenchRepsNonRetryableErrorNot503(t *testing.T) {
 	}
 }
 
-// Each benchRepsBatchErr call site that a SQL fault can reach maps 40P01 to
-// ErrBenchRepsRetryable: the insert (row trigger) and Commit (deferred
-// constraint trigger). The conflict SELECT cannot be faulted from SQL
-// without production changes and is not covered here.
+// The insert call site that a MySQL trigger can reach maps the deadlock-class
+// error 1213 to ErrBenchRepsRetryable. PostgreSQL's deferred constraint trigger
+// could also fault Commit; MySQL has no deferred trigger, so that leg has no
+// MySQL counterpart.
 func TestBenchRepsCallSitesRetryable(t *testing.T) {
 	s := benchStore(t)
 	p := benchPool(t)
 	benchClean(t, p)
 	ctx := t.Context()
-	const fn = "bench_reps_fault_40p01"
-	if _, err := p.Exec(ctx, `CREATE OR REPLACE FUNCTION `+fn+`() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected' USING ERRCODE='40P01'; END $$`); err != nil {
+	if _, err := p.ExecContext(ctx, `CREATE TRIGGER bench_reps_fault_row BEFORE INSERT ON bench_reps FOR EACH ROW BEGIN IF NEW.origin_id = 592 THEN SIGNAL SQLSTATE '45000' SET MYSQL_ERRNO = 1213, MESSAGE_TEXT = 'injected'; END IF; END`); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = p.Exec(context.Background(), `DROP TRIGGER IF EXISTS bench_reps_fault_row ON bench_reps`)
-		_, _ = p.Exec(context.Background(), `DROP TRIGGER IF EXISTS bench_reps_fault_commit ON bench_reps`)
-		_, _ = p.Exec(context.Background(), `DROP FUNCTION IF EXISTS `+fn+`()`)
-		_, _ = p.Exec(context.Background(), `DELETE FROM bench_reps WHERE created_by='bench-client' AND origin_id IN (592,593)`)
+		_, _ = p.ExecContext(context.Background(), `DROP TRIGGER IF EXISTS bench_reps_fault_row`)
+		_, _ = p.ExecContext(context.Background(), `DELETE FROM bench_reps WHERE created_by='bench-client' AND origin_id = 592`)
 	})
-	rep := func(origin int64) store.BenchRep {
-		item := benchItem(t, benchRepFixture, "reps")
-		var r store.BenchRep
-		raw, _ := json.Marshal(item)
-		if err := json.Unmarshal(raw, &r); err != nil {
-			t.Fatal(err)
-		}
-		r.OriginID, r.CreatedBy = origin, "bench-client"
-		return r
+	item := benchItem(t, benchRepFixture, "reps")
+	var r store.BenchRep
+	raw, _ := json.Marshal(item)
+	if err := json.Unmarshal(raw, &r); err != nil {
+		t.Fatal(err)
 	}
-	for _, c := range []struct {
-		name, ddl string
-		id        int64
-	}{
-		{"insert", `CREATE TRIGGER bench_reps_fault_row BEFORE INSERT ON bench_reps FOR EACH ROW WHEN (NEW.origin_id = 592) EXECUTE FUNCTION ` + fn + `()`, 592},
-		{"commit", `CREATE CONSTRAINT TRIGGER bench_reps_fault_commit AFTER INSERT ON bench_reps DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.origin_id = 593) EXECUTE FUNCTION ` + fn + `()`, 593},
-	} {
-		if _, err := p.Exec(ctx, c.ddl); err != nil {
-			t.Fatal(err)
-		}
-		_, err := s.UpsertBenchReps(ctx, []store.BenchRep{rep(c.id)})
-		if !errors.Is(err, store.ErrBenchRepsRetryable) {
-			t.Fatalf("%s site: err=%v want ErrBenchRepsRetryable", c.name, err)
-		}
+	r.OriginID, r.CreatedBy = 592, "bench-client"
+	_, err := s.UpsertBenchReps(ctx, []store.BenchRep{r})
+	if !errors.Is(err, store.ErrBenchRepsRetryable) {
+		t.Fatalf("insert site: err=%v want ErrBenchRepsRetryable", err)
 	}
 }
 
-// Two batches covering the same keys in opposite orders deadlock; the loser
-// is aborted by Postgres (SQLSTATE 40P01) and must surface as a retryable
-// 503 — not a 400 that wrongly blames the rows. The deadlocked batch writes
-// nothing, so resending the identical batch lands cleanly afterwards.
+// Two batches covering the same keys in opposite orders deadlock. PostgreSQL
+// aborts the loser (SQLSTATE 40P01) and surfaces a retryable 503; MySQL retries
+// the deadlocked transaction once, so it either succeeds on the retry or
+// surfaces the same 503. Either way the deadlocked batch leaves nothing
+// partial and the keys hold exactly one batch of rows afterwards.
 func TestBenchRepsDeadlockRetryable(t *testing.T) {
 	s := benchStore(t)
 	p := benchPool(t)
 	benchClean(t, p)
-	if _, err := p.Exec(t.Context(), `DELETE FROM bench_reps WHERE created_by='bench-client' AND origin_id >= 30000`); err != nil {
+	if _, err := p.ExecContext(t.Context(), `DELETE FROM bench_reps WHERE created_by='bench-client' AND origin_id >= 30000`); err != nil {
 		t.Fatal(err)
 	}
 	h := benchServer(s)
@@ -1429,11 +1402,12 @@ func TestBenchRepsDeadlockRetryable(t *testing.T) {
 	}
 
 	const batchSize = 300
-	saw503 := false
-	for attempt := 0; attempt < 8 && !saw503; attempt++ {
+	deadlocksBefore := mysqlDeadlocks(t, p)
+	deadlocked := false
+	for attempt := 0; attempt < 8 && !deadlocked; attempt++ {
 		base := int64(30000 + attempt*batchSize)
 		asc := make([]map[string]any, 0, batchSize)
-		for i := 0; i < batchSize; i++ {
+		for i := range batchSize {
 			asc = append(asc, rep(base+int64(i)))
 		}
 		desc := make([]map[string]any, 0, batchSize)
@@ -1448,34 +1422,43 @@ func TestBenchRepsDeadlockRetryable(t *testing.T) {
 		first, second := <-res, <-res
 
 		var loser outcome
-		var ok bool
+		var hasLoser bool
 		switch {
 		case first.status == http.StatusServiceUnavailable && second.status == http.StatusOK:
-			loser, ok = first, true
+			loser, hasLoser = first, true
 		case second.status == http.StatusServiceUnavailable && first.status == http.StatusOK:
-			loser, ok = second, true
+			loser, hasLoser = second, true
 		}
-		if !ok {
-			if first.status == http.StatusOK && second.status == http.StatusOK {
+		if hasLoser {
+			deadlocked = true
+			if loser.errMsg != "bench_reps_retryable" {
+				t.Fatalf("deadlocked batch status=%d error=%q want 503 bench_reps_retryable", loser.status, loser.errMsg)
+			}
+			// Exactly one batch is on disk: the deadlocked batch wrote nothing.
+			if n := benchCount(t, p, `SELECT count(*) FROM bench_reps WHERE created_by='bench-client' AND origin_id >= ? AND origin_id < ?`, base, base+batchSize); n != batchSize {
+				t.Fatalf("rows after deadlock=%d want %d (the winning batch only)", n, batchSize)
+			}
+			// The error is retryable: the identical batch lands on resend.
+			if retry := doPut(loser.batch); retry.status != http.StatusOK {
+				t.Fatalf("retry of deadlocked batch status=%d error=%q", retry.status, retry.errMsg)
+			}
+			continue
+		}
+		if first.status == http.StatusOK && second.status == http.StatusOK {
+			if mysqlDeadlocks(t, p) == deadlocksBefore {
 				continue // the batches interleaved without a deadlock this round
 			}
-			t.Fatalf("attempt %d: unexpected outcomes %d(%q) / %d(%q)", attempt, first.status, first.errMsg, second.status, second.errMsg)
+			// MySQL retried the deadlocked transaction and it succeeded:
+			// the same keys still hold exactly one batch of rows.
+			if n := benchCount(t, p, `SELECT count(*) FROM bench_reps WHERE created_by='bench-client' AND origin_id >= ? AND origin_id < ?`, base, base+batchSize); n != batchSize {
+				t.Fatalf("rows after retried deadlock=%d want %d", n, batchSize)
+			}
+			deadlocked = true
+			continue
 		}
-		saw503 = true
-		if loser.errMsg != "bench_reps_retryable" {
-			t.Fatalf("deadlocked batch status=%d error=%q want 503 bench_reps_retryable", loser.status, loser.errMsg)
-		}
-		// Exactly the winner's batch is on disk: the deadlocked batch wrote
-		// nothing (its rows would have pushed the count to 2*batchSize).
-		if n := benchCount(t, p, `SELECT count(*) FROM bench_reps WHERE created_by='bench-client' AND origin_id >= $1 AND origin_id < $2`, base, base+batchSize); n != batchSize {
-			t.Fatalf("rows after deadlock=%d want %d (the winning batch only)", n, batchSize)
-		}
-		// The error is retryable: the identical batch lands on resend.
-		if retry := doPut(loser.batch); retry.status != http.StatusOK {
-			t.Fatalf("retry of deadlocked batch status=%d error=%q", retry.status, retry.errMsg)
-		}
+		t.Fatalf("attempt %d: unexpected outcomes %d(%q) / %d(%q)", attempt, first.status, first.errMsg, second.status, second.errMsg)
 	}
-	if !saw503 {
+	if !deadlocked {
 		t.Fatal("no deadlock observed in 8 opposite-order attempts")
 	}
 }

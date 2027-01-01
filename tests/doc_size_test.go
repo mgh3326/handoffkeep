@@ -12,7 +12,6 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // PUT /v1/documents bounds the body the store keeps, not its JSON envelope:
@@ -20,7 +19,7 @@ import (
 // when its escaped JSON is larger than the old 512 KiB decode cap, and a
 // longer body is refused by the store with document_too_large.
 func TestDocumentBodyLimitIsTheStores(t *testing.T) {
-	s, err := store.Open(context.Background(), testdb.URL(t))
+	s, err := store.Open(context.Background(), testDatabase(t))
 	if err != nil {
 		t.Fatal(err)
 	}

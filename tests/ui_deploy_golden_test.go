@@ -8,33 +8,23 @@ package tests
 
 import (
 	"bytes"
-	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
-// attentionSchemaStore is a store on a throwaway schema, with a connection to
-// the same schema for rows the store API does not write.
-func attentionSchemaStore(t *testing.T, prefix string) (*store.Store, *pgx.Conn) {
+// attentionSchemaStore is a store on a leased database, with a connection to
+// the same database for rows the store API does not write.
+func attentionSchemaStore(t *testing.T) (*store.Store, *sql.DB) {
 	t.Helper()
-	_, url := testdb.Schema(t, prefix)
-	s, err := store.Open(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	db, err := pgx.Connect(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close(context.Background()) })
+	url := testDatabase(t)
+	s := testStore(t)
+	db := openTestDB(t, url)
 	return s, db
 }
 
@@ -42,7 +32,7 @@ func attentionSchemaStore(t *testing.T, prefix string) (*store.Store, *pgx.Conn)
 // attention tests read: handoffkeep with a success, a later failure and three
 // merges, auto_trader with no recorded deploy time (the record key stands in), panewire-hub with only
 // a failure, and one invalid document.
-func seedDeployGolden(t *testing.T, s *store.Store, db *pgx.Conn) {
+func seedDeployGolden(t *testing.T, s *store.Store, db *sql.DB) {
 	t.Helper()
 	step := 7
 	seedDeployDoc(t, s, "deploy/handoffkeep/20260920T010000Z", deployFixtureBody(t, "handoffkeep", "success", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "2026-09-20T01:00:00Z", nil))
@@ -78,7 +68,7 @@ func maskClock(value any) {
 }
 
 func TestUIDeployPendingGolden(t *testing.T) {
-	s, db := attentionSchemaStore(t, "ui_deploy_golden")
+	s, db := attentionSchemaStore(t)
 	seedDeployGolden(t, s, db)
 	fixture := newUIJWTFixture(t)
 	h := newUITestServer(t, s, fixture, "", "", 0)

@@ -8,10 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/remote"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // #618: one decision-request record, three console readers. These tests seed
@@ -55,12 +53,9 @@ func drTask(t *testing.T, s *store.Store, lane string, path ...string) store.Tas
 // reads.
 func drSettleDirect(t *testing.T, id int64, state string) {
 	t.Helper()
-	pool, err := pgxpool.New(t.Context(), testdb.URL(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET state=$2 WHERE id=$1`, id, state); err != nil {
+	db := openTestDB(t, testDatabase(t))
+	defer db.Close()
+	if _, err := db.ExecContext(t.Context(), `UPDATE tasks SET state=? WHERE id=?`, state, id); err != nil {
 		t.Fatal(err)
 	}
 }
