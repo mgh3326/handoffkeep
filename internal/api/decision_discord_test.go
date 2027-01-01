@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,9 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // The webhook path carries the credential; every test that sends looks for it
@@ -96,22 +95,17 @@ func (f *fakeDiscord) take() []discordCall {
 	return out
 }
 
-// notifyStoreFixture is a real store in a throwaway schema, plus a raw
+// notifyStoreFixture is a real store on a leased database, plus a raw
 // connection for what no store method writes (expires_at, created_at).
-func notifyStoreFixture(t *testing.T) (*store.Store, *pgx.Conn) {
+func notifyStoreFixture(t *testing.T) (*store.Store, *sql.Conn) {
 	t.Helper()
-	_, url := testdb.Schema(t, "hknotify")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	conn, err := pgx.Connect(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	return st, conn
+	return st, apiSQL(t, url)
 }
 
 func chatDecision(t *testing.T, st *store.Store, id, body string) store.DecisionRecord {
@@ -166,7 +160,7 @@ func TestDecisionDeliveryWorkerPostsOnceAndEditsEachClose(t *testing.T) {
 	start := time.Now().UTC()
 	// The expiry is set before the first post: after it, nothing writes the
 	// request, and the edit comes from the clock alone.
-	if _, err := conn.Exec(t.Context(), `UPDATE decision_requests SET expires_at=$2 WHERE id=$1`, expiring.ID, start.Add(150*time.Second)); err != nil {
+	if _, err := conn.ExecContext(t.Context(), `UPDATE decision_requests SET expires_at=? WHERE id=?`, start.Add(150*time.Second), expiring.ID); err != nil {
 		t.Fatal(err)
 	}
 	n := DecisionNotifier{Store: st, Discord: discord.webhook(), ConsoleURL: "https://console.example/hk"}
@@ -365,7 +359,7 @@ func TestDecisionDigestOncePerUTCDay(t *testing.T) {
 	for ref, age := range ages {
 		x := chatDecision(t, st, ref, "question "+ref)
 		ids[ref] = x.ID
-		if _, err := conn.Exec(t.Context(), `UPDATE decision_requests SET created_at=$2 WHERE id=$1`, x.ID, at.Add(-age)); err != nil {
+		if _, err := conn.ExecContext(t.Context(), `UPDATE decision_requests SET created_at=? WHERE id=?`, at.Add(-age), x.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -777,7 +771,7 @@ func TestDecisionDeliveryWorkerGivesUpAfterMaxAttempts(t *testing.T) {
 	if state := noticeOf(t, st, x.ID); state.State != store.DecisionDeliveryPending || state.Attempts != 1 || !state.NextAttemptAt.After(start.Add(2*time.Minute)) {
 		t.Fatalf("after the first failure: %+v", state)
 	}
-	if _, err := conn.Exec(t.Context(), `UPDATE decision_deliveries SET attempts=30 WHERE request_id=$1`, x.ID); err != nil {
+	if _, err := conn.ExecContext(t.Context(), `UPDATE decision_deliveries SET attempts=30 WHERE request_id=?`, x.ID); err != nil {
 		t.Fatal(err)
 	}
 	n.Now = clockAt(start.Add(3 * time.Hour))
@@ -842,10 +836,10 @@ func TestDecisionDiscordTemplate(t *testing.T) {
 	}
 }
 
-// decisionStoreFixture is a real store with one task, in a throwaway schema.
+// decisionStoreFixture is a real store with one task, on a leased database.
 func decisionStoreFixture(t *testing.T) (*store.Store, store.Task) {
 	t.Helper()
-	_, url := testdb.Schema(t, "hkdecide")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)

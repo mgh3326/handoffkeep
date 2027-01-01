@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // TestDecisionResolveSessionHTTP covers the channel field of the bearer
@@ -19,7 +18,7 @@ import (
 // unknown channel is invalid_context, and an omitted channel is today's cli.
 func TestDecisionResolveSessionHTTP(t *testing.T) {
 	ctx := context.Background()
-	_, dbURL := testdb.Schema(t, "decision_session_api")
+	dbURL := databases.Database(t)
 	st, err := store.Open(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)

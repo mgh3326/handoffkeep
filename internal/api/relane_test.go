@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // apiTestProject is a member of the seeded task_projects vocabulary — the
@@ -25,7 +24,7 @@ var apiTestProject = "experiment"
 func relaneAPIServer(t *testing.T) (*httptest.Server, *store.Store) {
 	t.Helper()
 	ctx := context.Background()
-	_, dbURL := testdb.Schema(t, "relane_api")
+	dbURL := databases.Database(t)
 	st, err := store.Open(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)

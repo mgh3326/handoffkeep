@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // TestListCursorsRejectBadAfterID: every paged list answers 400
@@ -46,9 +45,9 @@ func TestListCursorsRejectBadAfterID(t *testing.T) {
 	}
 }
 
-func listCursorsServer(t *testing.T, prefix string) (*httptest.Server, *store.Store) {
+func listCursorsServer(t *testing.T) (*httptest.Server, *store.Store) {
 	t.Helper()
-	_, dbURL := testdb.Schema(t, prefix)
+	dbURL := databases.Database(t)
 	st, err := store.Open(t.Context(), dbURL)
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +114,7 @@ func eachOnce(t *testing.T, ids []int64, n int) {
 // a small limit: each row arrives once, and a request without after_id keeps
 // the answer it had before the cursor existed.
 func TestListCursorsPageEveryRow(t *testing.T) {
-	h, st := listCursorsServer(t, "list_cursors_api")
+	h, st := listCursorsServer(t)
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 
 	for i := range 5 {

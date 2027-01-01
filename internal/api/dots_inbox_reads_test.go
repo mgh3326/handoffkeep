@@ -7,11 +7,10 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestDotsInboxReadsRoute(t *testing.T) {
-	_, url := testdb.Schema(t, "dots_inbox_reads_api")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)

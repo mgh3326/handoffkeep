@@ -11,14 +11,13 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // jobsAPIServer runs a real Server against a throwaway schema with three
 // clients: a and b share host-a (a also has host-b), c has no host line.
 func jobsAPIServer(t *testing.T) *httptest.Server {
 	t.Helper()
-	_, dbURL := testdb.Schema(t, "jobs_api")
+	dbURL := databases.Database(t)
 	st, err := store.Open(t.Context(), dbURL)
 	if err != nil {
 		t.Fatal(err)
