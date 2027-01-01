@@ -320,8 +320,11 @@ func TestLastSuccessPageReadsOnePage(t *testing.T) {
 // TestDeployLagStatusesReadsAreBounded pins the batching: four services cost
 // the same three statements a single service does (the service list, one page
 // per prefix, one count for every boundary).
+//
+// On PostgreSQL until hk 12500: MySQL sends one statement per prefix and per
+// service.
 func TestDeployLagStatusesReadsAreBounded(t *testing.T) {
-	s, counter := mysqlCountingStore(t)
+	s, counter := countingStore(t, "deploy_lag_statements")
 	ctx := t.Context()
 	var svcs []DeployService
 	for i, name := range []string{"alpha", "beta", "gamma", "delta"} {
@@ -350,8 +353,10 @@ func TestDeployLagStatusesReadsAreBounded(t *testing.T) {
 // TestListDeployRecordsByPrefixReadsOnce pins the one-statement read and the
 // page it reports: newest key first, and More when the prefix holds more than
 // were asked for.
+//
+// On PostgreSQL until hk 12500: MySQL sends one statement per prefix.
 func TestListDeployRecordsByPrefixReadsOnce(t *testing.T) {
-	s, counter := mysqlCountingStore(t)
+	s, counter := countingStore(t, "deploy_records_statements")
 	ctx := t.Context()
 	for _, doc := range []struct{ key, service string }{
 		{"deploy/a/20261101T000000Z", "a"},

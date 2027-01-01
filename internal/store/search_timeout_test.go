@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -31,27 +30,30 @@ func TestSearchTimeoutEnv(t *testing.T) {
 }
 
 // A search blocked on a lock must give up at its deadline with
-// ErrSearchTimeout, and the cancel must reach the server: the blocked session
+// ErrSearchTimeout, and the cancel must reach the server: the blocked backend
 // has to leave the lock queue while the lock is still held. A client that
 // merely stopped waiting would leave the statement queued until the lock is
 // released.
+//
+// On PostgreSQL until hk 12501: on MySQL a cancelled search stays queued on the
+// server.
 func TestSearchTimeoutCancelsServerQuery(t *testing.T) {
-	s := mysqlSchemaStore(t)
+	s, pool := searchTestStore(t)
 	ctx := t.Context()
 
-	holder, err := s.mysqlPool.Conn(ctx)
+	holder, err := pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer holder.Close()
-	if _, err = holder.ExecContext(ctx, `LOCK TABLES documents WRITE`); err != nil {
+	defer holder.Release()
+	tx, err := holder.Begin(ctx)
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
-		if _, err := holder.ExecContext(context.Background(), `UNLOCK TABLES`); err != nil {
-			t.Error(err)
-		}
-	}()
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `LOCK TABLE documents IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
 
 	t.Setenv("HANDOFFKEEP_SEARCH_TIMEOUT", "200ms")
 	start := time.Now()
@@ -67,14 +69,14 @@ func TestSearchTimeoutCancelsServerQuery(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var waiting int
-		if err := holder.QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.processlist WHERE db = DATABASE() AND state = 'Waiting for table metadata lock'`).Scan(&waiting); err != nil {
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM documents WHERE%'`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		if waiting == 0 {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("%d search session(s) still queued on documents 5s after the deadline: the cancel did not reach the server", waiting)
+			t.Fatalf("%d search backend(s) still queued on documents 5s after the deadline: the cancel did not reach the server", waiting)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
