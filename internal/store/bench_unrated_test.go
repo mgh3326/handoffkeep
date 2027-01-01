@@ -52,12 +52,8 @@ func TestTaskGradeScaleIncludesSSAboveSPlus(t *testing.T) {
 }
 
 func TestBenchCatalogStoresAndOrdersSS(t *testing.T) {
-	pool, _ := testdb.SchemaPool(t, "bench_grade_ss")
-	s := &Store{pool: pool}
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	if err := s.migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
 	row := func(profile, grade string) BenchCatalogEntry {
 		return BenchCatalogEntry{Profile: profile, ModelID: "model", Pool: "codex", Grade: grade, Gate: "default", DeviationRef: "hk:task/4045", DecidedBy: "operator", DecidedAt: time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)}
 	}
@@ -92,12 +88,7 @@ func TestBenchCatalogStoresAndOrdersSS(t *testing.T) {
 // out at S is accepted, and a Sol ladder that falls off is still refused by
 // the monotonicity rule.
 func TestBenchSolGradeLadder(t *testing.T) {
-	pool, _ := testdb.SchemaPool(t, "bench_sol_ladder")
-	s := &Store{pool: pool}
-	ctx := t.Context()
-	if err := s.migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	s := mysqlSchemaStore(t)
 	testBenchSolGradeLadder(t, s)
 }
 
@@ -117,12 +108,7 @@ func testBenchSolGradeLadder(t *testing.T, s *Store) {
 
 // Database-backed behavior and migration checks run in CI through testdb.
 func TestBenchUnratedStore(t *testing.T) {
-	pool, _ := testdb.SchemaPool(t, "bench_unrated")
-	s := &Store{pool: pool}
-	ctx := t.Context()
-	if err := s.migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	s := mysqlSchemaStore(t)
 	testBenchUnratedStore(t, s)
 }
 
@@ -174,12 +160,7 @@ func testBenchUnratedStore(t *testing.T, s *Store) {
 func TestBenchUnratedSolGradeMirrorPreservesScore(t *testing.T) {
 	for _, profile := range []string{"codex-sol", "kiro-sol"} {
 		t.Run(profile, func(t *testing.T) {
-			pool, _ := testdb.SchemaPool(t, "bench_unrated_sol_mirror")
-			s := &Store{pool: pool}
-			ctx := t.Context()
-			if err := s.migrate(ctx); err != nil {
-				t.Fatal(err)
-			}
+			s := mysqlSchemaStore(t)
 			testBenchUnratedSolGradeMirrorPreservesScore(t, s, profile)
 		})
 	}
@@ -218,7 +199,7 @@ func testBenchUnratedSolGradeMirrorPreservesScore(t *testing.T, s *Store, profil
 		t.Fatalf("rejected grade batch changed grade projection: before=%+v after=%+v err=%v", beforeGrades, afterGrades, err)
 	}
 	var storedGrade string
-	if err := s.db().QueryRow(ctx, s.q(`SELECT grade FROM bench_grades WHERE profile=$1`, `SELECT grade FROM bench_grades WHERE profile=?`), profile).Scan(&storedGrade); err != nil || storedGrade != "S+" {
+	if err := s.db().QueryRow(ctx, `SELECT grade FROM bench_grades WHERE profile=?`, profile).Scan(&storedGrade); err != nil || storedGrade != "S+" {
 		t.Fatalf("rejected grade batch changed legacy grade: grade=%s err=%v", storedGrade, err)
 	}
 	row.Score = nil
@@ -234,6 +215,8 @@ func testBenchUnratedSolGradeMirrorPreservesScore(t *testing.T, s *Store, profil
 	}
 }
 
+// PostgreSQL only, removed with slice 8 of hk 12353: it replays schema_version
+// 28 over the PostgreSQL constraints; MySQL has no v28 step.
 func TestBenchUnratedV28Upgrade(t *testing.T) {
 	pool, _ := testdb.SchemaPool(t, "bench_unrated_v28")
 	s := &Store{pool: pool}

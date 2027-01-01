@@ -6,16 +6,11 @@ import (
 	"time"
 )
 
-func init() {
-	registerTaskAreaCase("relay-jobs/live-jobs-list", liveJobsCase)
-}
-
 func TestListLiveJobs(t *testing.T) {
-	liveJobsCase(t, schemaStore(t, "live_jobs"))
+	liveJobsCase(t, mysqlSchemaStore(t))
 }
 
-// liveJobsCase seeds tasks and jobs on one Store and checks ListLiveJobs on
-// both dialects: claimed/spawned only, host/created_at/job_id order, task title
+// liveJobsCase seeds tasks and jobs on one Store and checks ListLiveJobs: claimed/spawned only, host/created_at/job_id order, task title
 // join, task-less jobs, and limit+1 truncation.
 func liveJobsCase(t *testing.T, s *Store) {
 	t.Helper()
@@ -66,7 +61,7 @@ func liveJobsCase(t *testing.T, s *Store) {
 		if _, err := s.UpdateJob(ctx, job.id, update); err != nil {
 			t.Fatalf("UpdateJob(%s) = %v", job.id, err)
 		}
-		if _, err := s.db().Exec(ctx, s.q(`UPDATE jobs SET created_at=$1 WHERE job_id=$2`, `UPDATE jobs SET created_at=? WHERE job_id=?`), job.created, job.id); err != nil {
+		if _, err := s.db().Exec(ctx, `UPDATE jobs SET created_at=? WHERE job_id=?`, job.created, job.id); err != nil {
 			t.Fatalf("set created_at(%s) = %v", job.id, err)
 		}
 	}
