@@ -307,9 +307,8 @@ func TestWorkStatusBacklogRouteHKAndYouTrack(t *testing.T) {
 		}
 		tasks = append(tasks, task)
 	}
-	var unassignedID int64
-	f.queryRow(t, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at)
-		VALUES('handoffkeep','third','implement','backlog','test',now(),now(),now()) RETURNING id`, &unassignedID)
+	unassignedID := f.insert(t, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at)
+		VALUES('handoffkeep','third','implement','backlog','test',now(),now(),now())`)
 	tasks = append(tasks, store.Task{ID: unassignedID, Title: "third", Project: nil})
 
 	hHK := &Handler{store: f.st}
@@ -415,9 +414,8 @@ func TestWorkStatusBacklogProjectNamedNone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var unassignedID int64
-	f.queryRow(t, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at)
-		VALUES('handoffkeep','unassigned','implement','backlog','test',now(),now(),now()) RETURNING id`, &unassignedID)
+	unassignedID := f.insert(t, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at)
+		VALUES('handoffkeep','unassigned','implement','backlog','test',now(),now(),now())`)
 
 	h := &Handler{store: f.st}
 	get := func(query string) workStatusBacklogResponse {

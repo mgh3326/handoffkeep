@@ -9,10 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // postDecisionDeny posts body to /ui/api/decision-requests/deny as identity.
@@ -74,17 +72,13 @@ func TestDecisionDenyGuards(t *testing.T) {
 // leaves the request open.
 func TestDecisionDenyRecordsDenied(t *testing.T) {
 	ctx := context.Background()
-	_, dbURL := testdb.Schema(t, "console_deny")
+	dbURL := databases.Database(t)
 	st, err := store.Open(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	conn, err := pgx.Connect(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(ctx) })
+	conn := openTestDB(t, dbURL)
 	h := &Handler{store: st, csrfKey: []byte("console-deny-key")}
 	email := cfaccess.Identity{Email: "robin@example.com"}
 
@@ -117,7 +111,7 @@ func TestDecisionDenyRecordsDenied(t *testing.T) {
 	}
 	var denies int64
 	var receipt, actor string
-	if err := conn.QueryRow(ctx, `SELECT denies_attempt_id,receipt,actor FROM decision_answer_attempts WHERE id=$1`, int64(b["attempt_id"].(float64))).Scan(&denies, &receipt, &actor); err != nil {
+	if err := conn.QueryRowContext(ctx, `SELECT denies_attempt_id,receipt,actor FROM decision_answer_attempts WHERE id=?`, int64(b["attempt_id"].(float64))).Scan(&denies, &receipt, &actor); err != nil {
 		t.Fatal(err)
 	}
 	if denies != relay.AttemptID || receipt != "I never said A" || actor != "operator:robin@example.com" {
