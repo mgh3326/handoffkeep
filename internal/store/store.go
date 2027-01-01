@@ -168,6 +168,10 @@ type TaskRefs struct {
 	// CreateDotsRequest and the RESULT that opens the decision, never by a
 	// generic transition; a request without one behaves as before.
 	DotsChoice *DotsChoice `json:"dots_choice,omitempty"`
+	// Work is what a service request that names its kind of work said about
+	// itself (hk 12437). Written only by CreateDotsRequest, never by a task
+	// create or a transition.
+	Work *RequestWork `json:"work,omitempty"`
 	// DotsUse keeps, per dots_results id, the id of the latest comment that
 	// recorded how that result was used (hk 12436). Written only by
 	// SetDotsAdoption.
@@ -2423,6 +2427,9 @@ func validTaskRefs(x TaskRefs) bool {
 	if x.DotsChoice != nil && !validDotsChoice(*x.DotsChoice) {
 		return false
 	}
+	if x.Work != nil && !validRequestWork(*x.Work) {
+		return false
+	}
 	if x.Grade != "" && !validTaskGrade(x.Grade) {
 		return false
 	}
@@ -2505,6 +2512,9 @@ func rejectTaskRefs(x TaskRefs) error {
 				values = append(values, attachment.Caption)
 			}
 		}
+	}
+	if x.Work != nil {
+		values = append(values, x.Work.values()...)
 	}
 	if x.Linear != nil {
 		values = append(values, x.Linear.IssueID, x.Linear.Identifier, x.Linear.Tier, x.Linear.Grade, x.Linear.Brief, x.Linear.Report, x.Linear.Verify, x.Linear.Decision, x.Linear.DeploySHA)
@@ -2781,6 +2791,9 @@ func (s *Store) createTask(ctx context.Context, x Task, check *DuplicateCheck) (
 	}
 	if x.Refs.DecisionRequest != nil {
 		return x, invalidTask("invalid task: decision requests use tasks decision-request")
+	}
+	if x.Refs.Work != nil {
+		return x, invalidTask("invalid task: work is written by dots request creation only")
 	}
 	if x.Source != "" || x.SourceRef != "" {
 		return x, invalidTask("invalid task: source and source_ref are set by intake and ticket sets")

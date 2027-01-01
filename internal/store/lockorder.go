@@ -29,7 +29,10 @@ package store
 // usage row, then attachment row before adding refs. RecordAttachmentArchive,
 // RecordAttachmentArchiveLinks (one row per transaction) and
 // MarkAttachmentHotDeleted lock only the attachment row. The last holds it
-// through the bounded object delete and takes no other locks.
+// through the bounded object delete and takes no other locks. A service
+// request that names attachments (dots_material.go) holds the task-mutation
+// lock and its new task row, then locks those attachment rows in sha256 order
+// before adding refs; no attachment writer waits for a task lock.
 //
 // Every transaction in this package takes its locks in the order below,
 // skipping the levels it does not need. Two transactions that both follow it

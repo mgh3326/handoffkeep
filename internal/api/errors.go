@@ -184,6 +184,8 @@ var errorRules = []errorRule{
 	{store.ErrServiceRequired, http.StatusForbidden, "service_required", false},
 	{store.ErrServiceRequestConflict, http.StatusConflict, "service_request_conflict", false},
 	{store.ErrDotsRequestInvalid, http.StatusBadRequest, "invalid_context", true},
+	{store.ErrRequestMaterialMissing, http.StatusBadRequest, "request_material_missing", true},
+	{store.ErrRequestMaterialUnchecked, http.StatusServiceUnavailable, "request_material_unchecked", true},
 	{store.ErrDotsResultNotFound, http.StatusNotFound, "not_found", false},
 	{store.ErrDotsAdoptionFinal, http.StatusConflict, "dots_adoption_final", false},
 	{store.ErrNoOpenDotsQuestion, http.StatusConflict, "no_open_dots_question", true},
