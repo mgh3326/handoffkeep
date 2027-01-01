@@ -22,7 +22,7 @@ var retryHelperFiles = map[string]bool{
 
 // retryExemptOpens lists functions that may open a transaction outside the
 // retrying helpers, with the reason. Read-only transactions are out of scope
-// for deadlock retries; the copy tool and DDL cannot run inside retryTx.
+// for deadlock retries; DDL cannot run inside retryTx.
 // Every other write transaction must run through retryTx (or
 // retryPinnedTransaction on a session-locked connection), so that a deadlock
 // (1213) or lock-wait timeout (1205) retries the whole transaction once.
@@ -38,10 +38,7 @@ var retryExemptOpens = map[string]string{
 	"Store.deployLagStatusesMySQL":  "read-only lag read, MySQL branch",
 	"Store.RunDriftDelivery":        "operation-lock transaction spans independently retried idempotent delivery writes",
 	// Not retryable in place.
-	"Store.migrate":     "DDL statements are not transactional on MySQL; never retried",
-	"CopyStore":         "offline bulk-load driver; per-table transactions below",
-	"beginCopySnapshot": "read-only source snapshot for the copy tool",
-	"copyRows":          "copy tool per-table bulk insert: the source rows stream and are not replayable; the tool verifies each table with Match",
+	"Store.migrate": "DDL statements are not transactional on MySQL; never retried",
 }
 
 // TestWriteTransactionsRunThroughRetryTx fails when a write transaction
