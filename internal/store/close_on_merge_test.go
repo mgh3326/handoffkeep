@@ -10,8 +10,8 @@ import (
 // still-open PR named in the not-applied row, and moves to merged when the
 // last one merges. A change closed without merging does not hold the task.
 func TestMergeWaitsForEveryImplementsChange(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	first, second := testPR(3294), testPR(3295)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: first, TaskID: x.ID})
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: second, TaskID: x.ID})
@@ -36,10 +36,10 @@ func TestMergeWaitsForEveryImplementsChange(t *testing.T) {
 		t.Fatalf("last merge: %+v", res)
 	}
 
-	y := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	y := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	abandoned, landed := testPR(3296), testPR(3297)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: abandoned, TaskID: y.ID})
-	if _, err := pool.Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=3296`); err != nil {
+	if _, err := s.db().Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=3296`); err != nil {
 		t.Fatal(err)
 	}
 	if res := send(t, s, mergeEvent(y.ID, landed)); !res.Applied || res.State != StateMerged {
@@ -52,10 +52,10 @@ func TestMergeWaitsForEveryImplementsChange(t *testing.T) {
 // to the sub-tasks it delivers settles them, and the parent then closes
 // through auto_close_parent when its last sub-task settles.
 func TestMergeHoldsAParentWithOpenSubTasks(t *testing.T) {
-	s, pool := searchTestStore(t)
-	parent := flowTask(t, s, pool, "implement", StateBacklog, false)
-	delivered := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	later := flowTask(t, s, pool, "fix", StateBacklog, false)
+	s := mysqlSchemaStore(t)
+	parent := changesFlowTask(t, s, "implement", StateBacklog, false)
+	delivered := changesFlowTask(t, s, "implement", StateDeveloping, true)
+	later := changesFlowTask(t, s, "fix", StateBacklog, false)
 	setParent(t, s, delivered, parent)
 	setParent(t, s, later, parent)
 
@@ -88,10 +88,10 @@ func TestMergeHoldsAParentWithOpenSubTasks(t *testing.T) {
 // way task_id does (own change link, own recorded row), a missing named task
 // is reported and skipped, and a redelivery changes nothing on any of them.
 func TestEventNamesSeveralTasks(t *testing.T) {
-	s, pool := searchTestStore(t)
-	a := flowTask(t, s, pool, "implement", StateReviewing, true)
-	b := flowTask(t, s, pool, "fix", StateBacklog, false)
-	c := flowTask(t, s, pool, "decide", StateResearching, false)
+	s := mysqlSchemaStore(t)
+	a := changesFlowTask(t, s, "implement", StateReviewing, true)
+	b := changesFlowTask(t, s, "fix", StateBacklog, false)
+	c := changesFlowTask(t, s, "decide", StateResearching, false)
 	pr := testPR(3921)
 	in := TaskSourceEvent{Source: SourceMergewakeMerge, SourceRef: pr, TaskID: a.ID, Tasks: []int64{b.ID, 987654321, c.ID}}
 	res := send(t, s, in)
@@ -150,12 +150,12 @@ func TestEventTasksPayload(t *testing.T) {
 // still reaches the other tasks whose refs.pr is that PR, each under its own
 // rules.
 func TestHeldMergeStillPropagates(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	pr, other := testPR(6001), testPR(6002)
-	a := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	b := flowTask(t, s, pool, "implement", StateReviewing, true)
-	setRefsPR(t, s, a.ID, pr)
-	setRefsPR(t, s, b.ID, pr)
+	a := changesFlowTask(t, s, "implement", StateDeveloping, true)
+	b := changesFlowTask(t, s, "implement", StateReviewing, true)
+	changesSetRefsPR(t, s, a.ID, pr)
+	changesSetRefsPR(t, s, b.ID, pr)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: other, TaskID: a.ID})
 	if res := send(t, s, mergeEvent(a.ID, pr)); res.Applied {
 		t.Fatalf("a: %+v, want held on %s", res, other)
@@ -170,8 +170,8 @@ func TestHeldMergeStillPropagates(t *testing.T) {
 // before the revert does not close it; a reland PR opened after the revert
 // does.
 func TestRevertedPieceHoldsUntilRelanded(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	a, b, revert, reland := testPR(6101), testPR(6102), testPR(6103), testPR(6104)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: a, TaskID: x.ID})
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: b, TaskID: x.ID})
@@ -192,18 +192,18 @@ func TestRevertedPieceHoldsUntilRelanded(t *testing.T) {
 // write the informational row on a parent the event also names, so the
 // parent reverts too.
 func TestNamedTasksKeepTheirOwnEventKey(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	pr := testPR(6301)
-	a := flowTask(t, s, pool, "implement", StateReviewing, true)
-	b := flowTask(t, s, pool, "implement", StateReviewing, true)
-	setRefsPR(t, s, b.ID, pr)
+	a := changesFlowTask(t, s, "implement", StateReviewing, true)
+	b := changesFlowTask(t, s, "implement", StateReviewing, true)
+	changesSetRefsPR(t, s, b.ID, pr)
 	res := send(t, s, TaskSourceEvent{Source: SourceMergewakeMerge, SourceRef: pr, TaskID: a.ID, Tasks: []int64{b.ID}})
 	if len(res.Tasks) != 1 || !res.Tasks[0].Applied || res.Tasks[0].Redelivered || res.Tasks[0].State != StateMerged {
 		t.Fatalf("named task on the PR: %+v", res.Tasks)
 	}
 
-	parent := flowTask(t, s, pool, "implement", StateBacklog, false)
-	child := flowTask(t, s, pool, "implement", StateReviewing, true)
+	parent := changesFlowTask(t, s, "implement", StateBacklog, false)
+	child := changesFlowTask(t, s, "implement", StateReviewing, true)
 	setParent(t, s, child, parent)
 	merged := testPR(6302)
 	putDeploy(t, s, "deploy/svc/20261113T010000Z", "svc", "success", []string{merged})
@@ -223,9 +223,9 @@ func TestNamedTasksKeepTheirOwnEventKey(t *testing.T) {
 // not defer — the parent's turn already ran — so the child auto-closes the
 // parent itself.
 func TestParentFirstNamedOrderStillCloses(t *testing.T) {
-	s, pool := searchTestStore(t)
-	parent := flowTask(t, s, pool, "implement", StateBacklog, false)
-	child := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	parent := changesFlowTask(t, s, "implement", StateBacklog, false)
+	child := changesFlowTask(t, s, "implement", StateReviewing, true)
 	setParent(t, s, child, parent)
 	merged := testPR(6305)
 	putDeploy(t, s, "deploy/svc/20261114T010000Z", "svc", "success", []string{merged})
@@ -246,10 +246,10 @@ func TestParentFirstNamedOrderStillCloses(t *testing.T) {
 // its own event turn, so a settling child's turns must not defer the rollup
 // close to it — the child deploys the parent itself.
 func TestSettledNamedParentIsClosedByTheChildsTurn(t *testing.T) {
-	s, pool := searchTestStore(t)
-	parent := flowTask(t, s, pool, "implement", StateMerged, false)
-	setRefsPR(t, s, parent.ID, testPR(6306))
-	child := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	parent := changesFlowTask(t, s, "implement", StateMerged, false)
+	changesSetRefsPR(t, s, parent.ID, testPR(6306))
+	child := changesFlowTask(t, s, "implement", StateReviewing, true)
 	setParent(t, s, child, parent)
 	merged := testPR(6307)
 	putDeploy(t, s, "deploy/svc/20261114T020000Z", "svc", "success", []string{merged})
@@ -266,10 +266,10 @@ func TestSettledNamedParentIsClosedByTheChildsTurn(t *testing.T) {
 // moves nothing, so the settling child's turn must close the parent itself
 // instead of deferring to a turn that does nothing.
 func TestNamedParentWithRecordedMergeIsClosedByTheChildsTurn(t *testing.T) {
-	s, pool := searchTestStore(t)
-	parent := flowTask(t, s, pool, "implement", StateBacklog, false)
-	delivered := flowTask(t, s, pool, "implement", StateReviewing, true)
-	last := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	parent := changesFlowTask(t, s, "implement", StateBacklog, false)
+	delivered := changesFlowTask(t, s, "implement", StateReviewing, true)
+	last := changesFlowTask(t, s, "implement", StateReviewing, true)
 	setParent(t, s, delivered, parent)
 	setParent(t, s, last, parent)
 
@@ -302,10 +302,10 @@ func TestNamedParentWithRecordedMergeIsClosedByTheChildsTurn(t *testing.T) {
 // parent's merge row exists, the settling child deploys and closes the parent
 // itself, and the parent ends deployed with its sub-tasks.
 func TestNamedParentWithRecordedMergeIsDeployedByTheChildsTurn(t *testing.T) {
-	s, pool := searchTestStore(t)
-	parent := flowTask(t, s, pool, "implement", StateBacklog, false)
-	delivered := flowTask(t, s, pool, "implement", StateReviewing, true)
-	last := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	parent := changesFlowTask(t, s, "implement", StateBacklog, false)
+	delivered := changesFlowTask(t, s, "implement", StateReviewing, true)
+	last := changesFlowTask(t, s, "implement", StateReviewing, true)
 	setParent(t, s, delivered, parent)
 	setParent(t, s, last, parent)
 
@@ -327,8 +327,8 @@ func TestNamedParentWithRecordedMergeIsDeployedByTheChildsTurn(t *testing.T) {
 // the revert merged does not reland the reverted piece, even when its row was
 // written after the revert PR's row.
 func TestRelandIsJudgedByOpenTime(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	a, holder, revert, b := testPR(6401), testPR(6402), testPR(6403), testPR(6404)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: a, TaskID: x.ID})
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: holder, TaskID: x.ID})
@@ -336,7 +336,7 @@ func TestRelandIsJudgedByOpenTime(t *testing.T) {
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: revert, TaskID: x.ID})
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: b, TaskID: x.ID})
 	send(t, s, revertEvent(x.ID, a, revert))
-	if _, err := pool.Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=6402`); err != nil {
+	if _, err := s.db().Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=6402`); err != nil {
 		t.Fatal(err)
 	}
 	if res := send(t, s, mergeEvent(x.ID, b)); res.Applied || !strings.Contains(res.Reason, "reverted") {
@@ -348,12 +348,12 @@ func TestRelandIsJudgedByOpenTime(t *testing.T) {
 // merge propagates to is linked to the change as implements, so a later
 // revert of the PR holds the sibling too.
 func TestPropagatedSiblingLinksTheChange(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	pr := testPR(6701)
-	a := flowTask(t, s, pool, "implement", StateReviewing, true)
-	b := flowTask(t, s, pool, "implement", StateReviewing, true)
-	setRefsPR(t, s, a.ID, pr)
-	setRefsPR(t, s, b.ID, pr)
+	a := changesFlowTask(t, s, "implement", StateReviewing, true)
+	b := changesFlowTask(t, s, "implement", StateReviewing, true)
+	changesSetRefsPR(t, s, a.ID, pr)
+	changesSetRefsPR(t, s, b.ID, pr)
 	send(t, s, mergeEvent(a.ID, pr))
 	if links := changeLinks(t, s, mustChange(t, s, "example/app", 6701).ID); links[b.ID] != ChangeImplements {
 		t.Fatalf("links %v, want the sibling linked as implements", links)
@@ -364,17 +364,15 @@ func TestPropagatedSiblingLinksTheChange(t *testing.T) {
 // leaves a parent open while it awaits a decision or its decision request is
 // open (closeGateTx).
 func TestAutoCloseKeepsTheDecisionGates(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	for i, gate := range []string{
-		`UPDATE tasks SET awaiting_decision=true WHERE id=$1`,
-		`UPDATE tasks SET refs=refs||jsonb_build_object('decision_request',jsonb_build_object('id','dr-'||$1::text||'-1','status','open')) WHERE id=$1`,
+		`UPDATE tasks SET awaiting_decision=true WHERE id=?`,
+		`UPDATE tasks SET refs=JSON_SET(refs,'$.decision_request',JSON_OBJECT('id',CONCAT('dr-',id,'-1'),'status','open')) WHERE id=?`,
 	} {
-		parent := flowTask(t, s, pool, "implement", StateDeveloping, true)
-		child := flowTask(t, s, pool, "implement", StateReviewing, true)
+		parent := changesFlowTask(t, s, "implement", StateDeveloping, true)
+		child := changesFlowTask(t, s, "implement", StateReviewing, true)
 		setParent(t, s, child, parent)
-		if _, err := pool.Exec(t.Context(), gate, parent.ID); err != nil {
-			t.Fatal(err)
-		}
+		mysqlSetupExec(t, s, gate, parent.ID)
 		send(t, s, mergeEvent(child.ID, testPR(7001+i)))
 		if got := stateOf(t, s, parent.ID).State; got != StateDeveloping {
 			t.Fatalf("gate %d: parent auto-closed to %s", i, got)
@@ -387,11 +385,11 @@ func TestAutoCloseKeepsTheDecisionGates(t *testing.T) {
 // implements changes is open, or is reverted and not relanded; the not-applied
 // auto_close row names the change.
 func TestAutoCloseHoldsAParentOnItsOwnPieces(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 
 	// An open implements PR of the parent's own.
-	parent := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	child := flowTask(t, s, pool, "implement", StateReviewing, true)
+	parent := changesFlowTask(t, s, "implement", StateDeveloping, true)
+	child := changesFlowTask(t, s, "implement", StateReviewing, true)
 	setParent(t, s, child, parent)
 	open := testPR(7201)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: open, TaskID: parent.ID})
@@ -407,8 +405,8 @@ func TestAutoCloseHoldsAParentOnItsOwnPieces(t *testing.T) {
 	}
 
 	// A reverted implements PR of the parent's own, not relanded.
-	parent2 := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	child2 := flowTask(t, s, pool, "implement", StateReviewing, true)
+	parent2 := changesFlowTask(t, s, "implement", StateDeveloping, true)
+	child2 := changesFlowTask(t, s, "implement", StateReviewing, true)
 	setParent(t, s, child2, parent2)
 	piece := testPR(7203)
 	if res := send(t, s, mergeEvent(parent2.ID, piece)); res.Applied {
@@ -430,25 +428,25 @@ func TestAutoCloseHoldsAParentOnItsOwnPieces(t *testing.T) {
 // reverted PR and is closed on it: one closed by naming the PR (hk 4322) and
 // a sibling the merge propagated to.
 func TestRevertReachesEveryTaskClosedOnThePR(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	pr := testPR(7301)
-	carrier := flowTask(t, s, pool, "implement", StateReviewing, true)
-	sibling := flowTask(t, s, pool, "implement", StateReviewing, true)
-	setRefsPR(t, s, carrier.ID, pr)
-	setRefsPR(t, s, sibling.ID, pr)
+	carrier := changesFlowTask(t, s, "implement", StateReviewing, true)
+	sibling := changesFlowTask(t, s, "implement", StateReviewing, true)
+	changesSetRefsPR(t, s, carrier.ID, pr)
+	changesSetRefsPR(t, s, sibling.ID, pr)
 	send(t, s, mergeEvent(carrier.ID, pr))
-	delivered := flowTask(t, s, pool, "fix", StateBacklog, false)
+	delivered := changesFlowTask(t, s, "fix", StateBacklog, false)
 	if got, err := s.TransitionTask(t.Context(), delivered.ID, StateMerged, "tester", "", &TaskRefs{PR: pr}, ""); err != nil || got.State != StateMerged {
 		t.Fatalf("delivered close: %+v err=%v", got, err)
 	}
 	// Closed on the PR without a link: by hand from reviewing with --pr, and a
 	// sibling a merge closed before siblings were linked.
-	byHand := flowTask(t, s, pool, "implement", StateReviewing, true)
+	byHand := changesFlowTask(t, s, "implement", StateReviewing, true)
 	if got, err := s.TransitionTask(t.Context(), byHand.ID, StateMerged, "tester", "", &TaskRefs{PR: pr}, ""); err != nil || got.State != StateMerged {
 		t.Fatalf("reviewing -> merged --pr: %+v err=%v", got, err)
 	}
-	legacy := flowTask(t, s, pool, "implement", StateMerged, false)
-	setRefsPR(t, s, legacy.ID, pr)
+	legacy := changesFlowTask(t, s, "implement", StateMerged, false)
+	changesSetRefsPR(t, s, legacy.ID, pr)
 	links := changeLinks(t, s, mustChange(t, s, "example/app", 7301).ID)
 	if links[byHand.ID] != "" || links[legacy.ID] != "" {
 		t.Fatalf("links %v, want the by-hand and legacy tasks unlinked", links)

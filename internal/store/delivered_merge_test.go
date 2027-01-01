@@ -11,16 +11,16 @@ import (
 // reviewing when the transition names the PR. The PR is the closure
 // evidence, and the task is linked to the change as implements.
 func TestTransitionToMergedByDeliveredPR(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	pr := testPR(4322)
 	// The merge event of another task writes the PR's change record as merged.
-	carrier := flowTask(t, s, pool, "implement", StateReviewing, true)
+	carrier := changesFlowTask(t, s, "implement", StateReviewing, true)
 	if res := send(t, s, mergeEvent(carrier.ID, pr)); !res.Applied {
 		t.Fatalf("carrier merge %+v", res)
 	}
 	change := mustChange(t, s, "example/app", 4322)
 	for _, from := range []string{StateTriage, StateBacklog, StateUnstarted, StateResearching, StateDeveloping} {
-		x := flowTask(t, s, pool, "fix", from, from == StateResearching || from == StateDeveloping)
+		x := changesFlowTask(t, s, "fix", from, from == StateResearching || from == StateDeveloping)
 		got, err := s.TransitionTask(t.Context(), x.ID, StateMerged, "tester", "", &TaskRefs{PR: pr}, "")
 		if err != nil || got.State != StateMerged || got.Refs.PR != pr || got.CompletedAt == nil {
 			t.Fatalf("%s -> merged --pr: %+v err=%v", from, got, err)
@@ -38,12 +38,12 @@ func TestTransitionToMergedByDeliveredPR(t *testing.T) {
 // needs the change record to show the PR merged; an open PR or a PR hk has no
 // record of is refused, and the task stays where it is.
 func TestTransitionToMergedRefusesAnUnverifiedPR(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	open := testPR(4323)
-	opener := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	opener := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: open, TaskID: opener.ID})
 	for pr, want := range map[string]string{open: "not merged", testPR(4324): "no change record"} {
-		x := flowTask(t, s, pool, "fix", StateBacklog, false)
+		x := changesFlowTask(t, s, "fix", StateBacklog, false)
 		_, err := s.TransitionTask(t.Context(), x.ID, StateMerged, "tester", "", &TaskRefs{PR: pr}, "")
 		if !errors.Is(err, ErrTaskConflict) || !strings.Contains(err.Error(), want) {
 			t.Fatalf("%s: err=%v, want task_conflict naming %q", pr, err, want)
@@ -54,12 +54,10 @@ func TestTransitionToMergedRefusesAnUnverifiedPR(t *testing.T) {
 	}
 	// A task awaiting a decision still leaves only the decision's way.
 	pr := testPR(4325)
-	carrier := flowTask(t, s, pool, "implement", StateReviewing, true)
+	carrier := changesFlowTask(t, s, "implement", StateReviewing, true)
 	send(t, s, mergeEvent(carrier.ID, pr))
-	x := flowTask(t, s, pool, "fix", StateBacklog, false)
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET awaiting_decision=true WHERE id=$1`, x.ID); err != nil {
-		t.Fatal(err)
-	}
+	x := changesFlowTask(t, s, "fix", StateBacklog, false)
+	mysqlSetupExec(t, s, `UPDATE tasks SET awaiting_decision=true WHERE id=?`, x.ID)
 	if _, err := s.TransitionTask(t.Context(), x.ID, StateMerged, "tester", "", &TaskRefs{PR: pr}, ""); !errors.Is(err, ErrTaskConflict) || !strings.Contains(err.Error(), "awaiting a decision") {
 		t.Fatalf("awaiting task: err=%v", err)
 	}
@@ -68,13 +66,13 @@ func TestTransitionToMergedRefusesAnUnverifiedPR(t *testing.T) {
 // TestTransitionConflictNamesAllowedStates (hk 4322): a refused manual move
 // says which states the task can move to from where it is.
 func TestTransitionConflictNamesAllowedStates(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "fix", StateBacklog, false)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "fix", StateBacklog, false)
 	_, err := s.TransitionTask(t.Context(), x.ID, StateMerged, "tester", "skip", nil, "")
 	if !errors.Is(err, ErrTaskConflict) || !strings.Contains(err.Error(), "from backlog a task can move to unstarted, researching, developing, completed, dropped, duplicate, icebox") || !strings.Contains(err.Error(), "--pr") {
 		t.Fatalf("backlog -> merged: %v", err)
 	}
-	y := flowTask(t, s, pool, "fix", StateMerged, false)
+	y := changesFlowTask(t, s, "fix", StateMerged, false)
 	if _, err := s.TransitionTask(t.Context(), y.ID, StateDeveloping, "tester", "again", nil, ""); !errors.Is(err, ErrTaskConflict) || !strings.Contains(err.Error(), "from merged a task can move to unstarted, completed") || !strings.Contains(err.Error(), "tasks reopen") {
 		t.Fatalf("merged -> developing: %v", err)
 	}
@@ -83,8 +81,8 @@ func TestTransitionConflictNamesAllowedStates(t *testing.T) {
 // TestRefusedReopenNamesAllowedStates (hk 2863): a reopen of an open task is
 // refused as task_conflict and names the states the task can move to instead.
 func TestRefusedReopenNamesAllowedStates(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "fix", StateBacklog, false)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "fix", StateBacklog, false)
 	_, err := s.transitionTask(t.Context(), x.ID, TransitionInput{To: StateUnstarted, By: "tester", Note: "reopen"}, true)
 	if !errors.Is(err, ErrTaskConflict) || !strings.Contains(err.Error(), "from backlog a task can move to unstarted, researching, developing, completed, dropped, duplicate, icebox") {
 		t.Fatalf("reopen of backlog: %v", err)
@@ -115,12 +113,12 @@ func TestTransitionConflictText(t *testing.T) {
 // task has another implements change open; a refusal leaves the task and its
 // change links as they were.
 func TestDeliveredCloseKeepsTheMergeRules(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	reverted := testPR(4331)
-	carrier := flowTask(t, s, pool, "implement", StateReviewing, true)
+	carrier := changesFlowTask(t, s, "implement", StateReviewing, true)
 	send(t, s, mergeEvent(carrier.ID, reverted))
 	send(t, s, revertEvent(carrier.ID, reverted, testPR(4332)))
-	x := flowTask(t, s, pool, "fix", StateDeveloping, true)
+	x := changesFlowTask(t, s, "fix", StateDeveloping, true)
 	if _, err := s.TransitionTask(t.Context(), x.ID, StateMerged, "tester", "", &TaskRefs{PR: reverted}, ""); !errors.Is(err, ErrTaskConflict) || !strings.Contains(err.Error(), "reverted") {
 		t.Fatalf("close by a reverted PR: err=%v", err)
 	}
@@ -129,15 +127,13 @@ func TestDeliveredCloseKeepsTheMergeRules(t *testing.T) {
 	}
 
 	merged, open := testPR(4333), testPR(4334)
-	other := flowTask(t, s, pool, "implement", StateReviewing, true)
+	other := changesFlowTask(t, s, "implement", StateReviewing, true)
 	send(t, s, mergeEvent(other.ID, merged))
-	y := flowTask(t, s, pool, "fix", StateDeveloping, true)
+	y := changesFlowTask(t, s, "fix", StateDeveloping, true)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: open, TaskID: y.ID})
 	// The PR event moved y to reviewing; put it back where the one-step close
 	// applies.
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET state='developing' WHERE id=$1`, y.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state='developing' WHERE id=?`, y.ID)
 	if _, err := s.TransitionTask(t.Context(), y.ID, StateMerged, "tester", "", &TaskRefs{PR: merged}, ""); !errors.Is(err, ErrTaskConflict) || !strings.Contains(err.Error(), open) {
 		t.Fatalf("close with another implements PR open: err=%v, want task_conflict naming %s", err, open)
 	}
@@ -151,9 +147,9 @@ func TestDeliveredCloseKeepsTheMergeRules(t *testing.T) {
 	// A task already linked to the PR as references (an earlier revert event
 	// named it with this PR as the revert PR) implements it once it closes on
 	// it, so a later revert of the PR reaches it.
-	z := flowTask(t, s, pool, "fix", StateDeveloping, true)
+	z := changesFlowTask(t, s, "fix", StateDeveloping, true)
 	change := mustChange(t, s, "example/app", 4333)
-	if _, err := pool.Exec(t.Context(), `INSERT INTO change_tasks(change_id,task_id,relation,created_at) VALUES($1,$2,'references',now())`, change.ID, z.ID); err != nil {
+	if _, err := s.db().Exec(t.Context(), `INSERT INTO change_tasks(change_id,task_id,relation,created_at) VALUES(?,?,'references',UTC_TIMESTAMP(6))`, change.ID, z.ID); err != nil {
 		t.Fatal(err)
 	}
 	nonCanonical := "https://github.com/example/app/pull/+4333"
@@ -172,18 +168,16 @@ func TestDeliveredCloseKeepsTheMergeRules(t *testing.T) {
 // parent with children still in triage is held like a merge event's parent,
 // with or without --set, and the children are not declined.
 func TestDeliveredCloseOfASetParent(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	pr := testPR(4335)
-	carrier := flowTask(t, s, pool, "implement", StateReviewing, true)
+	carrier := changesFlowTask(t, s, "implement", StateReviewing, true)
 	send(t, s, mergeEvent(carrier.ID, pr))
 	set, _, err := s.EmitTicketSet(ctx, ticketSetFixture("delivered"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET kind='implement' WHERE id=$1`, set.ParentID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET kind='implement' WHERE id=?`, set.ParentID)
 	for _, withSet := range []bool{false, true} {
 		_, err := s.TransitionTaskWith(ctx, set.ParentID, TransitionInput{To: StateMerged, By: "desk", Refs: &TaskRefs{PR: pr}, Set: withSet})
 		if !errors.Is(err, ErrTaskConflict) || !strings.Contains(err.Error(), "sub-tasks") {

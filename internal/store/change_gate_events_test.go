@@ -10,7 +10,7 @@ import (
 // repeats the held verdict is recorded with changed=false, and a stale one is
 // not recorded at all (hk 4000).
 func TestChangeGateDecisionsAreAppendOnly(t *testing.T) {
-	s := schemaStore(t, "change_gate_events")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	ref := ChangeRef{Repo: "example/app", PR: 21}
 	now := time.Now().UTC()
@@ -34,8 +34,8 @@ func TestChangeGateDecisionsAreAppendOnly(t *testing.T) {
 	if !gate("ready", now.Add(-time.Minute)) {
 		t.Fatal("a repeat of the verdict, decided later, was not applied")
 	}
-	rows, err := s.pool.Query(ctx, `SELECT e.state,e.changed FROM change_gate_events e JOIN changes c ON c.id=e.change_id
-		WHERE c.repo=$1 AND c.pr_number=$2 ORDER BY e.id`, ref.Repo, ref.PR)
+	rows, err := s.db().Query(ctx, `SELECT e.state,e.changed FROM change_gate_events e JOIN changes c ON c.id=e.change_id
+		WHERE c.repo=? AND c.pr_number=? ORDER BY e.id`, ref.Repo, ref.PR)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,19 +61,19 @@ func TestChangeGateDecisionsAreAppendOnly(t *testing.T) {
 // A gate write that bypasses applyGateTx, as the previous release's writer
 // does, still leaves a history row: the trigger records it (hk 4000).
 func TestChangeGateEventsRecordEveryWriter(t *testing.T) {
-	s := schemaStore(t, "change_gate_events_writer")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	ref := ChangeRef{Repo: "example/app", PR: 23}
 	now := time.Now().UTC()
 	if _, err := s.ApplyChangeGate(ctx, ref, ChangeGateWrite{HeadSHA: testSHA1, State: "ready", DecidedAt: now.Add(-2 * time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE changes SET gate_state='blocked', gate_reasons='[]', gate_decided_at=$3
-		WHERE repo=$1 AND pr_number=$2`, ref.Repo, ref.PR, now.Add(-time.Minute)); err != nil {
+	if _, err := s.db().Exec(ctx, `UPDATE changes SET gate_state='blocked', gate_reasons='[]', gate_decided_at=?
+		WHERE repo=? AND pr_number=?`, now.Add(-time.Minute), ref.Repo, ref.PR); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT e.state,e.changed FROM change_gate_events e JOIN changes c ON c.id=e.change_id
-		WHERE c.repo=$1 AND c.pr_number=$2 ORDER BY e.id`, ref.Repo, ref.PR)
+	rows, err := s.db().Query(ctx, `SELECT e.state,e.changed FROM change_gate_events e JOIN changes c ON c.id=e.change_id
+		WHERE c.repo=? AND c.pr_number=? ORDER BY e.id`, ref.Repo, ref.PR)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,6 +97,9 @@ func TestChangeGateEventsRecordEveryWriter(t *testing.T) {
 
 // The migration keeps the gate snapshot as history and rewrites the keys the
 // old poster posted, so an upgrade does not post a verdict a second time (hk 4000).
+//
+// PostgreSQL only, removed with slice 8 of hk 12353: MySQL was created with
+// change_gate_events, so it has no migration that does this.
 func TestChangeGateEventsMigrationKeepsPostedVerdicts(t *testing.T) {
 	s := schemaStore(t, "change_gate_events_migration")
 	ctx := t.Context()

@@ -34,10 +34,13 @@ type changeRow struct {
 	DependsOnState    *string
 }
 
+// readChange, changeLinks and countReviews run on either dialect: tests of other
+// areas still call them on PostgreSQL.
 func readChange(t *testing.T, s *Store, repo string, n int) (changeRow, bool) {
 	t.Helper()
 	var c changeRow
-	rows, err := s.pool.Query(t.Context(), `SELECT id,state,head_sha,base_sha,merge_sha,merged_at,reverted_by_change_id,priority,depends_on_change_id,depends_on_state FROM changes WHERE repo=$1 AND pr_number=$2`, repo, n)
+	const columns = `SELECT id,state,head_sha,base_sha,merge_sha,merged_at,reverted_by_change_id,priority,depends_on_change_id,depends_on_state FROM changes `
+	rows, err := s.db().Query(t.Context(), s.q(columns+`WHERE repo=$1 AND pr_number=$2`, columns+`WHERE repo=? AND pr_number=?`), repo, n)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +65,7 @@ func mustChange(t *testing.T, s *Store, repo string, n int) changeRow {
 
 func changeLinks(t *testing.T, s *Store, changeID int64) map[int64]string {
 	t.Helper()
-	rows, err := s.pool.Query(t.Context(), `SELECT task_id,relation FROM change_tasks WHERE change_id=$1`, changeID)
+	rows, err := s.db().Query(t.Context(), s.q(`SELECT task_id,relation FROM change_tasks WHERE change_id=$1`, `SELECT task_id,relation FROM change_tasks WHERE change_id=?`), changeID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,44 +85,45 @@ func changeLinks(t *testing.T, s *Store, changeID int64) map[int64]string {
 func countReviews(t *testing.T, s *Store, changeID int64) int {
 	t.Helper()
 	var n int
-	if err := s.pool.QueryRow(t.Context(), `SELECT count(*) FROM reviews WHERE change_id=$1`, changeID).Scan(&n); err != nil {
+	if err := s.db().QueryRow(t.Context(), s.q(`SELECT count(*) FROM reviews WHERE change_id=$1`, `SELECT count(*) FROM reviews WHERE change_id=?`), changeID).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
 }
 
 func TestChangesMigration(t *testing.T) {
-	s := schemaStore(t, "changes_mig")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	for _, table := range []string{"changes", "change_tasks", "reviews"} {
-		var found bool
-		if err := s.pool.QueryRow(ctx, `SELECT to_regclass(format('%I.%I', current_schema(), $1::text)) IS NOT NULL`, table).Scan(&found); err != nil || !found {
-			t.Fatalf("table %s: found=%v err=%v", table, found, err)
+		if !changesMySQLTable(t, s, table) {
+			t.Fatalf("table %s: not found", table)
 		}
 	}
-	var version int
-	if err := s.pool.QueryRow(ctx, `SELECT max(version) FROM schema_version`).Scan(&version); err != nil || version != SchemaVersion {
-		t.Fatalf("max(version)=%d err=%v, want %d", version, err, SchemaVersion)
-	}
-	var id int64
+	changesMySQLMigrated(t, s)
 	now := time.Now().UTC()
-	if err := s.pool.QueryRow(ctx, `INSERT INTO changes(repo,pr_number,opened_at,created_at,updated_at) VALUES('example/mig',1,$1,$1,$1) RETURNING id`, now).Scan(&id); err != nil {
+	insertChange := `INSERT INTO changes(repo,pr_number,opened_at,created_at,updated_at) VALUES('example/mig',1,?,?,?)`
+	res, err := s.mysqlPool.ExecContext(ctx, insertChange, now, now, now)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `INSERT INTO changes(repo,pr_number,opened_at,created_at,updated_at) VALUES('example/mig',1,$1,$1,$1)`, now); err == nil {
+	id, err := res.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db().Exec(ctx, insertChange, now, now, now); err == nil {
 		t.Fatal("(repo, pr_number) is not unique")
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE changes SET depends_on_change_id=id, depends_on_state='merged' WHERE id=$1`, id); err == nil {
+	if _, err := s.db().Exec(ctx, `UPDATE changes SET depends_on_change_id=id, depends_on_state='merged' WHERE id=?`, id); err == nil {
 		t.Fatal("a self-dependency was accepted")
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE changes SET depends_on_state='merged' WHERE id=$1`, id); err == nil {
+	if _, err := s.db().Exec(ctx, `UPDATE changes SET depends_on_state='merged' WHERE id=?`, id); err == nil {
 		t.Fatal("a dependency state without a target was accepted")
 	}
-	insert := `INSERT INTO reviews(change_id,reviewed_head,round,pass,lens,recorded_at) VALUES($1,$2,1,1,'correctness',$3)`
-	if _, err := s.pool.Exec(ctx, insert, id, testSHA1, now); err != nil {
+	insert := `INSERT INTO reviews(change_id,reviewed_head,round,pass,lens,recorded_at) VALUES(?,?,1,1,'correctness',?)`
+	if _, err := s.db().Exec(ctx, insert, id, testSHA1, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, insert, id, testSHA1, now); err == nil {
+	if _, err := s.db().Exec(ctx, insert, id, testSHA1, now); err == nil {
 		t.Fatal("(change_id, reviewed_head, lens, round, pass) is not unique")
 	}
 }
@@ -268,9 +272,8 @@ func TestTaskSourceEventPayload(t *testing.T) {
 }
 
 func TestChangeFromEvents(t *testing.T) {
-	s := schemaStore(t, "change_events")
-	pool := s.pool
-	task := func(t *testing.T, state string) Task { return flowTask(t, s, pool, "implement", state, false) }
+	s := mysqlSchemaStore(t)
+	task := func(t *testing.T, state string) Task { return changesFlowTask(t, s, "implement", state, false) }
 
 	t.Run("pr", func(t *testing.T) {
 		repo, x := changeRepo("pr"), task(t, StateBacklog)
@@ -288,7 +291,7 @@ func TestChangeFromEvents(t *testing.T) {
 		send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: repoPR(repo, 2), TaskID: a.ID})
 		send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: repoPR(repo, 2), TaskID: b.ID})
 		var n int
-		if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM changes WHERE repo=$1`, repo).Scan(&n); err != nil || n != 1 {
+		if err := s.db().QueryRow(t.Context(), `SELECT count(*) FROM changes WHERE repo=?`, repo).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("changes=%d err=%v", n, err)
 		}
 		if got := changeLinks(t, s, mustChange(t, s, repo, 2).ID); len(got) != 2 || got[a.ID] != ChangeImplements || got[b.ID] != ChangeImplements {
@@ -406,9 +409,9 @@ func TestChangeFromEvents(t *testing.T) {
 }
 
 func TestReviewsFromEvents(t *testing.T) {
-	s := schemaStore(t, "change_reviews")
+	s := mysqlSchemaStore(t)
 	repo := changeRepo("reviews")
-	x := flowTask(t, s, s.pool, "implement", StateBacklog, false)
+	x := changesFlowTask(t, s, "implement", StateBacklog, false)
 	pr := repoPR(repo, 1)
 	n := func(v int) *int { return &v }
 	yes := true
@@ -446,7 +449,7 @@ func TestReviewsFromEvents(t *testing.T) {
 	var verdict string
 	var high int
 	var fallback bool
-	if err := s.pool.QueryRow(t.Context(), `SELECT verdict,high,fallback FROM reviews WHERE change_id=$1 AND reviewed_head=$2`, c.ID, testSHA1).Scan(&verdict, &high, &fallback); err != nil {
+	if err := s.db().QueryRow(t.Context(), `SELECT verdict,high,fallback FROM reviews WHERE change_id=? AND reviewed_head=?`, c.ID, testSHA1).Scan(&verdict, &high, &fallback); err != nil {
 		t.Fatal(err)
 	}
 	if verdict != "pass" || high != 2 || !fallback {
@@ -459,15 +462,15 @@ func TestReviewsFromEvents(t *testing.T) {
 	other.Pass, other.Critical, other.High, other.Medium, other.Low = 2, nil, nil, nil, nil
 	send(t, s, TaskSourceEvent{Source: SourceMergewakeReview, SourceRef: pr, TaskID: x.ID, Reviews: []TaskEventReview{other}})
 	var nulls int
-	if err := s.pool.QueryRow(t.Context(), `SELECT count(*) FROM reviews WHERE change_id=$1 AND pass=2 AND critical IS NULL`, c.ID).Scan(&nulls); err != nil || nulls != 1 {
+	if err := s.db().QueryRow(t.Context(), `SELECT count(*) FROM reviews WHERE change_id=? AND pass=2 AND critical IS NULL`, c.ID).Scan(&nulls); err != nil || nulls != 1 {
 		t.Fatalf("unknown counts: n=%d err=%v", nulls, err)
 	}
 }
 
 func TestChangeMergeFlowStore(t *testing.T) {
-	s := schemaStore(t, "change_flow")
+	s := mysqlSchemaStore(t)
 	repo := changeRepo("flow")
-	x := flowTask(t, s, s.pool, "implement", StateBacklog, false)
+	x := changesFlowTask(t, s, "implement", StateBacklog, false)
 	ids := map[int]int64{}
 	for i := 1; i <= 3; i++ {
 		send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: repoPR(repo, i), TaskID: x.ID})
