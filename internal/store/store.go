@@ -168,6 +168,10 @@ type TaskRefs struct {
 	// CreateDotsRequest and the RESULT that opens the decision, never by a
 	// generic transition; a request without one behaves as before.
 	DotsChoice *DotsChoice `json:"dots_choice,omitempty"`
+	// Work is what a service request that names its kind of work said about
+	// itself (hk 12437). Written only by CreateDotsRequest, never by a task
+	// create or a transition.
+	Work *RequestWork `json:"work,omitempty"`
 	// DotsUse keeps, per dots_results id, the id of the latest comment that
 	// recorded how that result was used (hk 12436). Written only by
 	// SetDotsAdoption.

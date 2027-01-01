@@ -162,7 +162,7 @@ func TestAgentsRequestNeedsWork(t *testing.T) {
 	if _, _, err := runAgainstStderr(h, append([]string{"dots", "request"}, tail...)...); err != nil {
 		t.Fatal(err)
 	}
-	if len(*seen) != 1 || (*seen)[0].Body["work"] != nil {
+	if len(*seen) == 0 || (*seen)[0].Method != http.MethodPost || (*seen)[0].Body["work"] != nil {
 		t.Fatalf("dots request without work sent %+v", *seen)
 	}
 }
@@ -177,7 +177,8 @@ func TestAgentsRequestSendsTheWorkFields(t *testing.T) {
 		"--needs", "operator", "--needs", "mac"); err != nil {
 		t.Fatal(err)
 	}
-	if len(*seen) != 1 {
+	// The request is first; a read of results without a recorded use follows.
+	if len(*seen) == 0 || (*seen)[0].Method != http.MethodPost {
 		t.Fatalf("sent %+v", *seen)
 	}
 	for field, want := range map[string]string{

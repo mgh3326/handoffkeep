@@ -79,7 +79,7 @@ func TestAgentsRequestListsResultsWithoutUse(t *testing.T) {
 
 	request := func() []resultWithoutUse {
 		t.Helper()
-		out, err := runAgainst(h, "agents", "request", "--agent", "duet", "--title", "Next", "--body", "Please investigate", "--requester-lane", "desk")
+		out, err := runAgainst(h, "agents", "request", "--agent", "duet", "--work", "research", "--needs", "none", "--title", "Next", "--body", "Please investigate", "--requester-lane", "desk")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -124,7 +124,7 @@ func TestAgentsRequestWithoutTheResultsQuery(t *testing.T) {
 		_, _ = io.WriteString(w, `{"task":{"id":5,"lane":"dots"}}`)
 	}))
 	t.Cleanup(h.Close)
-	out, err := runAgainst(h, "agents", "request", "--agent", "duet", "--title", "T", "--body", "B", "--requester-lane", "desk", "--project", "p")
+	out, err := runAgainst(h, "agents", "request", "--agent", "duet", "--work", "research", "--needs", "none", "--title", "T", "--body", "B", "--requester-lane", "desk", "--project", "p")
 	if err != nil {
 		t.Fatal(err)
 	}
