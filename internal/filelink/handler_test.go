@@ -276,6 +276,9 @@ func TestReadLogEventByOutcome(t *testing.T) {
 					t.Errorf("status=%d log line %q omits %q", rec.Code, line, want)
 				}
 			}
+			if tc.outcome != "method_not_allowed" && tc.outcome != "changed" && tc.outcome != "expired" && !strings.Contains(line, "sha256=0123456789ab") {
+				t.Errorf("status=%d log line %q does not keep the twelve-character sha prefix", rec.Code, line)
+			}
 			for _, secret := range []string{token, presented, backend.signURL} {
 				if strings.Contains(line, secret) {
 					t.Errorf("log line leaks %q: %q", secret, line)
