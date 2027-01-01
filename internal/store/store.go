@@ -50,7 +50,8 @@ var ErrDocumentTooLarge = errors.New("document_too_large")
 var ErrTrigramUnavailable = errors.New("PostgreSQL pg_trgm extension unavailable: grant CREATE on the database/schema or install pg_trgm as an administrator")
 
 // ErrSearchTimeout is returned when one Search call does not finish within its
-// deadline (searchTimeout). The statement is cancelled on the server as well.
+// deadline (searchTimeout). The server ends the statement as well: PostgreSQL
+// cancels it, and MySQL stops it with the MAX_EXECUTION_TIME hint (searchHinted).
 var ErrSearchTimeout = errors.New("search_timeout")
 
 // ErrSearchUnavailable is returned when the search service is unavailable.
@@ -4970,10 +4971,10 @@ func searchTimeout() time.Duration {
 // caller gets the plain context error, as before.
 func (s *Store) Search(ctx context.Context, q, scope, session string, limit int) ([]SearchResult, error) {
 	deadline := searchTimeout()
-	sctx, cancel := context.WithTimeout(ctx, deadline)
+	sctx, cancel := s.searchContext(ctx, deadline)
 	defer cancel()
 	out, err := s.search(sctx, q, scope, session, limit)
-	if err != nil && ctx.Err() == nil && errors.Is(sctx.Err(), context.DeadlineExceeded) {
+	if err != nil && ctx.Err() == nil && searchDeadlineExceeded(sctx, err) {
 		return nil, fmt.Errorf("%w: no result within %s", ErrSearchTimeout, deadline)
 	}
 	return out, err
@@ -5023,7 +5024,7 @@ func (s *Store) searchAll(ctx context.Context, q, session string, limit int) ([]
 	docs, keyFirst, err := s.searchDocs(ctx, q, session, limit)
 	late := false
 	if err != nil {
-		if len(tasks) == 0 || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if len(tasks) == 0 || !searchDeadlineExceeded(ctx, err) {
 			return nil, err
 		}
 		docs, late = nil, true
