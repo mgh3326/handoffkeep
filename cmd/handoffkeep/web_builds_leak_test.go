@@ -19,7 +19,6 @@ import (
 	"github.com/mgh3326/handoffkeep/internal/api"
 	hkmcp "github.com/mgh3326/handoffkeep/internal/mcp"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -60,7 +59,7 @@ func TestWebBuildAddressNeverLeaks(t *testing.T) {
 	log.SetOutput(&logs)
 	t.Cleanup(func() { log.SetOutput(previous) })
 
-	schema, url := testdb.Schema(t, "builds_leak")
+	url := databases.Database(t)
 	ctx := t.Context()
 	st, err := store.Open(ctx, url)
 	if err != nil {
@@ -231,8 +230,14 @@ func TestWebBuildAddressNeverLeaks(t *testing.T) {
 		t.Fatalf("no address stored: %v %v", held.HasAddress, err)
 	}
 
-	// A store failure is logged; the line holds no address either.
-	if _, err := testdb.Conn(t).Exec(ctx, "ALTER TABLE "+schema+".web_builds RENAME TO web_builds_gone"); err != nil {
+	// A store failure is logged; the line holds no address either. Drop the
+	// register on its raw session; the lease cleanup sees the missing table
+	// and retires this database instead of reusing it.
+	conn := openTestDB(t, url)
+	if _, err := conn.ExecContext(ctx, "SET FOREIGN_KEY_CHECKS=0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, "DROP TABLE web_builds"); err != nil {
 		t.Fatal(err)
 	}
 	v1("POST", "/v1/web-builds", "tok", body("9", address(30), ""), 500, "internal_error")

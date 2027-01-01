@@ -14,7 +14,6 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 const checkRunJSON = `{"started_at":"2026-12-30T02:47:00+09:00","where":"test-mac","head":"main","drives":[{"name":"road","verdict":"pass","minutes":0}]}`
@@ -81,7 +80,7 @@ func TestCheckRunOldServer(t *testing.T) {
 // Exercise the actual --number flag and both transports on three report
 // excerpts. The full finding and figure fixtures run in both store dialects.
 func TestCheckRunReportFiles(t *testing.T) {
-	_, url := testdb.Schema(t, "cli_runs")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)

@@ -9,13 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/store"
 	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestAttachMigrateDryRunOpensLegacySchema(t *testing.T) {
-	_, dbURL := testdb.Schema(t, "attach_migrate")
+	dbURL := databases.Database(t)
 	st, err := store.Open(t.Context(), dbURL)
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +52,9 @@ func TestAttachMigrateDryRunOpensLegacySchema(t *testing.T) {
 }
 
 func TestAttachMigrateDryRunDoesNotMigrateSchema(t *testing.T) {
-	schema, dbURL := testdb.Schema(t, "attach_migrate_unmigrated")
+	// The pool leases migrated databases; this test needs a database no
+	// migration has touched, so it opens an isolated empty one directly.
+	dbURL := testdb.MySQLDatabase(t)
 	t.Setenv("HANDOFFKEEP_DB_URL", dbURL)
 	for _, prefix := range []string{"HKFROM", "HKTO"} {
 		t.Setenv(prefix+"_S3_ENDPOINT", "http://127.0.0.1:9000")
@@ -65,18 +66,13 @@ func TestAttachMigrateDryRunDoesNotMigrateSchema(t *testing.T) {
 	if err := run([]string{"attach", "migrate", "--from", "HKFROM", "--to", "HKTO"}, &out, &out); err == nil {
 		t.Fatal("dry-run unexpectedly succeeded on an unmigrated schema")
 	}
-	adminURL := testdb.URL(t)
-	admin, err := pgxpool.New(t.Context(), adminURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer admin.Close()
+	admin := openTestDB(t, dbURL)
 	var exists bool
-	if err = admin.QueryRow(t.Context(), `SELECT to_regclass($1) IS NOT NULL`, schema+`.schema_version`).Scan(&exists); err != nil {
+	if err := admin.QueryRowContext(t.Context(), `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='schema_migrations')`).Scan(&exists); err != nil {
 		t.Fatal(err)
 	}
 	if exists {
-		t.Fatal("dry-run created schema_version in the unmigrated schema")
+		t.Fatal("dry-run created schema_migrations in the unmigrated database")
 	}
 }
 
