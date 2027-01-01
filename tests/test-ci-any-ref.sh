@@ -109,8 +109,13 @@ def validate(wf_text: str, ci_text: str) -> None:
     schema = job_block(wf_text, "schema-compat")
     assert "needs: resolve" in schema and "inputs.suite == 'deploy'" in schema, \
         "schema compatibility must run only for deploy diagnostics after target resolution"
-    assert "image: postgres:17" in schema and "HANDOFFKEEP_TEST_DB_URL:" in schema, \
+    assert "postgres_image: postgres:17\n" in schema and \
+        "image: ${{ matrix.postgres_image }}" in schema and \
+        "HANDOFFKEEP_TEST_DB_URL: ${{ matrix.url }}" in schema, \
         "schema compatibility must use its PostgreSQL 17 test database"
+    assert "mysql_image: mysql:" in schema and "url: mysql://" in schema and \
+        "image: ${{ matrix.mysql_image }}" in schema and "fail-fast: false" in schema, \
+        "schema compatibility must also run on MySQL, beside PostgreSQL (hk 12356)"
     assert "TARGET_SHA: ${{ needs.resolve.outputs.sha }}" in schema, \
         "schema compatibility must check the resolved target sha"
     assert "ref: ${{ github.workflow_sha }}" in schema and \
@@ -233,16 +238,21 @@ def validate(wf_text: str, ci_text: str) -> None:
         if "github.workflow_sha" in block:
             assert re.search(r"ref: \$\{\{ github\.workflow_sha \}\}", block), \
                 "a workflow-revision checkout must pin github.workflow_sha"
-            # Two sparse side trees of the workflow revision are allowed: the
-            # setup action into workflow/ (hk 3629), and the two shard selector
-            # scripts into shard-scripts/ (hk 6156). Each fetches nothing else.
+            # Three sparse side trees of the workflow revision are allowed: the
+            # setup action into workflow/ (hk 3629), the two shard selector
+            # scripts into shard-scripts/ (hk 6156), and the migration smoke
+            # with its database helper into smoke-scripts/ (hk 12356). Each
+            # fetches nothing else.
             action_tree = "path: workflow" in block and \
                 "sparse-checkout: .github/actions/setup-go-cached" in block
             selector_tree = "path: shard-scripts" in block and \
                 "scripts/store-test-shard.sh" in block and \
                 "scripts/package-test-shard.sh" in block
-            assert action_tree or selector_tree, \
-                "a github.workflow_sha checkout must sparse-fetch only setup-go-cached into workflow/ or the shard selectors into shard-scripts/"
+            smoke_tree = "path: smoke-scripts" in block and \
+                "scripts/test-task-expected-migration.sh" in block and \
+                "scripts/smoke-db.sh" in block
+            assert action_tree or selector_tree or smoke_tree, \
+                "a github.workflow_sha checkout must sparse-fetch only setup-go-cached into workflow/, the shard selectors into shard-scripts/ or the migration smoke into smoke-scripts/"
         else:
             assert re.search(r"ref: \$\{\{ inputs\.ref \}\}", block), \
                 "every checkout must pin inputs.ref or github.workflow_sha"
@@ -383,7 +393,11 @@ mutant_schema_perm = wf.replace(
 )
 expect_red(mutant_schema_perm, ci, "schema-compat-inherits-write-scope")
 
-print("structural checks ok (incl. 15 mutants)")
+# Mutant 16: schema-compat loses its MySQL leg -> RED.
+mutant_nomysql = wf.replace("            url: mysql://", "            url: postgres://", 1)
+expect_red(mutant_nomysql, ci, "schema-compat-without-mysql")
+
+print("structural checks ok (incl. 16 mutants)")
 PY
 
 # --- live-ish harness: resolver + checkout simulation against a fixture repo ---

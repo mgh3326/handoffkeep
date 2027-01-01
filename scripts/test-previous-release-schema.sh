@@ -26,9 +26,12 @@
 # predates it. TARGET_SHA must be a commit in this checkout (fetch tags and
 # history first).
 #
-# Needs HANDOFFKEEP_TEST_DB_URL, a maintenance URL with CREATE DATABASE
-# (see AGENTS.md). The deploy tier runs this job; locally it needs a running
-# PostgreSQL 17, same as every other DB-backed test.
+# Needs HANDOFFKEEP_TEST_DB_URL, a maintenance URL with CREATE DATABASE: a
+# postgres:// address or, for the engine production runs on, a mysql:// one
+# (hk 12356). The run creates, uses and removes its own database on that server;
+# the steps and the smoke set are the same for both. The deploy tier runs this
+# once per engine. Locally it needs a running server (see AGENTS.md) and that
+# server's client tools (scripts/smoke-db.sh).
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -37,8 +40,13 @@ cd "$repo_root"
 admin_url=${HANDOFFKEEP_TEST_DB_URL:?HANDOFFKEEP_TEST_DB_URL must name a maintenance database}
 base_input=${1:-''}
 
+# shellcheck source=smoke-db.sh
+source "$repo_root/scripts/smoke-db.sh"
+smoke_db_use "$admin_url"
+
 tmp=$(mktemp -d)
-db_name=schema_compat_${GITHUB_RUN_ID:-$$}
+db_name=schema_compat_${GITHUB_RUN_ID:-local}_$$_$RANDOM
+db_created=''
 server_pid=''
 token=test-token
 
@@ -52,7 +60,10 @@ stop_server() {
 
 cleanup() {
   stop_server
-  dropdb --if-exists --maintenance-db="$admin_url" "$db_name" > /dev/null 2>&1 || true
+  # Only the database this run created.
+  if [[ -n "$db_created" ]]; then
+    smoke_db_drop "$db_name" > /dev/null 2>&1 || true
+  fi
   rm -rf -- "$tmp"
 }
 trap cleanup EXIT
@@ -93,9 +104,10 @@ git archive "$base_commit" | tar -x -C "$tmp/previous-src"
 
 # --- a fresh database and a token ----------------------------------------
 
-dropdb --if-exists --maintenance-db="$admin_url" "$db_name"
-createdb --maintenance-db="$admin_url" "$db_name"
-db_url=$(python3 -c 'import sys, urllib.parse; u = urllib.parse.urlsplit(sys.argv[1]); print(urllib.parse.urlunsplit((u.scheme, u.netloc, "/" + sys.argv[2], u.query, u.fragment)))' "$admin_url" "$db_name")
+say "create a $smoke_db_engine database for this run"
+smoke_db_create "$db_name"
+db_created=1
+db_url=$(smoke_db_url "$db_name")
 printf 'HANDOFFKEEP_TOKEN_test=%s\n' "$token" > "$tmp/auth"
 
 export HANDOFFKEEP_DB_URL=$db_url
@@ -109,7 +121,7 @@ start_server() { # binary label
   base_url=http://127.0.0.1:$port
   "$1" serve --listen "127.0.0.1:$port" > "$tmp/$2.log" 2>&1 &
   server_pid=$!
-  for _ in {1..300}; do
+  for _ in {1..1200}; do
     if curl -fsS --max-time 2 "$base_url/healthz" > /dev/null 2>&1; then
       return 0
     fi
@@ -205,4 +217,4 @@ expect 'decision list answers a list' 'isinstance(d.get("decision_requests"), li
 
 stop_server
 
-printf '\nschema-compat: previous release %s still works on the target schema\n' "$base_desc"
+printf '\nschema-compat: previous release %s still works on the target schema (%s)\n' "$base_desc" "$smoke_db_engine"
