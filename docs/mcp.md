@@ -267,7 +267,8 @@ again exactly. An unknown or expired token answers 404 `file_link_expired`;
 call `attachment_get_url` again. An archived attachment answers only the
 error code because the reader has no credential. Links live only in the serve
 process's memory, so restarting hk ends every short link it has issued; links
-issued after the restart are unaffected.
+issued after the restart are unaffected. On a 403 with "error code: 1010"
+use curl -L or send your own User-Agent.
 
 With the setting empty, `attachment_get_url` keeps returning the object-store
 URL and `/f/` is not a route.

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/api"
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/filelink"
 	"github.com/mgh3326/handoffkeep/internal/store"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -93,13 +94,13 @@ func TestAttachmentGetURLOnReturnsAShortLinkAndLogsNoLink(t *testing.T) {
 		t.Fatalf("expires_in_seconds=%v", answer["expires_in_seconds"])
 	}
 	note, _ := answer["note"].(string)
-	for _, want := range []string{"GET", "follow the redirect", "curl -L", "copy it exactly", "server restart"} {
+	for _, want := range []string{"GET", "follow the redirect", "curl -L", "copy it exactly", "server restart", "on a 403 with \"error code: 1010\" use curl -L or send your own User-Agent"} {
 		if !strings.Contains(note, want) {
 			t.Errorf("note %q omits %q", note, want)
 		}
 	}
 	logText := logs.String()
-	if !strings.Contains(logText, "mcp.file_link_created agent=none sha256="+sha[:12]) {
+	if !strings.Contains(logText, "mcp.file_link_created agent=none sha256="+clip.Bytes(sha, 12)) {
 		t.Fatalf("creation log missing or mislabeled: %q", logText)
 	}
 	if strings.Contains(logText, url) || strings.Contains(logText, strings.TrimPrefix(url, "https://files.example.com/f/")) {

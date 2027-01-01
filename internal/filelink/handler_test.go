@@ -1,8 +1,11 @@
 package filelink
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,9 +17,11 @@ import (
 )
 
 type fakeLinkBackend struct {
-	attachment store.Attachment
-	archived   bool
-	signURL    string
+	attachment    store.Attachment
+	archived      bool
+	signURL       string
+	attachmentErr error
+	signErr       error
 
 	attachmentCalls int
 	signCalls       int
@@ -27,6 +32,9 @@ type fakeLinkBackend struct {
 
 func (f *fakeLinkBackend) Attachment(_ context.Context, sha string) (store.Attachment, error) {
 	f.attachmentCalls++
+	if f.attachmentErr != nil {
+		return store.Attachment{}, f.attachmentErr
+	}
 	if sha != f.attachment.SHA256 {
 		return store.Attachment{}, store.ErrAttachmentNotFound
 	}
@@ -38,6 +46,9 @@ func (f *fakeLinkBackend) Attachment(_ context.Context, sha string) (store.Attac
 
 func (f *fakeLinkBackend) PresignDownload(_ context.Context, sha, disposition string, ttl time.Duration) (string, error) {
 	f.signCalls++
+	if f.signErr != nil {
+		return "", f.signErr
+	}
 	f.signedSHA = sha
 	f.disposition = disposition
 	f.ttl = ttl
@@ -199,6 +210,81 @@ func TestLinkExpiryBoundaryUsesTheInjectedClock(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "Call attachment_get_url again.") {
 		t.Fatalf("expired body lacks its sentence: %q", rec.Body.String())
+	}
+}
+
+func TestReadLogEventByOutcome(t *testing.T) {
+	start := time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name        string
+		method      string
+		outcome     string
+		event       string
+		arrange     func(*fakeLinkBackend)
+		changeToken bool
+		expire      bool
+	}{
+		{name: "method not allowed", method: http.MethodPost, outcome: "method_not_allowed", event: "file_link.read"},
+		{name: "changed", method: http.MethodGet, outcome: "changed", event: "file_link.read", changeToken: true},
+		{name: "expired", method: http.MethodGet, outcome: "expired", event: "file_link.read", expire: true},
+		{name: "not found", method: http.MethodGet, outcome: "not_found", event: "file_link.read", arrange: func(f *fakeLinkBackend) { f.attachmentErr = store.ErrAttachmentNotFound }},
+		{name: "archived", method: http.MethodGet, outcome: "archived", event: "file_link.read", arrange: func(f *fakeLinkBackend) { f.archived = true }},
+		{name: "attachments disabled", method: http.MethodGet, outcome: "attachments_disabled", event: "file_link.read_failed", arrange: func(f *fakeLinkBackend) { f.attachmentErr = attachments.ErrDisabled }},
+		{name: "object store unavailable", method: http.MethodGet, outcome: "object_store_unavailable", event: "file_link.read_failed", arrange: func(f *fakeLinkBackend) { f.attachmentErr = attachments.ErrObjectStore }},
+		{name: "internal error", method: http.MethodGet, outcome: "internal_error", event: "file_link.read_failed", arrange: func(f *fakeLinkBackend) { f.signErr = errors.New("signing failed") }},
+		{name: "head", method: http.MethodHead, outcome: "head", event: "file_link.read"},
+		{name: "redirect", method: http.MethodGet, outcome: "redirect", event: "file_link.read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := start
+			links := New("https://files.example.com", func() time.Time { return now })
+			backend := &fakeLinkBackend{attachment: testAttachment(), signURL: "https://objects.example.test/signed/report?signature=secret-query"}
+			short, ok, err := links.Create(backend.attachment.SHA256)
+			if err != nil || !ok {
+				t.Fatalf("create: ok=%v err=%v", ok, err)
+			}
+			token := tokenFromURL(t, short)
+			mux := http.NewServeMux()
+			mux.Handle("/f/{token}", links.Handler(backend))
+			if tc.arrange != nil {
+				tc.arrange(backend)
+			}
+			if tc.expire {
+				now = start.Add(TTL)
+			}
+			presented := token
+			if tc.changeToken {
+				replacement := "0"
+				if strings.HasPrefix(presented, "0") {
+					replacement = "1"
+				}
+				presented = replacement + presented[1:]
+			}
+
+			var logs bytes.Buffer
+			previous := log.Writer()
+			log.SetOutput(&logs)
+			rec := requestLink(t, mux, tc.method, presented)
+			log.SetOutput(previous)
+
+			line := logs.String()
+			if strings.Count(line, "\n") != 1 {
+				t.Fatalf("status=%d log has %d lines, want one: %q", rec.Code, strings.Count(line, "\n"), line)
+			}
+			for _, want := range []string{tc.event, "method=" + tc.method, "outcome=" + tc.outcome} {
+				if !strings.Contains(line, want) {
+					t.Errorf("status=%d log line %q omits %q", rec.Code, line, want)
+				}
+			}
+			if tc.outcome != "method_not_allowed" && tc.outcome != "changed" && tc.outcome != "expired" && !strings.Contains(line, "sha256=0123456789ab") {
+				t.Errorf("status=%d log line %q does not keep the twelve-character sha prefix", rec.Code, line)
+			}
+			for _, secret := range []string{token, presented, backend.signURL} {
+				if strings.Contains(line, secret) {
+					t.Errorf("log line leaks %q: %q", secret, line)
+				}
+			}
+		})
 	}
 }
 

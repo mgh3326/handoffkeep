@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/attachments"
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
@@ -36,7 +37,11 @@ func (l *Links) serve(w http.ResponseWriter, r *http.Request, backend Backend) {
 	outcome := "internal_error"
 	shaLog := ""
 	defer func() {
-		log.Printf("file_link.read method=%s outcome=%s sha256=%s", r.Method, outcome, shaLog)
+		if outcome == "attachments_disabled" || outcome == "object_store_unavailable" || outcome == "internal_error" {
+			log.Printf("file_link.read_failed method=%s outcome=%s sha256=%s", r.Method, outcome, shaLog)
+		} else {
+			log.Printf("file_link.read method=%s outcome=%s sha256=%s", r.Method, outcome, shaLog)
+		}
 	}()
 
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -65,7 +70,7 @@ func (l *Links) serve(w http.ResponseWriter, r *http.Request, backend Backend) {
 		return
 	}
 	sha := hit.SHA256
-	shaLog = shortSHA(sha)
+	shaLog = clip.Bytes(sha, 12)
 	if backend == nil {
 		writeLinkJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal_error"})
 		return
@@ -157,11 +162,4 @@ func writeLinkJSON(w http.ResponseWriter, status int, body map[string]any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
-}
-
-func shortSHA(sha string) string {
-	if len(sha) > 12 {
-		return sha[:12]
-	}
-	return sha
 }
