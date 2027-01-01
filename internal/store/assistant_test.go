@@ -46,7 +46,7 @@ func outboxRows(t *testing.T, s *Store) []NotificationOutbox {
 // Invariant: the assistant path resolves with kind answered only; every other
 // kind is a named refusal that writes nothing.
 func TestAssistantResolveKindRefused(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	for _, kind := range []string{DecisionRequestDefaultApplied, DecisionRequestWithdrawn, "bogus"} {
 		task := assistantTask(t, s, "in_progress")
@@ -65,19 +65,25 @@ func TestAssistantResolveKindRefused(t *testing.T) {
 	}
 }
 
+// assistantInjectDisposition gives the task the refs.disposition of a
+// disposition item.
+func assistantInjectDisposition(t *testing.T, s *Store, id int64) {
+	t.Helper()
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(refs,'$.disposition',CAST(? AS JSON)) WHERE id=?`,
+		`{"schema":"disposition/v1","facts":{"facts_source":"gh-pr-view","facts_as_of":"2026-10-09T00:00:00Z","install":{"state":"unknown"},"residual_n":0},"recommended":"E"}`, id)
+}
+
 // Invariant: an open request on a disposition item is refused by the
 // assistant path even though the generic resolve path allows it.
 func TestAssistantResolveRefusesDisposition(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
 	// A disposition item keeps its task row; refs.disposition is what the
 	// guard reads. Injecting the shape directly keeps the request open on a
 	// task that is indistinguishable from a real disposition item.
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET refs=refs||'{"disposition":{"schema":"disposition/v1","facts":{"facts_source":"gh-pr-view","facts_as_of":"2026-10-09T00:00:00Z","install":{"state":"unknown"},"residual_n":0},"recommended":"E"}}'::jsonb WHERE id=$1`, task.ID); err != nil {
-		t.Fatal(err)
-	}
+	assistantInjectDisposition(t, s, task.ID)
 	_, err := s.ResolveDecisionRequestAssistant(ctx, task.ID, "berry-mcp", DecisionAssistantResolveInput{RequestID: request.ID, Option: "A"})
 	if !errors.Is(err, ErrDispositionOperatorOnly) {
 		t.Fatalf("disposition assistant resolve err=%v", err)
@@ -96,7 +102,7 @@ func TestAssistantResolveRefusesDisposition(t *testing.T) {
 // is withdrawn with task_settled, and the operator's cleanup answer is refused
 // as task_terminal too. The refusals write nothing.
 func TestAssistantResolveRefusesTerminalTask(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	for _, state := range []string{"merged", "dropped"} {
 		task := assistantTask(t, s, "in_progress")
@@ -131,7 +137,7 @@ func TestAssistantResolveRefusesTerminalTask(t *testing.T) {
 // Invariant: a request its producer marked human_only is refused by the
 // assistant path; the human path still closes it.
 func TestAssistantResolveRefusesHumanOnly(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	in := decisionInput()
@@ -168,7 +174,7 @@ func TestAssistantResolveRefusesHumanOnly(t *testing.T) {
 // given> — caller input cannot carry either, and exactly one deterministic
 // outbox row exists per resolution.
 func TestAssistantResolveAttributionAndOutbox(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
@@ -198,7 +204,7 @@ func TestAssistantResolveAttributionAndOutbox(t *testing.T) {
 		t.Fatalf("different answer err=%v", err)
 	}
 	var count int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id LIKE $1`, "decision-answered-"+request.ID+"-%").Scan(&count); err != nil || count != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id LIKE ?`, "decision-answered-"+request.ID+"-%").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("outbox count=%d err=%v", count, err)
 	}
 }
@@ -206,7 +212,7 @@ func TestAssistantResolveAttributionAndOutbox(t *testing.T) {
 // Invariant: mark-sent is idempotent per event_id, records hub_row_id once,
 // and a differing row id is a conflict — never a silent overwrite.
 func TestNotificationOutboxMarkSent(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
@@ -246,7 +252,7 @@ func TestNotificationOutboxMarkSent(t *testing.T) {
 // Invariant: the upsert raises revision by exactly one only when body or lane
 // actually changes; a same-content re-send and a transition leave it alone.
 func TestChatQuestionRevisionUpsert(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	qid := fmt.Sprintf("Q-%s-88%06d", time.Now().UTC().Format("20060102"), time.Now().UnixNano()%1000000)
 	upsert := func(lane, body string) ChatQuestion {
@@ -278,7 +284,7 @@ func TestChatQuestionRevisionUpsert(t *testing.T) {
 // message transaction — pending + expected revision + empty slot — and writes
 // one deterministic outbox row with it. Anything else rolls everything back.
 func TestAssistantChatAnswerCAS(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	qid := fmt.Sprintf("Q-%s-77%06d", time.Now().UTC().Format("20060102"), time.Now().UnixNano()%1000000)
 	if _, _, err := s.UpsertChatQuestion(ctx, ChatQuestion{ID: qid, Lane: "desk-lane", Body: "pick one"}); err != nil {
@@ -301,7 +307,7 @@ func TestAssistantChatAnswerCAS(t *testing.T) {
 	}
 	eventID := qid + "-rev1-answered"
 	var outbox int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id=$1 AND kind='chat_answer'`, eventID).Scan(&outbox); err != nil || outbox != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id=? AND kind='chat_answer'`, eventID).Scan(&outbox); err != nil || outbox != 1 {
 		t.Fatalf("chat outbox=%d err=%v", outbox, err)
 	}
 	// The slot is taken: a second answer at the same revision is stale.
@@ -309,10 +315,10 @@ func TestAssistantChatAnswerCAS(t *testing.T) {
 		t.Fatalf("second answer err=%v", err)
 	}
 	var messages int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM chat_messages WHERE origin_event_id='assistant-ev-2'`).Scan(&messages); err != nil || messages != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM chat_messages WHERE origin_event_id='assistant-ev-2'`).Scan(&messages); err != nil || messages != 0 {
 		t.Fatalf("rolled-back message left=%d err=%v", messages, err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox`).Scan(&outbox); err != nil || outbox != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox`).Scan(&outbox); err != nil || outbox != 1 {
 		t.Fatalf("outbox rows=%d err=%v", outbox, err)
 	}
 }
@@ -320,7 +326,7 @@ func TestAssistantChatAnswerCAS(t *testing.T) {
 // Invariant: a stale revision or a non-pending question refuses the whole
 // post — no message row, no relation, no outbox row survives the rollback.
 func TestAssistantChatAnswerStaleWritesNothing(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	stale := fmt.Sprintf("Q-%s-66%06d", time.Now().UTC().Format("20060102"), time.Now().UnixNano()%1000000)
 	resolved := fmt.Sprintf("Q-%s-66%06d", time.Now().UTC().Format("20060102"), time.Now().UnixNano()%1000000+1)
@@ -353,12 +359,12 @@ func TestAssistantChatAnswerStaleWritesNothing(t *testing.T) {
 			t.Fatalf("case %d err=%v", i, err)
 		}
 		var messages int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM chat_messages WHERE origin_event_id=$1`, event).Scan(&messages); err != nil || messages != 0 {
+		if err := s.db().QueryRow(ctx, `SELECT count(*) FROM chat_messages WHERE origin_event_id=?`, event).Scan(&messages); err != nil || messages != 0 {
 			t.Fatalf("case %d left message rows=%d err=%v", i, messages, err)
 		}
 	}
 	var outbox int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox`).Scan(&outbox); err != nil || outbox != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox`).Scan(&outbox); err != nil || outbox != 0 {
 		t.Fatalf("outbox rows=%d err=%v", outbox, err)
 	}
 }
@@ -367,7 +373,7 @@ func TestAssistantChatAnswerStaleWritesNothing(t *testing.T) {
 // one accepted message, one answer_message_id and one outbox row — the loser's
 // transaction contributes nothing.
 func TestAssistantChatAnswerConcurrent(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	qid := fmt.Sprintf("Q-%s-55%06d", time.Now().UTC().Format("20060102"), time.Now().UnixNano()%1000000)
 	if _, _, err := s.UpsertChatQuestion(ctx, ChatQuestion{ID: qid, Lane: "desk-lane", Body: "race me"}); err != nil {
@@ -408,13 +414,13 @@ func TestAssistantChatAnswerConcurrent(t *testing.T) {
 		t.Fatalf("no answer recorded")
 	}
 	var messages, outbox, relations int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM chat_messages WHERE source_channel='assistant'`).Scan(&messages); err != nil || messages != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM chat_messages WHERE source_channel='assistant'`).Scan(&messages); err != nil || messages != 1 {
 		t.Fatalf("assistant messages=%d err=%v", messages, err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM chat_message_questions WHERE question_id=$1 AND relation_kind='reply'`, qid).Scan(&relations); err != nil || relations != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM chat_message_questions WHERE question_id=? AND relation_kind='reply'`, qid).Scan(&relations); err != nil || relations != 1 {
 		t.Fatalf("answer relations=%d err=%v", relations, err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id=$1`, qid+"-rev1-answered").Scan(&outbox); err != nil || outbox != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id=?`, qid+"-rev1-answered").Scan(&outbox); err != nil || outbox != 1 {
 		t.Fatalf("outbox=%d err=%v", outbox, err)
 	}
 }
@@ -423,7 +429,7 @@ func TestAssistantChatAnswerConcurrent(t *testing.T) {
 // the answer slot, resolves it, or writes an outbox row — several replies
 // stay allowed.
 func TestOperatorReplyDoesNotResolveOrFillSlot(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	qid := fmt.Sprintf("Q-%s-44%06d", time.Now().UTC().Format("20060102"), time.Now().UnixNano()%1000000)
 	if _, _, err := s.UpsertChatQuestion(ctx, ChatQuestion{ID: qid, Lane: "desk-lane", Body: "human answers here"}); err != nil {
@@ -443,7 +449,7 @@ func TestOperatorReplyDoesNotResolveOrFillSlot(t *testing.T) {
 		t.Fatalf("human reply mutated question=%+v", q)
 	}
 	var outbox int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox`).Scan(&outbox); err != nil || outbox != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox`).Scan(&outbox); err != nil || outbox != 0 {
 		t.Fatalf("human reply left outbox=%d err=%v", outbox, err)
 	}
 }
@@ -452,31 +458,31 @@ func TestOperatorReplyDoesNotResolveOrFillSlot(t *testing.T) {
 // resolution nor the outbox row exists — the outbox is inside the writer's
 // transaction, never after the commit.
 func TestAssistantResolveOutboxRollback(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
 	// Force a failure strictly after the outbox insert: the decision event
-	// write (kind='decision', this task) violates a constraint added for the
+	// write (kind='decision', this task) is refused by a trigger added for the
 	// attempt, so the whole transaction — refs update, outbox row, event —
-	// must roll back together. NOT VALID keeps the record's own event row
-	// from failing the add; the constraint still checks every new write.
-	if _, err := pool.Exec(ctx, fmt.Sprintf(`ALTER TABLE task_events ADD CONSTRAINT assistant_rollback_test CHECK (kind<>'decision' OR task_id<>%d) NOT VALID`, task.ID)); err != nil {
+	// must roll back together. The record's own event row is already written,
+	// and the trigger checks only new writes.
+	if _, err := s.db().Exec(ctx, fmt.Sprintf(`CREATE TRIGGER assistant_rollback_test BEFORE INSERT ON task_events FOR EACH ROW BEGIN IF NEW.kind='decision' AND NEW.task_id=%d THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='assistant_rollback_test'; END IF; END`, task.ID)); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
-		_, _ = pool.Exec(context.Background(), `ALTER TABLE task_events DROP CONSTRAINT IF EXISTS assistant_rollback_test`)
+		_, _ = s.db().Exec(context.Background(), `DROP TRIGGER IF EXISTS assistant_rollback_test`)
 	}()
 	_, err := s.ResolveDecisionRequestAssistant(ctx, task.ID, "berry-mcp", DecisionAssistantResolveInput{RequestID: request.ID, Option: "A"})
-	if err == nil {
-		t.Fatalf("forced-failure resolve unexpectedly succeeded")
+	if err == nil || !strings.Contains(err.Error(), "assistant_rollback_test") {
+		t.Fatalf("forced-failure resolve err=%v", err)
 	}
 	got, _, _ := s.GetTask(ctx, task.ID)
 	if got.Refs.DecisionRequest.Status != DecisionRequestOpen || got.Refs.DecisionRequest.Resolution != nil {
 		t.Fatalf("rolled-back resolution recorded: %+v", got.Refs.DecisionRequest)
 	}
 	var outbox int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox`).Scan(&outbox); err != nil || outbox != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox`).Scan(&outbox); err != nil || outbox != 0 {
 		t.Fatalf("rolled-back outbox=%d err=%v", outbox, err)
 	}
 }
@@ -485,7 +491,7 @@ func TestAssistantResolveOutboxRollback(t *testing.T) {
 // non-assistant payload hashes to — a message stored by pre-v17 code
 // replays byte-identically and returns the stored row, never a conflict.
 func TestPreV17ChatReplayReturnsStored(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	// v16 hashed exactly this field set after the same id normalization the
 	// post path still applies; the Answers key did not exist.
@@ -512,19 +518,14 @@ func TestPreV17ChatReplayReturnsStored(t *testing.T) {
 		} else {
 			m.RelayState = "stored"
 		}
-		var id int64
-		if err := pool.QueryRow(ctx, `INSERT INTO chat_messages(conversation_id,author,body,source_channel,origin_event_id,origin_timestamp,semantic_hash,relay_state,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
-			m.ConversationID, m.Author, m.Body, m.SourceChannel, m.OriginEventID, m.OriginTimestamp, v16Hash(m, post), m.RelayState, time.Now().UTC()).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
+		id := mysqlSetupInsert(t, s, `INSERT INTO chat_messages(conversation_id,author,body,source_channel,origin_event_id,origin_timestamp,semantic_hash,relay_state,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
+			m.ConversationID, m.Author, m.Body, m.SourceChannel, m.OriginEventID, m.OriginTimestamp, v16Hash(m, post), m.RelayState, time.Now().UTC())
 		for _, qid := range post.QuestionIDs {
 			var body string
-			if err := pool.QueryRow(ctx, `SELECT body FROM chat_questions WHERE id=$1`, qid).Scan(&body); err != nil {
+			if err := s.db().QueryRow(ctx, `SELECT body FROM chat_questions WHERE id=?`, qid).Scan(&body); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pool.Exec(ctx, `INSERT INTO chat_message_questions(message_id,question_id,relation_kind,question_text) VALUES($1,$2,'reply',$3)`, id, qid, body); err != nil {
-				t.Fatal(err)
-			}
+			mysqlSetupExec(t, s, `INSERT INTO chat_message_questions(message_id,question_id,relation_kind,question_text) VALUES(?,?,'reply',?)`, id, qid, body)
 		}
 		return id
 	}
@@ -556,7 +557,7 @@ func TestPreV17ChatReplayReturnsStored(t *testing.T) {
 // answerable again at the new revision, a rev1 answer is stale forever, and
 // the rev1 answer row, relation and outbox row all survive as history.
 func TestChatQuestionRevisionClearsAnswer(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	qid := fmt.Sprintf("Q-%s-33%06d", time.Now().UTC().Format("20060102"), time.Now().UnixNano()%1000000)
 	if _, _, err := s.UpsertChatQuestion(ctx, ChatQuestion{ID: qid, Lane: "desk-lane", Body: "revise me"}); err != nil {
@@ -588,13 +589,13 @@ func TestChatQuestionRevisionClearsAnswer(t *testing.T) {
 	}
 	// The rev1 answer row and its outbox row survive — history by revision.
 	var messages, relations, rev1Outbox int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM chat_messages WHERE id=$1`, rev1Answer.ID).Scan(&messages); err != nil || messages != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM chat_messages WHERE id=?`, rev1Answer.ID).Scan(&messages); err != nil || messages != 1 {
 		t.Fatalf("rev1 message left=%d err=%v", messages, err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM chat_message_questions WHERE message_id=$1 AND question_id=$2 AND relation_kind='reply'`, rev1Answer.ID, qid).Scan(&relations); err != nil || relations != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM chat_message_questions WHERE message_id=? AND question_id=? AND relation_kind='reply'`, rev1Answer.ID, qid).Scan(&relations); err != nil || relations != 1 {
 		t.Fatalf("rev1 relation left=%d err=%v", relations, err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id=$1`, qid+"-rev1-answered").Scan(&rev1Outbox); err != nil || rev1Outbox != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id=?`, qid+"-rev1-answered").Scan(&rev1Outbox); err != nil || rev1Outbox != 1 {
 		t.Fatalf("rev1 outbox=%d err=%v", rev1Outbox, err)
 	}
 	// An answer naming the old revision is stale; the new revision answers.
@@ -610,7 +611,7 @@ func TestChatQuestionRevisionClearsAnswer(t *testing.T) {
 		t.Fatalf("rev2 answered question=%+v", q)
 	}
 	var rev2Outbox int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id=$1`, qid+"-rev2-answered").Scan(&rev2Outbox); err != nil || rev2Outbox != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id=?`, qid+"-rev2-answered").Scan(&rev2Outbox); err != nil || rev2Outbox != 1 {
 		t.Fatalf("rev2 outbox=%d err=%v", rev2Outbox, err)
 	}
 }
@@ -620,7 +621,7 @@ func TestChatQuestionRevisionClearsAnswer(t *testing.T) {
 // answer_message_id are kept. Kills the mutants "clear on any upsert" and
 // "clear without bumping".
 func TestChatQuestionLaneRevisionClearsAnswer(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	qid := fmt.Sprintf("Q-%s-34%06d", time.Now().UTC().Format("20060102"), time.Now().UnixNano()%1000000)
 	if _, _, err := s.UpsertChatQuestion(ctx, ChatQuestion{ID: qid, Lane: "desk-lane", Body: "which lane"}); err != nil {
@@ -662,7 +663,7 @@ func TestChatQuestionLaneRevisionClearsAnswer(t *testing.T) {
 // with answer_message_id pointing at a message written for another
 // revision: a real revision always frees the slot it bumps.
 func TestAssistantChatAnswerRevisionRace(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	qid := fmt.Sprintf("Q-%s-35%06d", time.Now().UTC().Format("20060102"), time.Now().UnixNano()%1000000)
 	if _, _, err := s.UpsertChatQuestion(ctx, ChatQuestion{ID: qid, Lane: "desk-lane", Body: "race the edit"}); err != nil {
@@ -709,7 +710,7 @@ func TestAssistantChatAnswerRevisionRace(t *testing.T) {
 // it does not close a human_only request — it waits as pending_confirmation,
 // writes no outbox row, and a verified operator answer closes it later.
 func TestAssistantResolveOperatorDecidedHumanOnly(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	in := decisionInput()
@@ -740,7 +741,7 @@ func TestAssistantResolveOperatorDecidedHumanOnly(t *testing.T) {
 // refused outright, and a claim whose quote is blank collapses to a
 // judgement and is refused naming no_operator_quote.
 func TestAssistantResolveHumanOnlyProvenanceRefusals(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	in := decisionInput()
 	in.HumanOnly = true
@@ -773,7 +774,7 @@ func TestAssistantResolveHumanOnlyProvenanceRefusals(t *testing.T) {
 // any id but this exact request id — another task's request, another
 // revision — is provenance_ref_mismatch and records nothing.
 func TestAssistantResolveProvenanceRefMismatch(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
@@ -800,13 +801,11 @@ func TestAssistantResolveProvenanceRefMismatch(t *testing.T) {
 // disposition check stands ahead of provenance, so even a well-formed
 // operator_decided answer is refused on a disposition item.
 func TestAssistantResolveDispositionRefusesQuote(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET refs=refs||'{"disposition":{"schema":"disposition/v1","facts":{"facts_source":"gh-pr-view","facts_as_of":"2026-10-09T00:00:00Z","install":{"state":"unknown"},"residual_n":0},"recommended":"E"}}'::jsonb WHERE id=$1`, task.ID); err != nil {
-		t.Fatal(err)
-	}
+	assistantInjectDisposition(t, s, task.ID)
 	_, err := s.ResolveDecisionRequestAssistant(ctx, task.ID, "berry-mcp", DecisionAssistantResolveInput{
 		RequestID: request.ID, Option: "A", Provenance: DecisionProvenanceOperatorDecided, OperatorQuote: "operator said so", DecisionRef: request.ID,
 	})
@@ -823,7 +822,7 @@ func TestAssistantResolveDispositionRefusesQuote(t *testing.T) {
 // operator, and decided_by=assistant on the outbox text; an
 // operator_decided answer on the same kind of request records the operator.
 func TestAssistantResolveProvenanceAttribution(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	judge := assistantTask(t, s, "in_progress")
 	judgeReq := assistantRecord(t, s, judge.ID)
@@ -868,7 +867,7 @@ func TestAssistantResolveProvenanceAttribution(t *testing.T) {
 // re-send is a duplicate, but the same answer sent with a different quote or
 // a different claim is resolved-differently, never silently absorbed.
 func TestAssistantResolveProvenanceResend(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
@@ -896,7 +895,7 @@ func TestAssistantResolveProvenanceResend(t *testing.T) {
 // Invariant: a provenance value outside the vocabulary is invalid_provenance
 // and writes nothing; a supplied quote obeys the answer-text rules.
 func TestAssistantResolveInvalidProvenance(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	for _, prov := range []string{"operator", "OPERATOR_DECIDED", "human", " operator_decided "} {
 		task := assistantTask(t, s, "in_progress")
@@ -925,7 +924,7 @@ func TestAssistantResolveInvalidProvenance(t *testing.T) {
 // reads back unchanged, and an identical re-send of that old-shape answer is
 // still a duplicate — the fields normalize to assistant_judgement.
 func TestAssistantResolvePreProvenanceDuplicate(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
@@ -934,9 +933,7 @@ func TestAssistantResolvePreProvenanceDuplicate(t *testing.T) {
 	}
 	// Re-write the stored resolution in the pre-provenance shape: no
 	// provenance fields and the old responder.
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET refs=jsonb_set(refs,'{decision_request,resolution}',((refs->'decision_request'->'resolution') - 'provenance' - 'operator_quote' - 'decision_ref' - 'decided_by') || '{"responder":"operator-via-berry"}'::jsonb) WHERE id=$1`, task.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(JSON_REMOVE(refs,'$.decision_request.resolution.provenance','$.decision_request.resolution.operator_quote','$.decision_request.resolution.decision_ref','$.decision_request.resolution.decided_by'),'$.decision_request.resolution.responder','operator-via-berry') WHERE id=?`, task.ID)
 	got, _, err := s.GetTask(ctx, task.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -959,7 +956,7 @@ func TestAssistantResolvePreProvenanceDuplicate(t *testing.T) {
 // quote keeps the caller's original text. Kills the mutant "normalization
 // dropped" (each invisible-only quote would close the human_only request).
 func TestAssistantResolveInvisibleQuote(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	in := decisionInput()
 	in.HumanOnly = true
@@ -1028,7 +1025,7 @@ func TestAssistantResolveInvisibleQuote(t *testing.T) {
 // never a duplicate and never resolved-differently. Kills the mutant
 // "validation moved back after the duplicate branch".
 func TestAssistantResolveProvenanceOnResolved(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
@@ -1066,7 +1063,7 @@ func TestAssistantResolveProvenanceOnResolved(t *testing.T) {
 // when one answer in a multi-answer post is stale, the earlier answers'
 // outbox rows roll back with the message instead of lingering unsent.
 func TestAssistantChatAnswerOutboxRollsBackWithMessage(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	suffix := time.Now().UnixNano() % 1000000
 	fresh := fmt.Sprintf("Q-%s-11%06d", time.Now().UTC().Format("20060102"), suffix)
@@ -1090,7 +1087,7 @@ func TestAssistantChatAnswerOutboxRollsBackWithMessage(t *testing.T) {
 		t.Fatalf("multi-answer err=%v", err)
 	}
 	var messages int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM chat_messages WHERE origin_event_id='multi-ev-1'`).Scan(&messages); err != nil || messages != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM chat_messages WHERE origin_event_id='multi-ev-1'`).Scan(&messages); err != nil || messages != 0 {
 		t.Fatalf("rolled-back message left=%d err=%v", messages, err)
 	}
 	q, _, _ := s.GetChatQuestion(ctx, fresh)
@@ -1098,11 +1095,11 @@ func TestAssistantChatAnswerOutboxRollsBackWithMessage(t *testing.T) {
 		t.Fatalf("rolled-back answer slot set: %+v", q)
 	}
 	var relations int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM chat_message_questions WHERE question_id=$1`, fresh).Scan(&relations); err != nil || relations != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM chat_message_questions WHERE question_id=?`, fresh).Scan(&relations); err != nil || relations != 0 {
 		t.Fatalf("rolled-back relations=%d err=%v", relations, err)
 	}
 	var outbox int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox`).Scan(&outbox); err != nil || outbox != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox`).Scan(&outbox); err != nil || outbox != 0 {
 		t.Fatalf("rolled-back outbox=%d err=%v", outbox, err)
 	}
 }
