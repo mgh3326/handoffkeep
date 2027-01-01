@@ -410,6 +410,15 @@ func mainTierProblems(wf tierWorkflow) []string {
 		} else if len(j.Services) > 0 {
 			add("job %s must not declare services (release build needs no database)", name)
 		}
+		// The reopen mutants run internal/api tests, which need MySQL.
+		if name == "main-reopen-mutants" {
+			if !reflect.DeepEqual(j.Services["mysql"], any(mysqlService(wf))) {
+				add("job %s needs mysql-store-shard's mysql service", name)
+			}
+			if !strings.HasPrefix(fmt.Sprint(j.Env["HANDOFFKEEP_TEST_MYSQL_URL"]), "mysql://") {
+				add("job %s must set HANDOFFKEEP_TEST_MYSQL_URL", name)
+			}
+		}
 	}
 
 	for _, check := range []struct {

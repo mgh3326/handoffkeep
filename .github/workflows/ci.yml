@@ -723,6 +723,7 @@ jobs:
     runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.HANDOFFKEEP_POST_LINUX_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 15
     env:
+      HANDOFFKEEP_TEST_MYSQL_URL: mysql://root:handoffkeep@localhost:3306/handoffkeep
       HANDOFFKEEP_TEST_DB_URL: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep?sslmode=disable
     services:
       postgres:
@@ -734,6 +735,16 @@ jobs:
         ports: ["127.0.0.1:5432:5432"]
         options: >-
           --health-cmd "pg_isready -U handoffkeep" --health-interval 10s --health-timeout 5s --health-retries 5
+      mysql:
+        image: mysql:26.10.0@sha256:3819b2b23835c4a73c8b022fafc33c8095c0f81c929a8b7a84613d2fba6c52f5
+        env:
+          MYSQL_ROOT_PASSWORD: handoffkeep
+          MYSQL_ROOT_HOST: "%"
+          MYSQL_DATABASE: handoffkeep
+        ports: ["127.0.0.1:3306:3306"]
+        options: >-
+          --tmpfs /var/lib/mysql
+          --health-cmd "mysqladmin ping -h localhost -u root -phandoffkeep" --health-interval 10s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
