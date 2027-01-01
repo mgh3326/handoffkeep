@@ -2,12 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"log"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/store"
+	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // Fake credentials: nothing here reaches a network, and the tests assert that
@@ -143,5 +146,49 @@ func TestLogYTCommentsRefusedWithoutStore(t *testing.T) {
 	}
 	if buf.Len() != 0 {
 		t.Errorf("logged %q with no store", buf.String())
+	}
+}
+
+// The authority read: with the comments mode off, the line is logged when the
+// comments authority is youtrack and not when it is hk. Needs PostgreSQL (CI).
+func TestLogYTCommentsRefusedReadsAuthority(t *testing.T) {
+	ctx := context.Background()
+	_, dbURL := testdb.Schema(t, "yt_comments_refused")
+	st, err := store.Open(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	serveEnv(t, "", "", "")
+	setAuthority := func(side string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `INSERT INTO yt_authority(kind, authority) VALUES ('comments', $1)
+			ON CONFLICT (kind) DO UPDATE SET authority = $1`, side); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const line = "yt.comments_refused authority=youtrack comments_mode=off"
+
+	setAuthority("youtrack")
+	buf := captureStdLog(t)
+	if err := logYTCommentsRefused(st); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(buf.String(), line); n != 1 {
+		t.Errorf("youtrack authority: %d refusal lines, want 1: %q", n, buf.String())
+	}
+
+	setAuthority("hk")
+	buf = captureStdLog(t)
+	if err := logYTCommentsRefused(st); err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("hk authority logged %q", buf.String())
 	}
 }
