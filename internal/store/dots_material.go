@@ -362,16 +362,17 @@ func (s *Store) checkRequestMaterial(ctx context.Context, in DotsRequestInput, w
 			mimes = append(mimes, x.MIME)
 		}
 	}
-	unfinished, err := s.unfinishedUploads(ctx, absent)
+	now := time.Now().UTC()
+	absentStates, err := s.absentUploadStates(ctx, absent, now)
 	if err != nil {
 		return err
 	}
 	for _, sha := range absent {
-		if unfinished[sha] {
-			problems = append(problems, from(sha)+": 업로드가 끝나지 않았습니다. 업로드를 끝낸 뒤 다시 보내세요")
-		} else {
-			problems = append(problems, from(sha)+": hk에 없는 첨부입니다. handoffkeep attach put 으로 올리세요")
+		note, ok := absentUploadNotes[absentStates[sha]]
+		if !ok {
+			note = absentUploadNotes[""]
 		}
+		problems = append(problems, from(sha)+": "+note)
 	}
 
 	uncited, err := s.missingDocs(ctx, in.DocKeys)
@@ -407,7 +408,7 @@ func (s *Store) checkRequestMaterial(ctx context.Context, in DotsRequestInput, w
 		}
 	}
 
-	problems = append(requestMaterialProblems(in, w, mimes, time.Now().UTC()), problems...)
+	problems = append(requestMaterialProblems(in, w, mimes, now), problems...)
 	list := ""
 	if len(problems) > 0 {
 		list = "\n- " + strings.Join(problems, "\n- ")
@@ -426,27 +427,95 @@ func (s *Store) checkRequestMaterial(ctx context.Context, in DotsRequestInput, w
 	return nil
 }
 
-// unfinishedUploads returns which of shas have a direct upload that never
-// completed. It reads them all in one statement.
-func (s *Store) unfinishedUploads(ctx context.Context, shas []string) (map[string]bool, error) {
-	out := map[string]bool{}
+// absentUpload is what hk can say about an attachment it does not hold: an
+// upload still on its way, one refused, or one whose ticket ran out.
+type absentUpload string
+
+const (
+	absentUploadUnfinished absentUpload = "unfinished"
+	absentUploadRefused    absentUpload = "refused"
+	absentUploadExpired    absentUpload = "expired"
+)
+
+// absentUploadNotes is the Korean reason for each state. The "" entry is an
+// attachment with no upload row at all.
+var absentUploadNotes = map[absentUpload]string{
+	absentUploadUnfinished: "업로드가 끝나지 않았습니다. 업로드를 끝낸 뒤 다시 보내세요",
+	absentUploadRefused:    "업로드가 거절되어 hk에 없는 첨부입니다. handoffkeep attach put 으로 다시 올리세요",
+	absentUploadExpired:    "업로드 기한이 지나 hk에 없는 첨부입니다. handoffkeep attach put 으로 다시 올리세요",
+	"":                     "hk에 없는 첨부입니다. handoffkeep attach put 으로 올리세요",
+}
+
+// absentUploadState judges the uploads of one sha256, newest first. An upload
+// that can still finish (completing, or pending with its ticket still valid)
+// wins over any refused or expired one; otherwise the newest judged upload
+// decides. A done upload is not judged: it holds its attachment. judged is
+// false when no upload is judged.
+func absentUploadState(uploads []AttachmentUpload, now time.Time) (state absentUpload, judged bool) {
+	for _, u := range uploads {
+		s, ok := judgeUpload(u, now)
+		if !ok {
+			continue
+		}
+		if s == absentUploadUnfinished {
+			return s, true
+		}
+		if !judged {
+			state, judged = s, true
+		}
+	}
+	return state, judged
+}
+
+// judgeUpload reads one upload row with the same ticket rule the completion
+// uses: the ticket is valid while now is before its expires_at.
+func judgeUpload(u AttachmentUpload, now time.Time) (absentUpload, bool) {
+	switch {
+	case u.Status == AttachmentUploadCompleting:
+		return absentUploadUnfinished, true
+	case u.Status == AttachmentUploadPending && now.Before(u.ExpiresAt):
+		return absentUploadUnfinished, true
+	case u.Status == AttachmentUploadPending:
+		return absentUploadExpired, true
+	case u.Status == AttachmentUploadRefused && u.Reason == AttachmentUploadReasonExpired:
+		return absentUploadExpired, true
+	case u.Status == AttachmentUploadRefused:
+		return absentUploadRefused, true
+	}
+	return "", false
+}
+
+// absentUploadStates returns the state of each of shas that has an upload
+// judged by absentUploadState. A sha with no judged upload is absent from the
+// map. It reads all the uploads in one statement, newest first.
+func (s *Store) absentUploadStates(ctx context.Context, shas []string, now time.Time) (map[string]absentUpload, error) {
+	out := map[string]absentUpload{}
 	if len(shas) == 0 {
 		return out, nil
 	}
 	p := &sqlArgs{dialect: s.dialect}
-	rows, err := s.db().Query(ctx, `SELECT DISTINCT sha256 FROM attachment_uploads WHERE status<>`+p.add(AttachmentUploadDone)+` AND sha256 IN (`+addList(p, shas)+`)`, p.args...)
+	rows, err := s.db().Query(ctx, `SELECT `+uploadColumns+` FROM attachment_uploads WHERE sha256 IN (`+addList(p, shas)+`) ORDER BY created_at DESC, id DESC`, p.args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	bySHA := map[string][]AttachmentUpload{}
 	for rows.Next() {
-		var sha string
-		if err := rows.Scan(&sha); err != nil {
+		u, err := scanUpload(rows)
+		if err != nil {
 			return nil, err
 		}
-		out[sha] = true
+		bySHA[u.SHA256] = append(bySHA[u.SHA256], u)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for sha, uploads := range bySHA {
+		if state, judged := absentUploadState(uploads, now); judged {
+			out[sha] = state
+		}
+	}
+	return out, nil
 }
 
 // missingDocs returns the cited keys that name no stored document, in one

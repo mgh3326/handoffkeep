@@ -9,7 +9,7 @@ import (
 func notifyRows(t *testing.T, s *Store, lane, kind string) int {
 	t.Helper()
 	var n int
-	if err := s.pool.QueryRow(t.Context(), `SELECT count(*) FROM notification_outbox WHERE ($1='' OR target_lane=$1) AND ($2='' OR kind=$2)`, lane, kind).Scan(&n); err != nil {
+	if err := s.db().QueryRow(t.Context(), `SELECT count(*) FROM notification_outbox WHERE (?='' OR target_lane=?) AND (?='' OR kind=?)`, lane, lane, kind, kind).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -28,7 +28,7 @@ func TestDotsReplyNotifiesRequesterByKind(t *testing.T) {
 		{"PROGRESS", ""},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
-			s := schemaStore(t, "dots_notify_kind")
+			s := mysqlSchemaStore(t)
 			task, err := s.CreateDotsRequest(t.Context(), "caller", DotsRequestInput{Title: "Research", Body: "Investigate", RequesterLane: "requester"})
 			if err != nil {
 				t.Fatal(err)
@@ -56,7 +56,7 @@ func TestDotsReplyNotifiesRequesterByKind(t *testing.T) {
 // Invariant: a RESULT also notifies each lane a "[알릴 레인]" line of the
 // request names, once each, and the requester lane is not repeated.
 func TestDotsResultNotifiesNamedLanes(t *testing.T) {
-	s := schemaStore(t, "dots_notify_named")
+	s := mysqlSchemaStore(t)
 	task, err := s.CreateDotsRequest(t.Context(), "caller", DotsRequestInput{Title: "Research", Body: "Investigate\n[알릴 레인] lane-a, lane-b, requester", RequesterLane: "requester"})
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +78,7 @@ func TestDotsResultNotifiesNamedLanes(t *testing.T) {
 // Invariant: a request whose "[알릴 레인]" line names an invalid lane is refused
 // at creation, so no RESULT can later be refused for a line nobody can edit.
 func TestDotsRequestRefusesInvalidNotifyLane(t *testing.T) {
-	s := schemaStore(t, "dots_notify_invalid")
+	s := mysqlSchemaStore(t)
 	for _, body := range []string{"Investigate\n[알릴 레인] Not A Lane", "Investigate\n[알릴 레인] 없음"} {
 		if _, err := s.CreateDotsRequest(t.Context(), "caller", DotsRequestInput{Title: "Research", Body: body, RequesterLane: "requester"}); err == nil {
 			t.Fatalf("request with notify line %q was accepted", body)
@@ -92,14 +92,12 @@ func TestDotsRequestRefusesInvalidNotifyLane(t *testing.T) {
 // Invariant: a request body_doc with a "#section" suffix still reads its
 // "[알릴 레인]" lines, so the named lanes are notified.
 func TestDotsResultNotifiesNamedLanesWithBodySection(t *testing.T) {
-	s := schemaStore(t, "dots_notify_section")
+	s := mysqlSchemaStore(t)
 	task, err := s.CreateDotsRequest(t.Context(), "caller", DotsRequestInput{Title: "Research", Body: "Investigate\n[알릴 레인] lane-a", RequesterLane: "requester"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET body_doc=body_doc||'#notes' WHERE id=$1`, task.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET body_doc=CONCAT(body_doc,'#notes') WHERE id=?`, task.ID)
 	started, _ := startDotsRun(t, s, task.ID, "start")
 	if _, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "key", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
@@ -113,14 +111,12 @@ func TestDotsResultNotifiesNamedLanesWithBodySection(t *testing.T) {
 // not refuse the RESULT. The reply is recorded, the requester and the valid
 // lanes are notified, and the invalid name is reported in the result.
 func TestDotsResultSurvivesInvalidLaneEditedAfterCreation(t *testing.T) {
-	s := schemaStore(t, "dots_notify_edited")
+	s := mysqlSchemaStore(t)
 	task, err := s.CreateDotsRequest(t.Context(), "caller", DotsRequestInput{Title: "Research", Body: "Investigate\n[알릴 레인] lane-a", RequesterLane: "requester"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(t.Context(), `UPDATE documents SET body=$2 WHERE key=$1`, task.BodyDoc, "Investigate\n[알릴 레인] lane-a, Bad Lane"); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, "UPDATE documents SET body=? WHERE `key`=?", "Investigate\n[알릴 레인] lane-a, Bad Lane", task.BodyDoc)
 	started, _ := startDotsRun(t, s, task.ID, "start")
 	got, err := s.ReplyDots(t.Context(), "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "Done", IdempotencyKey: "key", RunToken: started.RunToken})
 	if err != nil {
