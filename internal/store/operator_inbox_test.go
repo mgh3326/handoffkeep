@@ -13,14 +13,14 @@ import (
 // checks the columns and the action guard.
 func TestOperatorInboxMigration(t *testing.T) {
 	ctx := t.Context()
-	pool, _ := testdb.SchemaPool(t, "inbox_migration")
-	s := &Store{pool: pool}
-	if err := s.migrate(ctx); err != nil {
+	s, err := Open(ctx, testdb.MySQLDatabase(t))
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
 	columns := func(table string) []string {
-		rows, err := pool.Query(ctx, `SELECT column_name FROM information_schema.columns
-			WHERE table_schema=current_schema() AND table_name=$1 ORDER BY ordinal_position`, table)
+		rows, err := s.db().Query(ctx, `SELECT column_name FROM information_schema.columns
+			WHERE table_schema=DATABASE() AND table_name=? ORDER BY ordinal_position`, table)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -49,11 +49,12 @@ func TestOperatorInboxMigration(t *testing.T) {
 		t.Fatalf("operator_inbox_events has %d columns, want 14: %v", len(got), got)
 	}
 	var recorded bool
-	if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE id=$1)`, operatorInboxMigrationID).Scan(&recorded); err != nil || !recorded {
+	// MySQL creates the two tables in its decisions migration.
+	if err := s.db().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE id=?)`, "20261118-mysql-decisions").Scan(&recorded); err != nil || !recorded {
 		t.Fatalf("migration id not recorded: %v %v", recorded, err)
 	}
 	// The ledger refuses an action the store never writes.
-	if _, err := pool.Exec(ctx, `INSERT INTO operator_inbox_events(event_key,item_key,action,actor,at) VALUES('k','task:1','bogus','a',now())`); err == nil {
+	if _, err := s.db().Exec(ctx, `INSERT INTO operator_inbox_events(event_key,item_key,action,actor,at) VALUES('k','task:1','bogus','a',UTC_TIMESTAMP(6))`); err == nil {
 		t.Fatal("unknown action accepted")
 	}
 }
@@ -61,7 +62,7 @@ func TestOperatorInboxMigration(t *testing.T) {
 func inboxKeyTask(id int64) string { return "task:" + strconv.FormatInt(id, 10) }
 
 func TestApplyInboxStateAndReplay(t *testing.T) {
-	s := schemaStore(t, "inbox_apply")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	key := inboxKeyTask(12)
 	result, err := s.ApplyInbox(ctx, []string{key}, InboxActionRead, nil, "operator:test", "event-one")
@@ -82,7 +83,7 @@ func TestApplyInboxStateAndReplay(t *testing.T) {
 		t.Fatalf("replay moved read_at: first %v replay %v", first, replay.Items[0].State.ReadAt)
 	}
 	var events int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM operator_inbox_events WHERE event_key='event-one'`).Scan(&events); err != nil || events != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM operator_inbox_events WHERE event_key='event-one'`).Scan(&events); err != nil || events != 1 {
 		t.Fatalf("event rows %d err %v", events, err)
 	}
 
@@ -110,7 +111,7 @@ func TestApplyInboxStateAndReplay(t *testing.T) {
 }
 
 func TestApplyInboxValidates(t *testing.T) {
-	s := schemaStore(t, "inbox_validate")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	// A bad item key is refused per item: the rest of the batch still applies.
 	for _, tc := range []struct {
@@ -166,7 +167,7 @@ func TestApplyInboxValidates(t *testing.T) {
 }
 
 func TestApplyInboxBatchCapAndUndo(t *testing.T) {
-	s := schemaStore(t, "inbox_batch")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	keys := make([]string, 0, InboxBatchLimit+2)
 	for i := 0; i < InboxBatchLimit+2; i++ {
@@ -202,7 +203,7 @@ func TestApplyInboxBatchCapAndUndo(t *testing.T) {
 }
 
 func TestInboxSnoozeDecisionInSameTransaction(t *testing.T) {
-	s := schemaStore(t, "inbox_decision")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	id := insertAttentionRequest(t, s, attentionRequest{ref: "snooze-me"})
 	key := "decision:request:" + strconv.FormatInt(id, 10)
@@ -212,7 +213,7 @@ func TestInboxSnoozeDecisionInSameTransaction(t *testing.T) {
 		t.Fatalf("snooze: %+v %v", result, err)
 	}
 	var requestSnooze *time.Time
-	if err := s.pool.QueryRow(ctx, `SELECT snoozed_until FROM decision_requests WHERE id=$1`, id).Scan(&requestSnooze); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT snoozed_until FROM decision_requests WHERE id=?`, id).Scan(&requestSnooze); err != nil {
 		t.Fatal(err)
 	}
 	if requestSnooze == nil || !requestSnooze.Equal(until) {
@@ -221,7 +222,7 @@ func TestInboxSnoozeDecisionInSameTransaction(t *testing.T) {
 	if _, err := s.UndoInbox(ctx, "snooze-one", "operator:test"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.pool.QueryRow(ctx, `SELECT snoozed_until FROM decision_requests WHERE id=$1`, id).Scan(&requestSnooze); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT snoozed_until FROM decision_requests WHERE id=?`, id).Scan(&requestSnooze); err != nil {
 		t.Fatal(err)
 	}
 	if requestSnooze != nil {
@@ -248,7 +249,7 @@ func TestInboxSnoozeDecisionInSameTransaction(t *testing.T) {
 // An undo restores only the items no later write has moved, so two tabs cannot
 // undo each other's triage.
 func TestUndoInboxLeavesLaterWritesAlone(t *testing.T) {
-	s := schemaStore(t, "inbox_undo_conflict")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	key := inboxKeyTask(21)
 	if _, err := s.ApplyInbox(ctx, []string{key}, InboxActionRead, nil, "operator:a", "event-a"); err != nil {
@@ -284,7 +285,7 @@ func TestUndoInboxLeavesLaterWritesAlone(t *testing.T) {
 
 // A bulk undo restores several mirrored decision snoozes in one transaction.
 func TestUndoInboxRestoresSeveralDecisionSnoozes(t *testing.T) {
-	s := schemaStore(t, "inbox_decision_bulk")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	first := insertAttentionRequest(t, s, attentionRequest{ref: "bulk-a"})
 	second := insertAttentionRequest(t, s, attentionRequest{ref: "bulk-b"})
@@ -302,7 +303,7 @@ func TestUndoInboxRestoresSeveralDecisionSnoozes(t *testing.T) {
 	}
 	for _, id := range []int64{first, second} {
 		var snooze *time.Time
-		if err := s.pool.QueryRow(ctx, `SELECT snoozed_until FROM decision_requests WHERE id=$1`, id).Scan(&snooze); err != nil {
+		if err := s.db().QueryRow(ctx, `SELECT snoozed_until FROM decision_requests WHERE id=?`, id).Scan(&snooze); err != nil {
 			t.Fatal(err)
 		}
 		if snooze != nil {

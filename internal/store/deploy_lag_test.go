@@ -3,11 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
-
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestDeployLagCalculation(t *testing.T) {
@@ -49,7 +46,7 @@ func TestDeployLagNoticeEventIDAndText(t *testing.T) {
 }
 
 func TestDeployLagEnqueueAndNoticeDB(t *testing.T) {
-	s := schemaStore(t, "deploy_lag")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	now := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
 
@@ -67,15 +64,12 @@ func TestDeployLagEnqueueAndNoticeDB(t *testing.T) {
 	// Deploy time: 2026-11-13 08:00:00 UTC
 	depTime := now.Add(-time.Hour)
 	depDoc := fmt.Sprintf(`{"schema":"deploy-record/v0","service":"hk-test","result":"success","deployed_at":"%s"}`, depTime.Format(time.RFC3339))
-	if _, err := s.pool.Exec(ctx, `INSERT INTO documents(key, kind, session, job, body, sha256, created_by, created_at, updated_at) VALUES($1, 'report', '', '', $2, 'sha1', 'test', $3, $3)`,
-		"deploy/hk-test/20261113T080000Z", depDoc, depTime); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, "INSERT INTO documents(`key`, kind, session, job, body, sha256, created_by, created_at, updated_at) VALUES(?, 'report', '', '', ?, 'sha1', 'test', ?, ?)",
+		"deploy/hk-test/20261113T080000Z", depDoc, depTime, depTime)
 
 	// Insert changes before deploy (already deployed, should not count)
-	if _, err := s.pool.Exec(ctx, `INSERT INTO changes(repo, pr_number, state, merged_at, opened_at, created_at, updated_at) VALUES($1, 1, 'merged', $2, $2, $2, $2)`, "mgh3326/hk-test", depTime.Add(-10*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	merged := depTime.Add(-10 * time.Minute)
+	mysqlSetupExec(t, s, `INSERT INTO changes(repo, pr_number, state, merged_at, opened_at, created_at, updated_at) VALUES(?, 1, 'merged', ?, ?, ?, ?)`, "mgh3326/hk-test", merged, merged, merged, merged)
 
 	// Check 0 lag
 	count, err := s.CountMergedChangesSince(ctx, "mgh3326/hk-test", depTime)
@@ -97,9 +91,8 @@ func TestDeployLagEnqueueAndNoticeDB(t *testing.T) {
 
 	// Add 2 merged changes after deploy -> lag = 2 (not lagging)
 	for i := 2; i <= 3; i++ {
-		if _, err := s.pool.Exec(ctx, `INSERT INTO changes(repo, pr_number, state, merged_at, opened_at, created_at, updated_at) VALUES($1, $2, 'merged', $3, $3, $3, $3)`, "mgh3326/hk-test", i, depTime.Add(time.Duration(i)*time.Minute)); err != nil {
-			t.Fatal(err)
-		}
+		at := depTime.Add(time.Duration(i) * time.Minute)
+		mysqlSetupExec(t, s, `INSERT INTO changes(repo, pr_number, state, merged_at, opened_at, created_at, updated_at) VALUES(?, ?, 'merged', ?, ?, ?, ?)`, "mgh3326/hk-test", i, at, at, at, at)
 	}
 	count, err = s.CountMergedChangesSince(ctx, "mgh3326/hk-test", depTime)
 	if err != nil {
@@ -118,9 +111,8 @@ func TestDeployLagEnqueueAndNoticeDB(t *testing.T) {
 	}
 
 	// Add 1 more merged change -> lag = 3 (lagging!)
-	if _, err := s.pool.Exec(ctx, `INSERT INTO changes(repo, pr_number, state, merged_at, opened_at, created_at, updated_at) VALUES($1, 4, 'merged', $2, $2, $2, $2)`, "mgh3326/hk-test", depTime.Add(15*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	third := depTime.Add(15 * time.Minute)
+	mysqlSetupExec(t, s, `INSERT INTO changes(repo, pr_number, state, merged_at, opened_at, created_at, updated_at) VALUES(?, 4, 'merged', ?, ?, ?, ?)`, "mgh3326/hk-test", third, third, third, third)
 	count, err = s.CountMergedChangesSince(ctx, "mgh3326/hk-test", depTime)
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +132,7 @@ func TestDeployLagEnqueueAndNoticeDB(t *testing.T) {
 
 	// Verify notification_outbox row
 	var outboxKind, targetLane, eventID, outboxText string
-	if err := s.pool.QueryRow(ctx, `SELECT kind, target_lane, event_id, text FROM notification_outbox WHERE event_id=$1`, DeployLagNoticeEventID("hk-test", now)).Scan(&outboxKind, &targetLane, &eventID, &outboxText); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT kind, target_lane, event_id, text FROM notification_outbox WHERE event_id=?`, DeployLagNoticeEventID("hk-test", now)).Scan(&outboxKind, &targetLane, &eventID, &outboxText); err != nil {
 		t.Fatalf("query outbox: %v", err)
 	}
 	if outboxKind != OutboxKindDeployLag {
@@ -173,7 +165,7 @@ func TestDeployLagEnqueueAndNoticeDB(t *testing.T) {
 	}
 
 	var nextDayCount int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE kind=$1 AND target_lane='operator-desk'`, OutboxKindDeployLag).Scan(&nextDayCount); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE kind=? AND target_lane='operator-desk'`, OutboxKindDeployLag).Scan(&nextDayCount); err != nil {
 		t.Fatal(err)
 	}
 	if nextDayCount != 2 {
@@ -181,9 +173,15 @@ func TestDeployLagEnqueueAndNoticeDB(t *testing.T) {
 	}
 }
 
-// seedDeployDocument writes one raw deploy record document.
+// seedDeployDocument writes one raw deploy record document, on either dialect:
+// document_key_prefix_test.go still seeds a PostgreSQL store.
 func seedDeployDocument(t *testing.T, s *Store, key, body string, at time.Time) {
 	t.Helper()
+	if s.dialect == mysqlDialect {
+		mysqlSetupExec(t, s, "INSERT INTO documents(`key`, kind, session, job, body, sha256, created_by, created_at, updated_at) VALUES(?, 'report', '', '', ?, ?, 'test', ?, ?)",
+			key, body, "sha-"+key, at, at)
+		return
+	}
 	if _, err := s.pool.Exec(t.Context(), `INSERT INTO documents(key, kind, session, job, body, sha256, created_by, created_at, updated_at) VALUES($1, 'report', '', '', $2, $3, 'test', $4, $4)`,
 		key, body, "sha-"+key, at); err != nil {
 		t.Fatal(err)
@@ -200,12 +198,12 @@ func seedDeployRecord(t *testing.T, s *Store, service, result string, at time.Ti
 
 func lastSuccessMap(t *testing.T, s *Store) map[string]time.Time {
 	t.Helper()
-	tx, err := s.pool.Begin(t.Context())
+	tx, err := s.db().Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
-	got, err := readProjectLastSuccessfulDeploysTx(t.Context(), tx)
+	got, err := s.readLastDeploysSnapshot(t.Context(), tx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +214,7 @@ func lastSuccessMap(t *testing.T, s *Store) map[string]time.Time {
 // last success: the boundary is found by paging, and a service whose whole
 // prefix has no success still reports "never deployed" and terminates.
 func TestLastSuccessScanPagesPastNewerFailures(t *testing.T) {
-	s := schemaStore(t, "deploy_lag_pages")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	success := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	failuresFrom := time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC)
@@ -257,7 +255,7 @@ func TestLastSuccessScanPagesPastNewerFailures(t *testing.T) {
 // The lag measure and the operator-desk notice read that boundary, so a deep
 // run of failures after the last deploy still counts the merges behind it.
 func TestDeployLagCountsMergesBehindDeepFailureRun(t *testing.T) {
-	s := schemaStore(t, "deploy_lag_deep")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	now := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
 	svc, err := s.PutDeployService(ctx, DeployService{Name: "hk-deep", Repo: "mgh3326/hk-deep", RecordPrefixes: []string{"deploy/hk-deep/"}, Active: true})
@@ -270,9 +268,8 @@ func TestDeployLagCountsMergesBehindDeepFailureRun(t *testing.T) {
 		seedDeployRecord(t, s, "hk-deep", "failed", time.Date(2026, 11, 2, 0, 0, 0, 0, time.UTC).Add(time.Duration(i)*time.Second))
 	}
 	for i := 1; i <= 3; i++ {
-		if _, err := s.pool.Exec(ctx, `INSERT INTO changes(repo, pr_number, state, merged_at, opened_at, created_at, updated_at) VALUES($1, $2, 'merged', $3, $3, $3, $3)`, "mgh3326/hk-deep", i, success.Add(time.Duration(i)*time.Hour)); err != nil {
-			t.Fatal(err)
-		}
+		at := success.Add(time.Duration(i) * time.Hour)
+		mysqlSetupExec(t, s, `INSERT INTO changes(repo, pr_number, state, merged_at, opened_at, created_at, updated_at) VALUES(?, ?, 'merged', ?, ?, ?, ?)`, "mgh3326/hk-deep", i, at, at, at, at)
 	}
 
 	statuses, err := s.DeployLagStatuses(ctx, []DeployService{svc})
@@ -295,7 +292,7 @@ func TestDeployLagCountsMergesBehindDeepFailureRun(t *testing.T) {
 // A repo base name is an alias for the project, never a replacement for a
 // service of that name: DeployLagStatus and the notifier read by service name.
 func TestLastSuccessRepoAliasKeepsServiceBoundary(t *testing.T) {
-	s := schemaStore(t, "deploy_lag_alias")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	alphaAt := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	betaAt := time.Date(2026, 11, 5, 0, 0, 0, 0, time.UTC)
@@ -329,22 +326,10 @@ func TestLastSuccessRepoAliasKeepsServiceBoundary(t *testing.T) {
 // the services through that transaction. A pool of one connection would
 // otherwise wait on itself until the context ends.
 func TestEnqueueDeployLagNoticesNeedsOneConnection(t *testing.T) {
-	_, url := testdb.Schema(t, "deploy_lag_pool")
-	// Migrate with a normal pool first, so the pool of one only serves the pass.
-	migrated, err := Open(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	migrated.Close()
-	sep := "?"
-	if strings.Contains(url, "?") {
-		sep = "&"
-	}
-	s, err := Open(t.Context(), url+sep+"pool_max_conns=1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	// The database is migrated before the cap, so the pool of one only serves
+	// the calls below.
+	s := mysqlSchemaStore(t)
+	s.mysqlPool.SetMaxOpenConns(1)
 	if _, err := s.PutDeployService(t.Context(), DeployService{Name: "hk-one", Repo: "mgh3326/hk-one", RecordPrefixes: []string{"deploy/hk-one/"}, Active: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +346,7 @@ func TestEnqueueDeployLagNoticesNeedsOneConnection(t *testing.T) {
 // so they are unreadable; hk-valid's newer record is a readable failure, so its
 // notice is the short text.
 func TestDeployLagNoticeReportsUnreadableRecordsDB(t *testing.T) {
-	s := schemaStore(t, "deploy_lag_notice")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	now := time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC)
 	success := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
@@ -371,9 +356,8 @@ func TestDeployLagNoticeReportsUnreadableRecordsDB(t *testing.T) {
 		}
 		seedDeployDocument(t, s, "deploy/"+name+"/20261101T000000Z", fmt.Sprintf(`{"schema":"deploy-record/v0","service":%q,"result":"success","deployed_at":"2026-11-01T00:00:00Z"}`, name), success)
 		for i := 1; i <= 3; i++ {
-			if _, err := s.pool.Exec(ctx, `INSERT INTO changes(repo, pr_number, state, merged_at, opened_at, created_at, updated_at) VALUES($1, $2, 'merged', $3, $3, $3, $3)`, "mgh3326/"+name, i, success.Add(time.Duration(i)*time.Hour)); err != nil {
-				t.Fatal(err)
-			}
+			at := success.Add(time.Duration(i) * time.Hour)
+			mysqlSetupExec(t, s, `INSERT INTO changes(repo, pr_number, state, merged_at, opened_at, created_at, updated_at) VALUES(?, ?, 'merged', ?, ?, ?, ?)`, "mgh3326/"+name, i, at, at, at, at)
 		}
 	}
 	seedDeployDocument(t, s, "deploy/hk-unread/20261102T000000Z", `{"schema":"deploy-record/v0","service":"hk-unread","deployed_at":"2026-11-02T00:00:00Z"}`, success)
@@ -393,7 +377,7 @@ func TestDeployLagNoticeReportsUnreadableRecordsDB(t *testing.T) {
 	}
 	for name, text := range want {
 		var got string
-		if err := s.pool.QueryRow(ctx, `SELECT text FROM notification_outbox WHERE event_id=$1`, DeployLagNoticeEventID(name, now)).Scan(&got); err != nil {
+		if err := s.db().QueryRow(ctx, `SELECT text FROM notification_outbox WHERE event_id=?`, DeployLagNoticeEventID(name, now)).Scan(&got); err != nil {
 			t.Fatalf("%s: query outbox: %v", name, err)
 		}
 		if got != text {

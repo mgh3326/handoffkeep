@@ -8,8 +8,8 @@ import (
 	"time"
 )
 
-// Every test reads whole tables, so each runs in a throwaway schema.
-func attentionStore(t *testing.T) *Store { return schemaStore(t, "attention") }
+// Every test reads whole tables, so each leases its own database.
+func attentionStore(t *testing.T) *Store { return mysqlSchemaStore(t) }
 
 var attentionNow = time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
 
@@ -33,13 +33,9 @@ func insertAttentionRequest(t *testing.T, s *Store, r attentionRequest) int64 {
 	if r.created.IsZero() {
 		r.created = attentionNow.Add(-time.Hour)
 	}
-	var id int64
-	if err := s.pool.QueryRow(t.Context(), `INSERT INTO decision_requests(source,source_ref,lane,question,due_at,snoozed_until,expires_at,status,created_at,updated_at)
-		VALUES('chat',$1,'lane-'||$1,'question '||$1,$2,$3,$4,$5,$6,$6) RETURNING id`,
-		r.ref, r.due, r.snooze, r.expires, r.status, r.created).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	return id
+	return mysqlSetupInsert(t, s, `INSERT INTO decision_requests(source,source_ref,lane,question,due_at,snoozed_until,expires_at,status,created_at,updated_at)
+		VALUES('chat',?,CONCAT('lane-',?),CONCAT('question ',?),?,?,?,?,?,?)`,
+		r.ref, r.ref, r.ref, r.due, r.snooze, r.expires, r.status, r.created, r.created)
 }
 
 type attentionTaskSeed struct {
@@ -63,13 +59,9 @@ func insertAttentionTask(t *testing.T, s *Store, x attentionTaskSeed) int64 {
 	if x.created.IsZero() {
 		x.created = attentionNow.Add(-time.Hour)
 	}
-	var id int64
-	if err := s.pool.QueryRow(t.Context(), `INSERT INTO tasks(lane,title,kind,state,awaiting_decision,refs,created_by,created_at,updated_at)
-		VALUES('attn-lane',$1,'implement',$2,$3,$4::jsonb,'test',$5,$5) RETURNING id`,
-		x.title, x.state, x.awaiting, x.refs, x.created).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	return id
+	return mysqlSetupInsert(t, s, `INSERT INTO tasks(lane,title,kind,state,awaiting_decision,refs,created_by,created_at,updated_at)
+		VALUES('attn-lane',?,'implement',?,?,?,'test',?,?)`,
+		x.title, x.state, x.awaiting, x.refs, x.created, x.created)
 }
 
 func attentionOf(t *testing.T, s *Store) Attention {
@@ -193,9 +185,7 @@ func TestAttentionLaneEventDualWriteCountedOnce(t *testing.T) {
 	}
 
 	// A snoozed request keeps hiding its event.
-	if _, err := s.pool.Exec(t.Context(), `UPDATE decision_requests SET snoozed_until=$1 WHERE source='lane_event' AND source_ref=$2`, attentionNow.Add(time.Hour), fmt.Sprint(dual.ID)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE decision_requests SET snoozed_until=? WHERE source='lane_event' AND source_ref=?`, attentionNow.Add(time.Hour), fmt.Sprint(dual.ID))
 	if got = attentionOf(t, s).Decisions; got.Count != 0 {
 		t.Fatalf("snoozed dual write: count=%d items=%v", got.Count, decisionIDs(got.Items))
 	}
@@ -207,9 +197,7 @@ func TestAttentionLaneEventReturnsWhenItsRequestExpires(t *testing.T) {
 	s := attentionStore(t)
 	dual, _ := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "exp-lane", EventID: "exp-1", Text: "[decision-needed] still open?"})
 	expire := func(at time.Time) {
-		if _, err := s.pool.Exec(t.Context(), `UPDATE decision_requests SET expires_at=$1 WHERE source='lane_event' AND source_ref=$2`, at, fmt.Sprint(dual.ID)); err != nil {
-			t.Fatal(err)
-		}
+		mysqlSetupExec(t, s, `UPDATE decision_requests SET expires_at=? WHERE source='lane_event' AND source_ref=?`, at, fmt.Sprint(dual.ID))
 	}
 	expire(attentionNow.Add(time.Hour))
 	got := attentionOf(t, s).Decisions
@@ -226,9 +214,7 @@ func TestAttentionLaneEventReturnsWhenItsRequestExpires(t *testing.T) {
 func TestAttentionLaneEventWithoutRequestCounted(t *testing.T) {
 	s := attentionStore(t)
 	lone, _ := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "lone-lane", EventID: "lone-1", Text: "[decision-needed]   which db?"})
-	if _, err := s.pool.Exec(t.Context(), `DELETE FROM decision_requests WHERE source='lane_event' AND source_ref=$1`, fmt.Sprint(lone.ID)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `DELETE FROM decision_requests WHERE source='lane_event' AND source_ref=?`, fmt.Sprint(lone.ID))
 	// An answered event is not waiting.
 	answered, _ := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "lone-lane", EventID: "lone-2", Text: "[decision-needed] and this?"})
 	decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "lone-lane", EventID: "lone-3", Text: fmt.Sprintf("[decision-answered] #%d: yes", answered.ID)})
@@ -291,9 +277,7 @@ func TestAttentionStalledFollowsSettingAndActivity(t *testing.T) {
 	s := attentionStore(t)
 	idle := insertAttentionTask(t, s, attentionTaskSeed{title: "idle", created: attentionNow.Add(-30 * time.Hour)})
 	commented := insertAttentionTask(t, s, attentionTaskSeed{title: "commented", created: attentionNow.Add(-30 * time.Hour)})
-	if _, err := s.pool.Exec(t.Context(), `INSERT INTO task_comments(task_id,author,body,created_at) VALUES($1,'test','hi',$2)`, commented, attentionNow.Add(-time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO task_comments(task_id,author,body,created_at) VALUES(?,'test','hi',?)`, commented, attentionNow.Add(-time.Hour))
 	got := attentionOf(t, s).Tasks
 	if got.Stalled != 1 || len(got.Items) != 1 || got.Items[0].ID != idle {
 		t.Fatalf("24h: %+v", got)
@@ -411,9 +395,7 @@ func TestAttentionExcludesTriagedAndFlagsWoken(t *testing.T) {
 	if got.Tasks.Count != 0 || len(got.Tasks.Items) != 0 {
 		t.Fatalf("done task still listed: %+v", got.Tasks)
 	}
-	if _, err := s.pool.Exec(ctx, `INSERT INTO task_comments(task_id,author,body,created_at) VALUES($1,'test','new activity',$2)`, task, doneAt.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO task_comments(task_id,author,body,created_at) VALUES(?,'test','new activity',?)`, task, doneAt.Add(time.Minute))
 	if got, err = s.Attention(ctx, doneAt.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
