@@ -320,9 +320,11 @@ func TestPRStoreCoverage(t *testing.T) {
 			t.Fatal("shard step can suppress database tests")
 		}
 	}
-	run := stepRuns(shard)
-	if !strings.Contains(run, `RUN_REGEX=$(bash shard-scripts/scripts/store-test-shard.sh "$SHARD" "$SHARDS" mysql)`) || !strings.Contains(run, `go test -p 2 -tags=mysql -v -timeout 30m -run "$RUN_REGEX" ./internal/store`) {
-		t.Fatal("store shards must execute the mysql-tagged partition")
+	for _, p := range shardJobProblems("mysql-store-shard", shard) {
+		t.Error(p)
+	}
+	for _, p := range storeShardCommandProblems(shard) {
+		t.Error(p)
 	}
 	for _, name := range []string{"main-packages", "deploy-linux"} {
 		j := wf.Jobs[name]
@@ -345,6 +347,142 @@ func TestPRStoreCoverage(t *testing.T) {
 	}
 	if !found {
 		t.Error("PR needs MySQL")
+	}
+}
+
+// storeShardCommandProblems checks the whole selector and go test argument
+// list: an extra filter such as -skip would silently skip MySQL-only tests.
+func storeShardCommandProblems(j tierJob) []string {
+	var out []string
+	var selector, goTest bool
+	const selectorLine = `RUN_REGEX=$(bash shard-scripts/scripts/store-test-shard.sh "$SHARD" "$SHARDS" mysql)`
+	want := []string{"-p", "2", "-tags=mysql", "-v", "-timeout", "30m", "-run", "$RUN_REGEX", "./internal/store"}
+	for _, step := range j.Steps {
+		for _, line := range strings.Split(step.Run, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.Contains(trimmed, "store-test-shard.sh") {
+				if trimmed != selectorLine {
+					out = append(out, fmt.Sprintf("store shard selector must be exactly %q, got %q", selectorLine, trimmed))
+				} else {
+					selector = true
+				}
+				continue
+			}
+			tokens := shellWords(trimmed)
+			for i := 0; i+1 < len(tokens); i++ {
+				if tokens[i] != "go" || tokens[i+1] != "test" {
+					continue
+				}
+				goTest = true
+				var args []string
+				for _, token := range tokens[i+2:] {
+					if token == "|" || token == "||" || token == "&&" || token == ";" || strings.HasPrefix(token, "2>") || strings.HasPrefix(token, ">") {
+						break
+					}
+					args = append(args, token)
+				}
+				if !slices.Equal(args, want) {
+					out = append(out, fmt.Sprintf("store shard go test must use exactly %q, got %q", want, args))
+				}
+			}
+		}
+	}
+	if !selector {
+		out = append(out, "store shards must select their tests with shard-scripts/scripts/store-test-shard.sh")
+	}
+	if !goTest {
+		out = append(out, "store shards must run go test")
+	}
+	return out
+}
+
+// shellWords splits one shell command line, keeping quoted words together.
+func shellWords(line string) []string {
+	var words []string
+	var word strings.Builder
+	var quote byte
+	escaped, inWord := false, false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if escaped {
+			word.WriteByte(c)
+			escaped, inWord = false, true
+			continue
+		}
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			} else {
+				word.WriteByte(c)
+			}
+		case quote == '"':
+			switch c {
+			case '"':
+				quote = 0
+			case '\\':
+				if i+1 < len(line) && strings.ContainsRune("\"\\$`\n", rune(line[i+1])) {
+					i++
+					word.WriteByte(line[i])
+				} else {
+					word.WriteByte(c)
+				}
+			default:
+				word.WriteByte(c)
+			}
+		default:
+			switch c {
+			case ' ', '\t':
+				if inWord {
+					words = append(words, word.String())
+					word.Reset()
+					inWord = false
+				}
+			case '\'', '"':
+				quote, inWord = c, true
+			case '\\':
+				escaped, inWord = true, true
+			default:
+				word.WriteByte(c)
+				inWord = true
+			}
+		}
+	}
+	if inWord {
+		words = append(words, word.String())
+	}
+	return words
+}
+
+func TestStoreCoverageRejectsExcludedShard(t *testing.T) {
+	src := string(readWorkflow(t, "ci.yml"))
+	needle := "      matrix:\n        shard: [1, 2, 3]\n"
+	if strings.Count(src, needle) != 1 {
+		t.Fatalf("expected one mysql-store-shard matrix, found %d", strings.Count(src, needle))
+	}
+	mutated := strings.Replace(src, needle, needle+"        exclude:\n          - shard: 3\n", 1)
+	var wf tierWorkflow
+	if err := yaml.Unmarshal([]byte(mutated), &wf); err != nil {
+		t.Fatal(err)
+	}
+	if problems := shardJobProblems("mysql-store-shard", wf.Jobs["mysql-store-shard"]); len(problems) == 0 {
+		t.Fatal("excluding shard 3 was accepted")
+	}
+}
+
+func TestStoreCoverageRejectsGoTestFilter(t *testing.T) {
+	src := string(readWorkflow(t, "ci.yml"))
+	needle := `go test -p 2 -tags=mysql -v -timeout 30m -run "$RUN_REGEX" ./internal/store 2>&1`
+	if strings.Count(src, needle) != 1 {
+		t.Fatalf("expected one store shard go test line, found %d", strings.Count(src, needle))
+	}
+	mutated := strings.Replace(src, needle, `go test -p 2 -tags=mysql -v -timeout 30m -run "$RUN_REGEX" -skip '^TestMySQL' ./internal/store 2>&1`, 1)
+	var wf tierWorkflow
+	if err := yaml.Unmarshal([]byte(mutated), &wf); err != nil {
+		t.Fatal(err)
+	}
+	if problems := storeShardCommandProblems(wf.Jobs["mysql-store-shard"]); len(problems) == 0 {
+		t.Fatal("a -skip filter behind go test was accepted")
 	}
 }
 

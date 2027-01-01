@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"reflect"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -55,6 +54,8 @@ type fixture struct {
 	*mysqlDatabase
 	base     map[string]table
 	triggers [][]any
+	routines [][]any
+	events   [][]any
 }
 
 type table struct {
@@ -147,6 +148,10 @@ func (f *fixture) snapshot(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	f.routines, f.events, err = objects(ctx, db)
+	if err != nil {
+		return err
+	}
 	f.base, err = readTables(ctx, db, nil)
 	return err
 }
@@ -183,6 +188,10 @@ func (f *fixture) reset() (bool, error) {
 	}
 	current, err := triggers(ctx, db)
 	if err != nil || !reflect.DeepEqual(current, f.triggers) {
+		return false, err
+	}
+	routines, events, err := objects(ctx, db)
+	if err != nil || !reflect.DeepEqual(routines, f.routines) || !reflect.DeepEqual(events, f.events) {
 		return false, err
 	}
 	tables, err := readTables(ctx, db, f.base)
@@ -250,9 +259,85 @@ func triggers(ctx context.Context, db *sql.DB) ([][]any, error) {
 	return data, err
 }
 
+// Routines and events are schema objects too: a procedure or event left by
+// a test must not reach the next lessee. Read both in one round trip.
+func objects(ctx context.Context, db *sql.DB) ([][]any, [][]any, error) {
+	rows, err := db.QueryContext(ctx, `SELECT routine_name,routine_type,routine_body,routine_definition,is_deterministic,sql_data_access,security_type,sql_mode,routine_comment,definer,character_set_client,collation_connection,database_collation FROM information_schema.routines WHERE routine_schema=DATABASE() ORDER BY routine_name,routine_type;SELECT event_name,definer,time_zone,event_body,event_definition,event_type,execute_at,interval_value,interval_field,sql_mode,starts,ends,status,on_completion,event_comment,character_set_client,collation_connection,database_collation FROM information_schema.events WHERE event_schema=DATABASE() ORDER BY event_name`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	_, routines, err := readRows(rows)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !rows.NextResultSet() {
+		if err := rows.Err(); err != nil {
+			return nil, nil, err
+		}
+		return nil, nil, fmt.Errorf("missing events result")
+	}
+	_, events, err := readRows(rows)
+	return routines, events, err
+}
+
 // SHOW CREATE includes indexes, constraints, generated expressions and the
 // live next id (information_schema statistics can be cached for 24 hours).
-var nextID = regexp.MustCompile(" AUTO_INCREMENT=[0-9]+")
+// Split the next id only from the table options outside quotes: a column
+// default may itself contain " AUTO_INCREMENT=9".
+func splitNextID(ddl string) (string, string) {
+	const key = "AUTO_INCREMENT="
+	depth := 0
+	quote := byte(0)
+	for i := 0; i < len(ddl); i++ {
+		c := ddl[i]
+		if quote != 0 {
+			if c == '\\' && quote != '`' && i+1 < len(ddl) {
+				i++
+				continue
+			}
+			if c == quote {
+				if i+1 < len(ddl) && ddl[i+1] == quote {
+					i++
+					continue
+				}
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"', '`':
+			quote = c
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth != 0 || (c != ' ' && c != ',') {
+				continue
+			}
+			if i+1 >= len(ddl) {
+				continue
+			}
+			rest := ddl[i+1:]
+			if len(rest) < len(key) || !strings.EqualFold(rest[:len(key)], key) {
+				continue
+			}
+			start := i + 1
+			end := start + len(key)
+			for end < len(ddl) && ddl[end] >= '0' && ddl[end] <= '9' {
+				end++
+			}
+			if end == start+len(key) {
+				continue
+			}
+			return ddl[:start] + ddl[end:], ddl[start:end]
+		}
+	}
+	return ddl, ""
+}
 
 // Batch the reads into one round trip. One row beyond the original seeds
 // suffices to detect additions even in a test that populated a large table.
@@ -311,7 +396,8 @@ func readTables(ctx context.Context, db *sql.DB, base map[string]table) (map[str
 		if err != nil {
 			return nil, err
 		}
-		result[name] = table{nextID.ReplaceAllString(ddl, ""), nextID.FindString(ddl), columns, data}
+		clean, next := splitNextID(ddl)
+		result[name] = table{clean, next, columns, data}
 	}
 	return result, rows.Err()
 }

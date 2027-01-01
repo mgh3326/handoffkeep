@@ -190,6 +190,9 @@ func shardJobProblems(name string, j tierJob) []string {
 		return out
 	}
 	m, _ := j.Strategy["matrix"].(map[string]any)
+	if len(m) != 1 {
+		add("matrix must contain only shard (exclude/include can drop or add legs), got %v", m)
+	}
 	legs, _ := m["shard"].([]any)
 	var got, want []string
 	for _, l := range legs {
