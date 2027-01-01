@@ -77,8 +77,8 @@ hk가 YouTrack으로 복사하는 것을 멈추는 순서다. 모드와 원천 �
 2. 코멘트 정본을 hk로 바꾼다: `handoffkeep youtrack authority set comments hk --by NAME --note TEXT`.
    hk로 바꾸는 것은 항상 성공한다. 이 순서가 중요하다. 정본이 `youtrack`인 채 코멘트 모드를
    끄면 hk의 모든 코멘트가 `yt_comment_unsendable`(400)로 거절된다.
-3. 대기열을 비운다: `handoffkeep youtrack comments-drain --wait 10m`. 종료 코드 `0`은 보낼 준비가
-   된 op가 없다는 뜻이다. `3`이면 대기 시간 안에 비지 않은 것이니 다시 실행한다. `4`이면
+3. 대기열을 비운다: `handoffkeep youtrack comments-drain --wait 10m`. 비우는 것은 실행 중인 `serve`의
+   워커이므로, 이 명령은 `serve`가 도는 동안 실행한다. 종료 코드 `0`은 보낼 준비가 된 op가 없다는 뜻이다. `3`이면 대기 시간 안에 비지 않은 것이니 다시 실행한다. `4`이면
    `remote_unknown` op가 있으니 `handoffkeep youtrack ops`로 확인해 정리한다.
 4. 모든 모드를 한 번의 재시작으로 끈다. `HANDOFFKEEP_YT_COMMENTS_MODE`, `ISSUES_MODE`,
    `FIELDS_MODE`, `LINKS_MODE`, `MOVES_MODE`, `DOC_COMMENTS_MODE`, `DECISIONS_MODE`,
