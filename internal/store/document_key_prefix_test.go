@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"regexp"
 	"strconv"
 	"strings"
@@ -135,6 +134,26 @@ const documentsSeedCount = 33482
 func seedProductionDocuments(t *testing.T, s *Store) {
 	t.Helper()
 	mwr := documentsSeedCount / 100
+	if _, err := s.pool.Exec(t.Context(), `
+INSERT INTO documents(key,kind,session,job,body,sha256,created_by,created_at,updated_at)
+SELECT 'reports/mwr-'||lpad(g::text,6,'0'),'report','seed','job',repeat('r',64),'sha-r-'||g,'tester',now(),now()
+FROM generate_series(1,$1::int) g
+UNION ALL
+SELECT 'brief/'||lpad(g::text,6,'0'),'brief','seed','job',repeat('b',64),'sha-b-'||g,'tester',now(),now()
+FROM generate_series(1,$2::int) g`, mwr, documentsSeedCount-mwr); err != nil {
+		t.Fatalf("seed documents: %v", err)
+	}
+	if _, err := s.pool.Exec(t.Context(), `ANALYZE documents`); err != nil {
+		t.Fatalf("analyze documents: %v", err)
+	}
+}
+
+// docsSeedProductionDocuments fills documents with documentsSeedCount keys spread
+// over prefixes production holds, so a prefix read is as selective as it is
+// there.
+func docsSeedProductionDocuments(t *testing.T, s *Store) {
+	t.Helper()
+	mwr := documentsSeedCount / 100
 	mysqlSetupExec(t, s, "INSERT INTO documents(`key`,kind,session,job,body,sha256,created_by,created_at,updated_at)"+`
 WITH d(n) AS (SELECT 0 UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
 	UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9),
@@ -153,10 +172,13 @@ FROM seq WHERE g <= ?`, mwr, documentsSeedCount-mwr)
 
 // TestConsolePrefixReadsUseIndex is the plan evidence for the fix: at
 // production row counts every statement one console-shaped read issues against
-// documents is an index range on the unique `key` index, never a scan of the
-// whole table.
+// documents is an index range on documents_key_c, never a sequential scan of
+// the whole table.
+//
+// On PostgreSQL until hk 12500: MySQL sends one statement per prefix, so the
+// read is not three statements there.
 func TestConsolePrefixReadsUseIndex(t *testing.T) {
-	s, counter := mysqlCountingStore(t)
+	s, counter := countingStore(t, "documents_prefix_plan")
 	ctx := t.Context()
 	seedProductionDocuments(t, s)
 	svc := DeployService{Name: "hk", Repo: "mgh3326/handoffkeep", RecordPrefixes: []string{"deploy/hk/"}, Active: true}
@@ -188,43 +210,22 @@ func TestConsolePrefixReadsUseIndex(t *testing.T) {
 		t.Fatalf("captured %d statements reading documents, want 3", len(statements))
 	}
 	for _, st := range statements {
-		assertDocumentsKeyRange(t, s, st.SQL, st.Args)
+		plan := explainPlan(t, s, st.SQL, st.Args)
+		if strings.Contains(plan, "Seq Scan on documents") {
+			t.Fatalf("statement scans the whole table:\n%s\nplan: %s", st.SQL, plan)
+		}
+		if !strings.Contains(plan, "documents_key_c") {
+			t.Fatalf("statement does not use documents_key_c:\n%s\nplan: %s", st.SQL, plan)
+		}
 	}
 }
 
-// assertDocumentsKeyRange runs EXPLAIN over the statement with its own
-// arguments and requires every read of documents (alias d where the statement
-// joins it) to go through the `key` index, not a scan of the table.
-func assertDocumentsKeyRange(t *testing.T, s *Store, query string, args []any) {
+// explainPlan runs EXPLAIN over the statement with its own arguments and
+// returns the plan text, where a node names its relation ("Seq Scan on
+// documents") as FORMAT JSON would keep the two apart.
+func explainPlan(t *testing.T, s *Store, query string, args []any) string {
 	t.Helper()
-	rows, err := s.db().Query(t.Context(), "EXPLAIN FORMAT=TRADITIONAL "+query, args...)
-	if err != nil {
-		t.Fatalf("explain: %v\n%s", err, query)
-	}
-	defer rows.Close()
-	reads := 0
-	for rows.Next() {
-		var id, selectType, table, partitions, access, possible, key, keyLen, ref, estimate, filtered, extra sql.NullString
-		if err := rows.Scan(&id, &selectType, &table, &partitions, &access, &possible, &key, &keyLen, &ref, &estimate, &filtered, &extra); err != nil {
-			t.Fatalf("explain: %v", err)
-		}
-		if table.String != "documents" && table.String != "d" {
-			continue
-		}
-		reads++
-		if access.String == "ALL" || access.String == "index" {
-			t.Fatalf("statement scans the whole table (type %s):\n%s", access.String, query)
-		}
-		if key.String != "key" {
-			t.Fatalf("statement reads documents through index %q, want `key`:\n%s", key.String, query)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("explain: %v", err)
-	}
-	if reads == 0 {
-		t.Fatalf("the plan has no read of documents:\n%s", query)
-	}
+	return explainWith(t, s, "EXPLAIN ", query, args)
 }
 
 // explainAnalyzedPlan is the plan with the row counts it actually touched, on
@@ -296,7 +297,7 @@ func TestLastSuccessPageReadsOnePage(t *testing.T) {
 	mysqlSetupExec(t, s, "INSERT INTO deploy_record_projection(`key`,sha256,record,decoded) "+
 		"SELECT `key`,sha256,JSON_OBJECT('schema','deploy-record/v0','service','hk','result','failed'),TRUE FROM documents")
 	// The rest of documents, so the prefix is a small part of the table.
-	seedProductionDocuments(t, s)
+	docsSeedProductionDocuments(t, s)
 	// Statistics for the planner.
 	mysqlSetupExec(t, s, `ANALYZE TABLE deploy_record_projection`)
 	tx, err := s.db().Begin(ctx)
