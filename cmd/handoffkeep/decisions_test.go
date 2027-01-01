@@ -3,18 +3,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 type decisionCLICall struct {
@@ -153,19 +154,53 @@ func TestDecisionsBackfillTextReport(t *testing.T) {
 	}
 }
 
-// sourceTables are every table a decision source or the dry run reads.
-var sourceTables = []string{"tasks", "task_events", "relay_events", "chat_questions", "jobs", "linear_decision_issues", "decision_requests", "notification_outbox", "linear_decision_ops"}
+// sourceTables are every table of the MySQL schema a decision source or the
+// dry run reads. The legacy linear_decision_issues and linear_decision_ops
+// tables exist only in PostgreSQL; the MySQL store has neither and the dry
+// run reads neither.
+var sourceTables = []string{"tasks", "task_events", "relay_events", "chat_questions", "jobs", "decision_requests", "notification_outbox"}
 
-func tableDigests(t *testing.T, pool *pgxpool.Pool) map[string]string {
+func tableDigests(t *testing.T, db *sql.DB) map[string]string {
 	t.Helper()
 	out := map[string]string{}
 	for _, table := range sourceTables {
-		var n int64
-		var digest string
-		if err := pool.QueryRow(context.Background(), `SELECT count(*),COALESCE(md5(string_agg(x::text,'|' ORDER BY x::text)),'') FROM `+table+` x`).Scan(&n, &digest); err != nil {
+		rows, err := db.QueryContext(context.Background(), "SELECT * FROM `"+table+"`")
+		if err != nil {
 			t.Fatalf("%s: %v", table, err)
 		}
-		out[table] = fmt.Sprintf("%d:%s", n, digest)
+		cols, err := rows.Columns()
+		if err != nil {
+			rows.Close()
+			t.Fatalf("%s: %v", table, err)
+		}
+		var lines []string
+		for rows.Next() {
+			values := make([]any, len(cols))
+			dest := make([]any, len(cols))
+			for i := range values {
+				dest[i] = &values[i]
+			}
+			if err := rows.Scan(dest...); err != nil {
+				rows.Close()
+				t.Fatalf("%s: %v", table, err)
+			}
+			var line strings.Builder
+			for _, v := range values {
+				fmt.Fprintf(&line, "%T:%v\x00", v, v)
+			}
+			lines = append(lines, line.String())
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			t.Fatalf("%s: %v", table, err)
+		}
+		rows.Close()
+		sort.Strings(lines)
+		digest := md5.New()
+		for _, line := range lines {
+			_, _ = digest.Write([]byte(line))
+		}
+		out[table] = fmt.Sprintf("%d:%x", len(lines), digest.Sum(nil))
 	}
 	return out
 }
@@ -174,18 +209,14 @@ func tableDigests(t *testing.T, pool *pgxpool.Pool) map[string]string {
 // changes no row of any source table; without --dry-run it exits non-zero
 // and changes nothing either.
 func TestDecisionsBackfillDryRunWritesNothing(t *testing.T) {
-	_, dbURL := testdb.Schema(t, "decision_backfill")
+	dbURL := databases.Database(t)
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
 	st, err := store.Open(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	db := openTestDB(t, dbURL)
 	h := httptest.NewServer(api.Server{Service: api.Service{Store: st}, Tokens: api.Tokens{"desk": "tok"}}.Handler())
 	t.Cleanup(h.Close)
 	project := "experiment"
@@ -209,10 +240,14 @@ func TestDecisionsBackfillDryRunWritesNothing(t *testing.T) {
 	// stale_candidate: a backlog task flagged 20 days ago. task_events is
 	// append-only, so the old ask is seeded as it would have been written.
 	var stale store.Task
-	if err := pool.QueryRow(ctx, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at,awaiting_decision) VALUES('backfill-lane','stale flag','implement','backlog','backfill-test',now()-interval '20 days',now()-interval '20 days',now()-interval '20 days',true) RETURNING id`).Scan(&stale.ID); err != nil {
+	result, err := db.ExecContext(ctx, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at,awaiting_decision) VALUES('backfill-lane','stale flag','implement','backlog','backfill-test',DATE_SUB(NOW(6), INTERVAL 20 DAY),DATE_SUB(NOW(6), INTERVAL 20 DAY),DATE_SUB(NOW(6), INTERVAL 20 DAY),true)`)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO task_events(task_id,"from","to","by",note,at,kind,field,from_value,to_value) VALUES($1,'backlog','backlog','backfill-test','still wanted?',now()-interval '20 days','awaiting_decision','awaiting_decision','false','true')`, stale.ID); err != nil {
+	if stale.ID, err = result.LastInsertId(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, "INSERT INTO task_events(task_id,`from`,`to`,`by`,note,at,kind,field,from_value,to_value) VALUES(?,'backlog','backlog','backfill-test','still wanted?',DATE_SUB(NOW(6), INTERVAL 20 DAY),'awaiting_decision','awaiting_decision','false','true')", stale.ID); err != nil {
 		t.Fatal(err)
 	}
 	// superseded_candidate: an open request left on a dropped task.
@@ -229,7 +264,7 @@ func TestDecisionsBackfillDryRunWritesNothing(t *testing.T) {
 	// Direct SQL, not a transition: a settling transition withdraws the open
 	// request (hk 6339), and this fixture needs the open request that a settled
 	// task keeps from before that change or from another writer.
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET state='dropped' WHERE id=$1`, dropped.ID); err != nil {
+	if _, err := db.ExecContext(ctx, `UPDATE tasks SET state='dropped' WHERE id=?`, dropped.ID); err != nil {
 		t.Fatal(err)
 	}
 	// live: an escalation of a running job.
@@ -254,7 +289,7 @@ func TestDecisionsBackfillDryRunWritesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	before := tableDigests(t, pool)
+	before := tableDigests(t, db)
 	var out bytes.Buffer
 	if err := run([]string{"decisions", "backfill", "--dry-run", "--json", "--url", h.URL, "--token", "tok"}, &out, io.Discard); err != nil {
 		t.Fatal(err)
@@ -269,7 +304,7 @@ func TestDecisionsBackfillDryRunWritesNothing(t *testing.T) {
 	}
 	refOf := func(id int64) string {
 		var ev int64
-		if err := pool.QueryRow(ctx, `SELECT id FROM task_events WHERE task_id=$1 AND kind='awaiting_decision' AND to_value='true' ORDER BY id DESC LIMIT 1`, id).Scan(&ev); err != nil {
+		if err := db.QueryRowContext(ctx, `SELECT id FROM task_events WHERE task_id=? AND kind='awaiting_decision' AND to_value='true' ORDER BY id DESC LIMIT 1`, id).Scan(&ev); err != nil {
 			t.Fatal(err)
 		}
 		return fmt.Sprintf("%d/%d", id, ev)
@@ -305,14 +340,14 @@ func TestDecisionsBackfillDryRunWritesNothing(t *testing.T) {
 	if report.Total != 6 || !report.DryRun {
 		t.Fatalf("total=%d dry_run=%v", report.Total, report.DryRun)
 	}
-	if after := tableDigests(t, pool); fmt.Sprint(after) != fmt.Sprint(before) {
+	if after := tableDigests(t, db); fmt.Sprint(after) != fmt.Sprint(before) {
 		t.Fatalf("dry run changed rows:\nbefore %v\nafter  %v", before, after)
 	}
 
 	if err := run([]string{"decisions", "backfill", "--url", h.URL, "--token", "tok"}, io.Discard, io.Discard); err == nil {
 		t.Fatal("backfill without --dry-run succeeded")
 	}
-	if after := tableDigests(t, pool); fmt.Sprint(after) != fmt.Sprint(before) {
+	if after := tableDigests(t, db); fmt.Sprint(after) != fmt.Sprint(before) {
 		t.Fatalf("refused backfill changed rows:\nbefore %v\nafter  %v", before, after)
 	}
 }

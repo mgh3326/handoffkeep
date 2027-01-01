@@ -9,11 +9,10 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestDecisionsRecordCLI(t *testing.T) {
-	_, dbURL := testdb.Schema(t, "decision_record_cli")
+	dbURL := databases.Database(t)
 	st, err := store.Open(context.Background(), dbURL)
 	if err != nil {
 		t.Fatal(err)

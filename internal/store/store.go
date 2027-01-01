@@ -983,6 +983,13 @@ func OpenServing(ctx context.Context, url string) (*Store, error) {
 // a dry run never executes DDL. Callers learn whether their tables exist from
 // their own query.
 func OpenWithoutMigration(ctx context.Context, url string) (*Store, error) {
+	if strings.HasPrefix(url, "mysql://") {
+		db, dsn, err := openMySQLPoolDSN(ctx, url, nil)
+		if err != nil {
+			return nil, fmt.Errorf("open database pool: %w", err)
+		}
+		return &Store{mysqlPool: db, mysqlDSN: dsn, dialect: mysqlDialect, queries: sqlQuerier{db}}, nil
+	}
 	if !strings.HasPrefix(url, "postgres://") && !strings.HasPrefix(url, "postgresql://") {
 		return nil, errors.New("database URL must use postgres:// or postgresql://")
 	}

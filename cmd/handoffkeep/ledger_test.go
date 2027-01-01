@@ -13,7 +13,6 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 const ledgerFixture = `{
@@ -228,7 +227,7 @@ func TestLedgerAge(t *testing.T) {
 // TestLedgerCLIAgainstServer runs ledger, since and ack
 // through the real API and store.
 func TestLedgerCLIAgainstServer(t *testing.T) {
-	_, dbURL := testdb.Schema(t, "ledger_cli")
+	dbURL := databases.Database(t)
 	ctx := context.Background()
 	st, err := store.Open(ctx, dbURL)
 	if err != nil {

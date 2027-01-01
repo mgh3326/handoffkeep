@@ -9,10 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/hubforward"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 type observedWorkerLocker struct {
@@ -23,6 +21,24 @@ type observedWorkerLocker struct {
 func (l observedWorkerLocker) TryWorkerLock(ctx context.Context, id store.WorkerLock) (*store.WorkerLease, bool, error) {
 	lease, held, err := l.Store.TryWorkerLock(ctx, id)
 	l.attempts <- held
+	return lease, held, err
+}
+
+// namedWorkerLocker records the lock name of the lease a worker really holds,
+// on the connection the MySQL lock lookup can name.
+type namedWorkerLocker struct {
+	*store.Store
+	acquired chan string
+}
+
+func (l namedWorkerLocker) TryWorkerLock(ctx context.Context, id store.WorkerLock) (*store.WorkerLease, bool, error) {
+	lease, held, err := l.Store.TryWorkerLock(ctx, id)
+	if held && lease != nil {
+		select {
+		case l.acquired <- lease.LockName():
+		default:
+		}
+	}
 	return lease, held, err
 }
 
@@ -54,7 +70,7 @@ func TestSingletonServeWorkers(t *testing.T) {
 		{"drift delivery", store.DriftWorkerLock},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, url := testdb.Schema(t, "singleton_worker")
+			url := databases.Database(t)
 			st, err := store.Open(t.Context(), url)
 			if err != nil {
 				t.Fatal(err)
@@ -64,13 +80,8 @@ func TestSingletonServeWorkers(t *testing.T) {
 			effect := func(context.Context) error { return nil }
 			check := func() {}
 			if tc.id == store.HubForwardWorkerLock {
-				conn, err := pgx.Connect(t.Context(), url)
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = conn.Exec(t.Context(), `INSERT INTO notification_outbox(kind,target_lane,event_id,text,created_at) VALUES('dots_followup','operator-desk','singleton-test-1','[dots-watch] test',now())`)
-				conn.Close(t.Context())
-				if err != nil {
+				conn := openTestDB(t, url)
+				if _, err := conn.ExecContext(t.Context(), `INSERT INTO notification_outbox(kind,target_lane,event_id,text,created_at) VALUES('dots_followup','operator-desk','singleton-test-1','[dots-watch] test',NOW(6))`); err != nil {
 					t.Fatal(err)
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +129,7 @@ func TestSingletonServeWorkers(t *testing.T) {
 			if err := <-errs; err != nil {
 				t.Fatal(err)
 			}
-			// Both workers have attempted the real Postgres lock while the winner runs.
+			// Both workers have attempted the real MySQL lock while the winner runs.
 			for acquired, refused := false, false; !acquired || !refused; {
 				select {
 				case held := <-locker.attempts:
@@ -171,7 +182,7 @@ func (w cancellationWorker) Run(ctx context.Context) {
 }
 
 func TestSingletonWorkerStopsOnLockSessionLoss(t *testing.T) {
-	_, url := testdb.Schema(t, "worker_lock_loss")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
@@ -180,22 +191,37 @@ func TestSingletonWorkerStopsOnLockSessionLoss(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	started, stopped, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	w := singletonWorker{store: st, id: store.TaskThreadWorkerLock, worker: cancellationWorker{started: started, stopped: stopped}}
+	acquired := make(chan string, 1)
+	w := singletonWorker{store: namedWorkerLocker{Store: st, acquired: acquired}, id: store.TaskThreadWorkerLock, worker: cancellationWorker{started: started, stopped: stopped}}
 	go func() { w.Run(ctx); close(done) }()
 	select {
 	case <-started:
 	case <-time.After(10 * time.Second):
 		t.Fatal("worker did not start")
 	}
-	conn := testdb.Conn(t)
-	var pid int
-	err = conn.QueryRow(t.Context(), `SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted AND classid=($1::bigint >> 32)::oid AND objid=($1::bigint & 4294967295)::oid`, int64(store.TaskThreadWorkerLock)).Scan(&pid)
-	if err != nil {
-		t.Fatal(err)
+	var lockName string
+	select {
+	case lockName = <-acquired:
+	case <-time.After(10 * time.Second):
+		t.Fatal("worker acquired no lock")
 	}
-	var terminated bool
-	if err := conn.QueryRow(t.Context(), `SELECT pg_terminate_backend($1)`, pid).Scan(&terminated); err != nil || !terminated {
-		t.Fatalf("terminated=%v err=%v", terminated, err)
+	conn := openTestDB(t, url)
+	var pid int64
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if err := conn.QueryRowContext(t.Context(), `SELECT IFNULL(IS_USED_LOCK(?),0)`, lockName).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		if pid != 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("lock %q has no holder", lockName)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := conn.ExecContext(t.Context(), fmt.Sprintf("KILL %d", pid)); err != nil {
+		t.Fatal(err)
 	}
 	select {
 	case <-stopped:
