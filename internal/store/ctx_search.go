@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 )
 
@@ -11,10 +10,10 @@ import (
 // checkpoints and memory tables, bounded by searchTimeout.
 func (s *Store) SearchCtx(ctx context.Context, q, session string, limit int) ([]SearchResult, error) {
 	deadline := searchTimeout()
-	sctx, cancel := context.WithTimeout(ctx, deadline)
+	sctx, cancel := s.searchContext(ctx, deadline)
 	defer cancel()
 	out, err := s.searchCtx(sctx, q, session, limit)
-	if err != nil && ctx.Err() == nil && errors.Is(sctx.Err(), context.DeadlineExceeded) {
+	if err != nil && ctx.Err() == nil && searchDeadlineExceeded(sctx, err) {
 		return nil, fmt.Errorf("%w: no result within %s", ErrSearchTimeout, deadline)
 	}
 	return out, err

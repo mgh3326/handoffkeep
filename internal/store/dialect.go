@@ -203,14 +203,14 @@ func (s sqlQuerier) Exec(ctx context.Context, q string, args ...any) (int64, err
 	return sqlResult(r, e)
 }
 func (s sqlQuerier) Query(ctx context.Context, q string, args ...any) (rows, error) {
-	r, e := s.db.QueryContext(ctx, q, args...)
+	r, e := s.db.QueryContext(ctx, searchHinted(ctx, q), args...)
 	if e != nil {
 		return nil, mapDriverError(e)
 	}
 	return mappedRows{sqlRows{r}}, nil
 }
 func (s sqlQuerier) QueryRow(ctx context.Context, q string, args ...any) row {
-	return mappedRow{s.db.QueryRowContext(ctx, q, args...)}
+	return mappedRow{s.db.QueryRowContext(ctx, searchHinted(ctx, q), args...)}
 }
 func (s sqlQuerier) Begin(ctx context.Context) (transaction, error) {
 	// database/sql rolls the transaction back as soon as the BeginTx context

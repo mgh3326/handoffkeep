@@ -5,7 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
+	"time"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 // Search on MySQL (hk 5912, hk 12354). PostgreSQL answers with full-text
@@ -36,6 +40,50 @@ import (
 // MySQL's implicit escape is a backslash, and the backslash a query carries is
 // also sql_mode-dependent (NO_BACKSLASH_ESCAPES), so no backslash is used here
 // and the match does not depend on sql_mode.
+
+// searchDeadlineKey holds the deadline of a search's context, on a MySQL store
+// only. Search and SearchCtx set it; searchHinted reads it for each statement.
+type searchDeadlineKey struct{}
+
+// mysqlQueryTimeout is the error the server returns when MAX_EXECUTION_TIME
+// ends a statement (ER_QUERY_TIMEOUT, 3024).
+const mysqlQueryTimeout = 3024
+
+// searchContext is the context one search runs under: its deadline is timeout
+// from now. On MySQL the deadline also goes on the context, so each statement
+// gets the hint for the time left (searchHinted).
+func (s *Store) searchContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	sctx, cancel := context.WithTimeout(ctx, timeout)
+	if s.dialect == mysqlDialect {
+		at, _ := sctx.Deadline()
+		sctx = context.WithValue(sctx, searchDeadlineKey{}, at)
+	}
+	return sctx, cancel
+}
+
+// searchDeadlineExceeded reports whether a search ended at its deadline: its
+// context's deadline passed, or the server ended a statement with the hint. Both
+// count, whichever notices the deadline first.
+func searchDeadlineExceeded(sctx context.Context, err error) bool {
+	var my *mysql.MySQLError
+	return errors.Is(sctx.Err(), context.DeadlineExceeded) ||
+		(errors.As(err, &my) && my.Number == mysqlQueryTimeout)
+}
+
+// searchHinted gives a SELECT that a MySQL search sends the optimizer hint
+// MAX_EXECUTION_TIME(n), when ctx carries the search deadline. n is the time
+// left in whole milliseconds, rounded up and at least 1, since 0 would mean no
+// limit. The hint goes after the first SELECT: the manual places it there for
+// statements with UNION or subqueries, and every search statement begins with
+// "SELECT ". Nothing else is changed.
+func searchHinted(ctx context.Context, sql string) string {
+	at, ok := ctx.Value(searchDeadlineKey{}).(time.Time)
+	if !ok || !strings.HasPrefix(sql, "SELECT ") {
+		return sql
+	}
+	ms := max(int64((time.Until(at)+time.Millisecond-1)/time.Millisecond), 1)
+	return "SELECT /*+ MAX_EXECUTION_TIME(" + strconv.FormatInt(ms, 10) + ") */ " + sql[len("SELECT "):]
+}
 
 // mysqlLikeEscape is the escape character named by every LIKE predicate of the
 // search statements (`ESCAPE '!'` in the SQL text).
