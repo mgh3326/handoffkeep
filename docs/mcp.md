@@ -28,7 +28,10 @@ screen (`screen_commit` and `screen_date`), except a `CREATE_ASSET` made from
 source material, and `opinion` needs it when an attachment is a picture or a
 video; every work needs `needs`. Each attachment given, and each attachment
 sha256 in the body, must be a finished upload that is not archived and that the
-object store holds at its recorded size. The refusal names every missing item
+object store holds at its recorded size. An attachment hk does not hold is named
+by its upload: one still uploading, or pending with its ticket valid, reads as
+unfinished; a refused upload, or one whose ticket ran out, reads as refused or
+expired, and `handoffkeep attach put` uploads it again. The refusal names every missing item
 in Korean: 400 `request_material_missing`, or 503
 `request_material_unchecked` when the object store does not answer. Attachments
 given are linked to the request task. The facts are stored in the task's

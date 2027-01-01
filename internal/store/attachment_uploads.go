@@ -15,6 +15,11 @@ const (
 	AttachmentUploadRefused    = "refused"
 )
 
+// AttachmentUploadReasonExpired is the reason a refused upload carries when its
+// ticket had run out by the time it was completed. internal/attachments writes
+// it; the request check reads it to say "expired" rather than "refused".
+const AttachmentUploadReasonExpired = "upload_expired"
+
 // AttachmentUpload is one direct upload: the declared bytes, the staging object
 // the client PUTs to, and the state of the completion. StagingDeletedAt is zero
 // while the staging budget still charges the upload; it is set only once the
