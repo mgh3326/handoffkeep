@@ -1352,16 +1352,19 @@ func TestBenchRepsCallSitesRetryable(t *testing.T) {
 // The test makes that deadlock with its own raw session R and checks it from
 // R's side of the lock graph, never from a server-wide counter:
 //
-//  1. R locks four filler reps and then K2.
+//  1. R updates eight filler reps and then locks K2. The updates give R undo
+//     records, which count toward InnoDB's victim weight (undo records plus
+//     lock structs); row locks alone share lock structs and add little.
 //  2. The batch PUT of [K1, K2] runs. It locks K1 and then waits for K2. The
 //     test waits until performance_schema.data_lock_waits shows that wait on
 //     R's own thread, so the batch holds K1 before R asks for it.
-//  3. R asks for K1. InnoDB sees the cycle and rolls back the lighter
-//     transaction by locks held: R holds five, the batch one or two, so the
-//     batch is the victim. R's request returns only once the batch releases
-//     K1, which only its rollback does. R then commits.
+//  3. R asks for K1. InnoDB sees the cycle and rolls back the transaction with
+//     less weight. R's weight is the eight undo records, so the batch is the
+//     victim. R's request returns only once the batch releases K1, which only
+//     its rollback does.
 //  4. The store retries the deadlocked transaction once (retryTx on MySQL), so
-//     the batch answers 200 and each row is stored once.
+//     the batch answers 200 and each row is stored once. R then rolls back,
+//     which restores the filler rows.
 //
 // If R is the victim instead, the batch never deadlocked and the attempt
 // proves nothing; the test tries again, up to 8 attempts.
@@ -1370,8 +1373,8 @@ func TestBenchRepsDeadlockRetryable(t *testing.T) {
 	p := benchPool(t)
 	benchClean(t, p)
 	const k1, k2 = int64(30950), int64(30951)
-	fillers := []int64{30952, 30953, 30954, 30955}
-	if _, err := p.ExecContext(t.Context(), `DELETE FROM bench_reps WHERE created_by='bench-client' AND origin_id BETWEEN 30950 AND 30955`); err != nil {
+	fillers := []int64{30952, 30953, 30954, 30955, 30956, 30957, 30958, 30959}
+	if _, err := p.ExecContext(t.Context(), `DELETE FROM bench_reps WHERE created_by='bench-client' AND origin_id BETWEEN 30950 AND 30959`); err != nil {
 		t.Fatal(err)
 	}
 	h := benchServer(s)
@@ -1417,7 +1420,13 @@ func TestBenchRepsDeadlockRetryable(t *testing.T) {
 	}
 	batch := []map[string]any{rep(k1), rep(k2)}
 
-	raw := openGuardedDB(t, testDatabase(t))
+	// openTestDB sets @hk_bulk_load so the UPDATEs below skip the sync and
+	// append-only triggers; R rolls back, so no write survives.
+	raw := openTestDB(t, testDatabase(t))
+	fillerArgs := make([]any, len(fillers))
+	for i, f := range fillers {
+		fillerArgs[i] = f
+	}
 	lock := func(ctx context.Context, tx *sql.Tx, origin int64) error {
 		var id int64
 		return tx.QueryRowContext(ctx, `SELECT id FROM bench_reps WHERE created_by='bench-client' AND origin_id=? FOR UPDATE`, origin).Scan(&id)
@@ -1433,10 +1442,8 @@ func TestBenchRepsDeadlockRetryable(t *testing.T) {
 		if err := tx.QueryRowContext(ctx, `SELECT THREAD_ID FROM performance_schema.threads WHERE PROCESSLIST_ID = CONNECTION_ID()`).Scan(&rThread); err != nil {
 			t.Fatal(err)
 		}
-		for _, f := range fillers {
-			if err := lock(ctx, tx, f); err != nil {
-				t.Fatal(err)
-			}
+		if _, err := tx.ExecContext(ctx, `UPDATE bench_reps SET rounds=COALESCE(rounds,0)+1 WHERE created_by='bench-client' AND origin_id IN (`+questionMarks(len(fillers))+`)`, fillerArgs...); err != nil {
+			t.Fatal(err)
 		}
 		if err := lock(ctx, tx, k2); err != nil {
 			t.Fatal(err)
@@ -1468,7 +1475,9 @@ func TestBenchRepsDeadlockRetryable(t *testing.T) {
 			}
 			return false
 		}
-		if err := tx.Commit(); err != nil {
+		// R's only writes were the filler updates, which exist to weigh R down
+		// as the deadlock loser; roll them back and keep the filler rows.
+		if err := tx.Rollback(); err != nil {
 			t.Fatal(err)
 		}
 		// The batch was the victim: the store's one retry must have landed it.
