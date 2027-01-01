@@ -168,6 +168,7 @@ func TestProjectsListHealthCountsReasonsAndAssignees(t *testing.T) {
 	if _, err := conn.ExecContext(ctx, `UPDATE tasks SET due_at=? WHERE id=?`, past, overdue.ID); err != nil {
 		t.Fatal(err)
 	}
+	clearPendingSync(t, conn)
 
 	before := time.Now().UTC()
 	session := newMetaSession(t, st)

@@ -45,6 +45,7 @@ func TestDecisionsPendingSplitsCleanupAndOperatorOnly(t *testing.T) {
 	if _, err := pool.ExecContext(ctx, `UPDATE tasks SET state='dropped' WHERE id=?`, dropped.ID); err != nil {
 		t.Fatal(err)
 	}
+	clearPendingSync(t, pool)
 
 	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil, nil))
 	defer srv.Close()

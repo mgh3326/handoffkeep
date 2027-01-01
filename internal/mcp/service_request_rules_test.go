@@ -128,6 +128,7 @@ func TestServiceRequestMCP(t *testing.T) {
 			if _, err := pool.ExecContext(ctx, `UPDATE tasks SET lane='other' WHERE id=?`, task.ID); err != nil {
 				t.Fatal(err)
 			}
+			clearPendingSync(t, pool)
 			next, err := st.RecordDecisionRequest(ctx, task.ID, "operator", store.DecisionRequestInput{
 				Question: "Continue?", DefaultAction: "hold", Doc: completed.Refs.DecisionRequest.Doc,
 				Options: store.DecisionOptions{Options: []store.DecisionOption{{Key: "A", Label: "Continue"}}},

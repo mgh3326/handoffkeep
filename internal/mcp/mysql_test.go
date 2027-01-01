@@ -37,3 +37,12 @@ func testMySQLDB(t *testing.T, url string) *sql.DB {
 	t.Cleanup(func() { db.Close() })
 	return db
 }
+
+// clearPendingSync removes the sync_log rows a raw write left without a
+// sync_id; only the store's own write path assigns sync_id at commit.
+func clearPendingSync(t *testing.T, db *sql.DB) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(), "DELETE FROM sync_log WHERE sync_id IS NULL"); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -80,9 +80,10 @@ func TestDotsInboxErrorRecordsRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	key, _, _ := strings.Cut(task.BodyDoc, "#")
-	if _, err := pool.ExecContext(ctx, `DELETE FROM documents WHERE key=?`, key); err != nil {
+	if _, err := pool.ExecContext(ctx, "DELETE FROM documents WHERE `key`=?", key); err != nil {
 		t.Fatal(err)
 	}
+	clearPendingSync(t, pool)
 	o := operatorTools{service: api.Service{Store: st}, principal: principal{Actor: "operator:x@example.com", Channel: ChannelChatGPT, Access: true, Service: "dots"}}
 	if _, _, err := o.dotsInbox(ctx, nil, dotsInboxInput{}); err == nil {
 		t.Fatal("dots_inbox succeeded without its body document")

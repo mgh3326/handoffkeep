@@ -163,6 +163,7 @@ func TestDiscussionTurnRefusesInvalidContext(t *testing.T) {
 	if _, err := pool.ExecContext(context.Background(), `UPDATE tasks SET state='completed' WHERE id=?`, closed.ID); err != nil {
 		t.Fatal(err)
 	}
+	clearPendingSync(t, pool)
 	access := newAccessFixture(t)
 	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, nil, access.verifier, access.services))
 	t.Cleanup(srv.Close)
