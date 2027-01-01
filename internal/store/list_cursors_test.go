@@ -53,7 +53,7 @@ func wantEachOnce(t *testing.T, got, seeded []int64) {
 // TestListPlacementsPagesByID pages rows that all share one decided_at: the
 // newest-first answer is unchanged, and the cursor visits each row once.
 func TestListPlacementsPagesByID(t *testing.T) {
-	s := schemaStore(t, "list_cursors_placements")
+	s := mysqlSchemaStore(t)
 	at := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	since := time.Now().UTC().Add(-2 * time.Hour)
 	var seeded []int64
@@ -92,7 +92,7 @@ func idsOfPlacements(xs []PlacementDecision) []int64 {
 // TestListBenchRepsPagesByID pages rows that share recorded_at: the
 // newest-first answer is unchanged, and the cursor visits each row once.
 func TestListBenchRepsPagesByID(t *testing.T) {
-	s := schemaStore(t, "list_cursors_bench")
+	s := mysqlSchemaStore(t)
 	testListBenchRepsPagesByID(t, s)
 }
 
@@ -125,7 +125,7 @@ func testListBenchRepsPagesByID(t *testing.T, s *Store) {
 // TestListDocumentsPagesByID pages documents: the key-ordered answer is
 // unchanged, and the cursor visits each row once in id order.
 func TestListDocumentsPagesByID(t *testing.T) {
-	s := schemaStore(t, "list_cursors_documents")
+	s := mysqlSchemaStore(t)
 	var seeded []int64
 	for i := range 5 {
 		d, _, err := s.PutDocument(t.Context(), Document{Key: fmt.Sprintf("cursor-doc/%d", i), Kind: "note", Body: "x", CreatedBy: "tester"})
@@ -152,7 +152,7 @@ func TestListDocumentsPagesByID(t *testing.T) {
 // TestListChangesByTaskPagesByID pages the changes linked to one task: the id
 // order is unchanged, and the cursor visits each row once.
 func TestListChangesByTaskPagesByID(t *testing.T) {
-	s := schemaStore(t, "list_cursors_changes")
+	s := mysqlSchemaStore(t)
 	x, err := s.CreateTask(t.Context(), Task{Lane: "list-cursors", Title: "cursor target", Kind: "implement", CreatedBy: "list-cursors", Project: projectPtr(testProjectName)})
 	if err != nil {
 		t.Fatal(err)

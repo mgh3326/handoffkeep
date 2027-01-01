@@ -9,7 +9,7 @@ import (
 )
 
 func TestModelConstraintsAndHistory(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	end := start.Add(time.Hour)

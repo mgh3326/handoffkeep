@@ -8,15 +8,15 @@ import (
 )
 
 func TestJobSelectionMigration(t *testing.T) {
-	s := schemaStore(t, "job_selection_migration")
+	s := mysqlSchemaStore(t)
 	var nullable, dataType string
-	if err := s.pool.QueryRow(t.Context(), `SELECT is_nullable, data_type FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='jobs' AND column_name='selection'`).Scan(&nullable, &dataType); err != nil || nullable != "YES" || dataType != "jsonb" {
+	if err := s.db().QueryRow(t.Context(), `SELECT is_nullable, data_type FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='jobs' AND column_name='selection'`).Scan(&nullable, &dataType); err != nil || nullable != "YES" || dataType != "json" {
 		t.Fatalf("selection column %q %q: %v", nullable, dataType, err)
 	}
 }
 
 func TestJobSelectionRoundTrip(t *testing.T) {
-	s := schemaStore(t, "job_selection_roundtrip")
+	s := mysqlSchemaStore(t)
 	j := jobContextClaim(t, s, "job-selection", nil)
 	if j.Selection != nil {
 		t.Fatalf("claim carries a selection: %s", j.Selection)
@@ -48,7 +48,7 @@ func TestJobSelectionRoundTrip(t *testing.T) {
 }
 
 func TestJobSelectionSizeCap(t *testing.T) {
-	s := schemaStore(t, "job_selection_cap")
+	s := mysqlSchemaStore(t)
 	j := jobContextClaim(t, s, "job-selection-cap", nil)
 	over := json.RawMessage(`{"pad":"` + strings.Repeat("x", JobSelectionMaxBytes) + `"}`)
 	if _, err := s.UpdateJob(t.Context(), j.JobID, JobUpdate{Selection: over}); err == nil {
@@ -66,7 +66,7 @@ func TestJobSelectionSizeCap(t *testing.T) {
 }
 
 func TestJobSelectionTerminalRecordIsFrozen(t *testing.T) {
-	s := schemaStore(t, "job_selection_terminal")
+	s := mysqlSchemaStore(t)
 	j := jobContextClaim(t, s, "job-selection-terminal", nil)
 	jobContextUpdate(t, s, j.JobID, JobUpdate{State: strptr("lost")})
 	_, err := s.UpdateJob(t.Context(), j.JobID, JobUpdate{Selection: json.RawMessage(`{}`)})

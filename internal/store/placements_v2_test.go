@@ -48,7 +48,7 @@ func TestPlacementScoreV2InputsValidation(t *testing.T) {
 }
 
 func TestPlacementScoreV2InputsRoundTrip(t *testing.T) {
-	s := schemaStore(t, "placement_v2")
+	s := mysqlSchemaStore(t)
 	c := PlacementCandidate{Host: "node-a", Outcome: "ok", Score: f64(0.42), LiveJobs: i64(3), Load1PerCore: f64(0.75), Terms: &PlacementTerms{CPU: 0.1, Mem: 0.2, IO: 0.3, Load: 0.4, Jobs: 0.5}}
 	d := placementWithCandidate(c)
 	d.JobID = "job-v2-roundtrip"

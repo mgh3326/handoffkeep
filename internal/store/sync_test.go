@@ -1,15 +1,15 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 )
 
 func TestSyncMutationJournal(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateTask(ctx, Task{Lane: "sync-test", Title: "sync", Kind: "implement", CreatedBy: "test", Project: projectPtr(testProjectName)})
 	if err != nil {
@@ -29,14 +29,12 @@ func TestSyncMutationJournal(t *testing.T) {
 	}
 	exec := func(q string, args ...any) {
 		t.Helper()
-		if _, err := pool.Exec(ctx, q, args...); err != nil {
-			t.Fatal(err)
-		}
+		restWrite(t, s, q, args...)
 	}
-	exec(`UPDATE tasks SET refs='{"decision_request":{"id":"request-one","status":"open"}}' WHERE id=$1`, task.ID)
-	exec(`UPDATE tasks SET refs='{"decision_request":{"id":"request-one","status":"answered"}}' WHERE id=$1`, task.ID)
-	exec(`UPDATE tasks SET refs='{"decision_request":{"id":"request-two","status":"open"}}' WHERE id=$1`, task.ID)
-	exec(`DELETE FROM documents WHERE id=$1`, doc.ID)
+	exec(`UPDATE tasks SET refs='{"decision_request":{"id":"request-one","status":"open"}}' WHERE id=?`, task.ID)
+	exec(`UPDATE tasks SET refs='{"decision_request":{"id":"request-one","status":"answered"}}' WHERE id=?`, task.ID)
+	exec(`UPDATE tasks SET refs='{"decision_request":{"id":"request-two","status":"open"}}' WHERE id=?`, task.ID)
+	exec(`DELETE FROM documents WHERE id=?`, doc.ID)
 	changes, meta, err := s.SyncDelta(ctx, 0, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -56,11 +54,12 @@ func TestSyncMutationJournal(t *testing.T) {
 	if meta.LastSyncID != meta.MaxSyncID {
 		t.Fatal(meta)
 	}
-	tx, err := pool.Begin(ctx)
+	tx, release, err := s.begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.Exec(ctx, `UPDATE tasks SET title='rolled back' WHERE id=$1`, task.ID); err != nil {
+	defer release()
+	if _, err = tx.Exec(ctx, `UPDATE tasks SET title='rolled back' WHERE id=?`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	// Another connection must see neither the data nor the feed watermark.
@@ -76,13 +75,13 @@ func TestSyncMutationJournal(t *testing.T) {
 		t.Fatalf("rollback leaked: %v %v", visible, err)
 	}
 	// The existing append-only comment rule remains effective.
-	if _, err = pool.Exec(ctx, `DELETE FROM task_comments WHERE task_id=$1`, task.ID); err == nil {
+	if _, err = s.db().Exec(ctx, `DELETE FROM task_comments WHERE task_id=?`, task.ID); err == nil {
 		t.Fatal("comment delete accepted")
 	}
 }
 
 func TestSyncPruneReset(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	for i := 0; i < 2; i++ {
 		if _, _, err := s.PutDocument(ctx, Document{Key: fmt.Sprintf("sync/%d", i), Kind: "note", Body: "body", CreatedBy: "test"}); err != nil {
@@ -93,7 +92,7 @@ func TestSyncPruneReset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = pool.Exec(ctx, `UPDATE sync_log SET at=now()-interval '31 days'`); err != nil {
+	if _, err = s.db().Exec(ctx, `UPDATE sync_log SET at=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 31 DAY)`); err != nil {
 		t.Fatal(err)
 	}
 	n, err := s.PruneSync(ctx, 30*24*time.Hour)
@@ -120,44 +119,40 @@ func TestSyncPruneReset(t *testing.T) {
 }
 
 func TestSyncCommitOrder(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	long, err := pool.Begin(ctx)
+	long, release, err := s.begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	defer long.Rollback(ctx)
-	insert := `INSERT INTO documents(key,kind,body,sha256,created_by,created_at,updated_at) VALUES($1,'note','body','hash','test',now(),now()) RETURNING id`
+	insert := "INSERT INTO documents(`key`,kind,body,sha256,created_by,created_at,updated_at) VALUES(?,'note','body','hash','test',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))"
 	var firstID, secondID, lastID int64
-	if err = long.QueryRow(ctx, insert, "sync/long-first").Scan(&firstID); err != nil {
+	if firstID, err = long.InsertID(ctx, insert, "sync/long-first"); err != nil {
 		t.Fatal(err)
 	}
 	var pending int
-	if err = long.QueryRow(ctx, `SELECT count(*) FROM sync_log WHERE txid=pg_current_xact_id() AND sync_id IS NULL`).Scan(&pending); err != nil || pending != 1 {
+	if err = long.QueryRow(ctx, `SELECT count(*) FROM sync_log WHERE txn=@hk_txn AND sync_id IS NULL`).Scan(&pending); err != nil || pending != 1 {
 		t.Fatalf("pending=%d err=%v", pending, err)
 	}
 	// The older transaction has already written a source row and its journal.
 	// A second writer must finish, including commit-time allocation, while it
-	// remains open. Timeouts make an accidental early global lock fail fast.
-	short, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer short.Rollback(ctx)
-	if _, err = short.Exec(ctx, `SET LOCAL lock_timeout='1s'; SET LOCAL statement_timeout='5s'`); err != nil {
-		t.Fatal(err)
-	}
-	if err = short.QueryRow(ctx, insert, "sync/short").Scan(&secondID); err != nil {
-		t.Fatal(err)
-	}
-	if err = short.Commit(ctx); err != nil {
+	// remains open. A deadline makes an accidental early global lock fail fast.
+	shortCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if err = s.mysqlWriteTransaction(shortCtx, func(tx transaction) error {
+		var insertErr error
+		secondID, insertErr = tx.InsertID(shortCtx, insert, "sync/short")
+		return insertErr
+	}); err != nil {
 		t.Fatalf("long transaction blocked unrelated commit: %v", err)
 	}
 	changes, meta, err := s.SyncDelta(ctx, 0, 100)
 	if err != nil || len(changes) != 1 || changes[0].ModelID != fmt.Sprint(secondID) || meta.LastSyncID != meta.MaxSyncID {
 		t.Fatalf("before long commit: %v %+v %v", changes, meta, err)
 	}
-	if err = long.QueryRow(ctx, insert, "sync/long-last").Scan(&lastID); err != nil {
+	if lastID, err = long.InsertID(ctx, insert, "sync/long-last"); err != nil {
 		t.Fatal(err)
 	}
 	if err = long.Commit(ctx); err != nil {
@@ -169,23 +164,24 @@ func TestSyncCommitOrder(t *testing.T) {
 		t.Fatalf("after long commit: %v %+v %v", changes, final, err)
 	}
 	var nullCount int
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM sync_log WHERE sync_id IS NULL`).Scan(&nullCount); err != nil || nullCount != 0 {
+	if err = s.db().QueryRow(ctx, `SELECT count(*) FROM sync_log WHERE sync_id IS NULL`).Scan(&nullCount); err != nil || nullCount != 0 {
 		t.Fatalf("committed pending rows=%d err=%v", nullCount, err)
 	}
 }
 
 func TestSyncPrunePendingRows(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	tx, err := pool.Begin(ctx)
+	tx, release, err := s.begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `INSERT INTO documents(key,kind,body,sha256,created_by,created_at,updated_at) VALUES('sync/pending','note','body','hash','test',now(),now())`); err != nil {
+	if _, err = tx.Exec(ctx, "INSERT INTO documents(`key`,kind,body,sha256,created_by,created_at,updated_at) VALUES('sync/pending','note','body','hash','test',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = tx.Exec(ctx, `UPDATE sync_log SET at=now()-interval '31 days' WHERE txid=pg_current_xact_id()`); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE sync_log SET at=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 31 DAY) WHERE txn=@hk_txn`); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := s.PruneSync(ctx, time.Nanosecond); err != nil || n != 0 {
@@ -201,45 +197,46 @@ func TestSyncPrunePendingRows(t *testing.T) {
 }
 
 func TestSyncDecisionDeleteAndTaskRetention(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateTask(ctx, Task{Lane: "sync-delete", Title: "retained task", Kind: "implement", CreatedBy: "test", Project: projectPtr(testProjectName)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := task.ID
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET refs='{"decision_request":{"id":"delete-request","status":"open"}}' WHERE id=$1`, id); err != nil {
-		t.Fatal(err)
-	}
+	restWrite(t, s, `UPDATE tasks SET refs='{"decision_request":{"id":"delete-request","status":"open"}}' WHERE id=?`, id)
+	restWrite(t, s, "INSERT INTO task_events(task_id,`from`,`to`,`by`,at) VALUES(?,'backlog','backlog','test',UTC_TIMESTAMP(6))", id)
 	_, before, err := s.SyncDelta(ctx, 0, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx, err := pool.Begin(ctx)
+	tx, release, err := s.begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `UPDATE tasks SET refs='{}' WHERE id=$1`, id); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE tasks SET refs='{}' WHERE id=?`, id); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Task history is append-only: the cascading task delete must fail and
-	// roll back both source and journal changes. Production closes tasks with
-	// terminal transitions rather than hard deletion.
-	if _, err = pool.Exec(ctx, `DELETE FROM tasks WHERE id=$1`, id); err == nil || !strings.Contains(err.Error(), "task_events is append-only") {
-		t.Fatalf("task delete err=%v, want append-only refusal", err)
+	// Task history is append-only: deleting a task that has history must fail
+	// and roll back both source and journal changes. MySQL refuses it with a
+	// RESTRICT foreign key (a cascade would skip the append-only trigger), so
+	// the task needs a history row; PostgreSQL's per-statement trigger also
+	// refused a task without one. Production closes tasks with terminal
+	// transitions rather than hard deletion.
+	if _, err = s.db().Exec(ctx, `DELETE FROM tasks WHERE id=?`, id); !errors.Is(mapDriverError(err), errForeignKeyViolation) {
+		t.Fatalf("task delete err=%v, want a foreign key refusal", err)
 	}
 	changes, _, err := s.SyncDelta(ctx, before.MaxSyncID, 100)
 	if err != nil || len(changes) != 0 {
 		t.Fatalf("refused delete leaked journal rows: %v %v", changes, err)
 	}
 	// Removing the current request deletes only its decision projection.
-	if _, err = pool.Exec(ctx, `UPDATE tasks SET refs='{}' WHERE id=$1`, id); err != nil {
-		t.Fatal(err)
-	}
+	restWrite(t, s, `UPDATE tasks SET refs='{}' WHERE id=?`, id)
 	changes, afterDelete, err := s.SyncDelta(ctx, before.MaxSyncID, 100)
 	if err != nil || len(changes) != 2 {
 		t.Fatalf("decision deletion changes=%v err=%v", changes, err)
@@ -271,25 +268,27 @@ func TestSyncDecisionDeleteAndTaskRetention(t *testing.T) {
 }
 
 func TestSyncAllocationFollowsEntryOrder(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	tx, err := pool.Begin(ctx)
+	tx, release, err := s.begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `INSERT INTO documents(key,kind,body,sha256,created_by,created_at,updated_at) SELECT 'sync/order/'||n,'note','body','hash','test',now(),now() FROM generate_series(1,32) AS n`); err != nil {
+	if _, err = tx.Exec(ctx, "INSERT INTO documents(`key`,kind,body,sha256,created_by,created_at,updated_at) WITH RECURSIVE g(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM g WHERE n<32) SELECT CONCAT('sync/order/',n),'note','body','hash','test',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6) FROM g"); err != nil {
 		t.Fatal(err)
 	}
-	// Reverse the physical tuple order before allocation so a heap scan and
-	// entry_id ordering disagree. All entries remain in this transaction.
-	if _, err = tx.Exec(ctx, `DO $$ DECLARE pending RECORD; BEGIN FOR pending IN SELECT entry_id FROM sync_log WHERE txid=pg_current_xact_id() ORDER BY entry_id DESC LOOP UPDATE sync_log SET at=at WHERE entry_id=pending.entry_id; END LOOP; END $$`); err != nil {
+	// Reverse the journal times before allocation so time order and entry_id
+	// order disagree. (InnoDB keeps rows in entry_id order, so there is no
+	// physical order to reverse.) All entries remain in this transaction.
+	if _, err = tx.Exec(ctx, `UPDATE sync_log SET at=DATE_SUB(at, INTERVAL entry_id SECOND) WHERE txn=@hk_txn ORDER BY entry_id DESC`); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := pool.Query(ctx, `SELECT entry_id,sync_id FROM sync_log ORDER BY entry_id`)
+	rows, err := s.db().Query(ctx, `SELECT entry_id,sync_id FROM sync_log ORDER BY entry_id`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,6 +318,8 @@ func TestSyncAllocationFollowsEntryOrder(t *testing.T) {
 	}
 }
 
+// PostgreSQL only, removed with slice 8 of hk 12353: it replays the
+// PostgreSQL version 30 backfill; MySQL has no such step.
 func TestSyncBackfillDuplicateDecisionIDs(t *testing.T) {
 	s, pool := searchTestStore(t)
 	ctx := t.Context()
@@ -360,7 +361,7 @@ func TestSyncBackfillDuplicateDecisionIDs(t *testing.T) {
 }
 
 func TestSyncDecisionOwnershipMovesBetweenTasks(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	first, err := s.CreateTask(ctx, Task{Lane: "sync-owner-first", Title: "first owner", Kind: "implement", CreatedBy: "test", Project: projectPtr(testProjectName)})
 	if err != nil {
@@ -372,9 +373,7 @@ func TestSyncDecisionOwnershipMovesBetweenTasks(t *testing.T) {
 	}
 	claim := func(taskID int64, requestID, question string) {
 		t.Helper()
-		if _, err := pool.Exec(ctx, `UPDATE tasks SET refs=jsonb_build_object('decision_request',jsonb_build_object('id',$2::text,'question',$3::text)),updated_at=$4 WHERE id=$1`, taskID, requestID, question, time.Now().UTC()); err != nil {
-			t.Fatal(err)
-		}
+		restWrite(t, s, `UPDATE tasks SET refs=JSON_OBJECT('decision_request',JSON_OBJECT('id',?,'question',?)),updated_at=? WHERE id=?`, requestID, question, time.Now().UTC(), taskID)
 	}
 	claim(first.ID, "shared/request", "first question")
 	// The second task already owns a different projection. Replacing it must
@@ -385,16 +384,12 @@ func TestSyncDecisionOwnershipMovesBetweenTasks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET refs='{}' WHERE id=$1`, first.ID); err != nil {
-		t.Fatal(err)
-	}
+	restWrite(t, s, `UPDATE tasks SET refs='{}' WHERE id=?`, first.ID)
 	changes, after, err := s.SyncDelta(ctx, before.LastSyncID, 100)
 	if err != nil || len(changes) != 1 || changes[0].Model != "task" || changes[0].Action != "U" {
 		t.Fatalf("old owner removal affected shared decision: %v err=%v", changes, err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET refs='{}' WHERE id=$1`, second.ID); err != nil {
-		t.Fatal(err)
-	}
+	restWrite(t, s, `UPDATE tasks SET refs='{}' WHERE id=?`, second.ID)
 	changes, _, err = s.SyncDelta(ctx, after.LastSyncID, 100)
 	if err != nil || len(changes) != 2 || changes[0].Model != "decision" || changes[0].ModelID != "shared/request" || changes[0].Action != "D" || changes[1].Model != "task" || changes[1].Action != "U" {
 		t.Fatalf("new owner removal changes=%v err=%v", changes, err)
