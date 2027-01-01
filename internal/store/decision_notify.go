@@ -76,6 +76,12 @@ const (
 // decisionSettleTimeout bounds the write that records a send's outcome.
 const decisionSettleTimeout = 5 * time.Second
 
+// decisionTxLimit bounds the transaction that records a send's outcome when
+// the caller's context is canceled. It outlasts the longest send the Discord
+// caller makes (one request, api discordRequestTimeout, 10 s) plus
+// decisionSettleTimeout (5 s), so a recorded post is never rolled back by it.
+const decisionTxLimit = 30 * time.Second
+
 // ErrDecisionNoticeSkipped is what a sender returns when the webhook is not
 // configured. The row settles as unsent, so configuring the webhook later
 // does not replay old messages.
@@ -194,7 +200,15 @@ func (s *Store) ProcessNextDecisionNotice(ctx context.Context, now time.Time, se
 	var sentID int64
 	err = s.retryTx(ctx, func() error {
 		found = false
-		tx, err := s.db().Begin(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// The transaction outlives a cancel of ctx so the settle after a send
+		// can commit; the limit bounds it. The deferred cancel runs after the
+		// rollback below.
+		txCtx, cancelTx := context.WithTimeout(context.WithoutCancel(ctx), decisionTxLimit)
+		defer cancelTx()
+		tx, err := s.db().Begin(txCtx)
 		if err != nil {
 			return err
 		}
@@ -408,7 +422,14 @@ func (s *Store) ProcessDecisionDigest(ctx context.Context, now time.Time, send f
 	var sentTotal int
 	err = s.retryTx(ctx, func() error {
 		found = false
-		tx, err := s.db().Begin(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// As in ProcessNextDecisionNotice: the transaction outlives a cancel
+		// of ctx for the settle after a send, bounded by decisionTxLimit.
+		txCtx, cancelTx := context.WithTimeout(context.WithoutCancel(ctx), decisionTxLimit)
+		defer cancelTx()
+		tx, err := s.db().Begin(txCtx)
 		if err != nil {
 			return err
 		}

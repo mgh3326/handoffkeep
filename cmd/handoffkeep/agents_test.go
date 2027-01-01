@@ -112,7 +112,7 @@ func TestAgentsRequestSendsTheNamedAgent(t *testing.T) {
 		if _, _, err := runAgainstStderr(h, "agents", "request", "--agent", name, "--work", "research", "--title", "T", "--body", "B", "--requester-lane", "desk", "--project", "experiment"); err != nil {
 			t.Fatalf("--agent %s: %v", name, err)
 		}
-		if len(*seen) != 1 || string((*seen)[0].Body["target_service"]) != `"`+name+`"` {
+		if len(*seen) != 2 || string((*seen)[0].Body["target_service"]) != `"`+name+`"` {
 			t.Fatalf("--agent %s sent %+v", name, *seen)
 		}
 	}

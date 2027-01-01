@@ -111,12 +111,14 @@ package store
 //     youtrack_projects row (which no writer holds while it locks a task or
 //     a document), then inserts its new yt_article_bindings row. The dots writer (RecordDotsResult) is the same case: it
 //     inserts or updates one documents row and one dots_results row, each
-//     taking KEY SHARE on the one linked task row; SetDotsAdoption locks one
-//     dots_results row and no task. ReplyDots reads and writes dots_run_tokens
+//     taking KEY SHARE on the one linked task row. SetDotsAdoption takes the
+//     level-2 lock, the comment insert lock, one dots_results row and then the
+//     request's task row (hk 12436): ReplyDots and AnswerDotsQuestion take a
+//     task row before a dots_results row, and the level-2 lock keeps the two
+//     orders from running at once. ReplyDots reads and writes dots_run_tokens
 //     rows only after it locks the request's task row (FOR UPDATE), so the
 //     active run token cannot change under a reply's check. AnswerDotsQuestion
-//     closes one dots_results row under that same level-2 lock and task row;
-//     it waits on at most one SetDotsAdoption row, which never waits on a task.
+//     closes one dots_results row under that same level-2 lock and task row.
 //     decision_requests rows that name a
 //     task or a job are updated only under the level-2 lock, several at a
 //     time in id order (decision_records.go); the table has no foreign key.

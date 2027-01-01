@@ -168,10 +168,10 @@ type TaskRefs struct {
 	// CreateDotsRequest and the RESULT that opens the decision, never by a
 	// generic transition; a request without one behaves as before.
 	DotsChoice *DotsChoice `json:"dots_choice,omitempty"`
-	// Work is what a service request that names its kind of work said about
-	// itself (hk 12437). Written only by CreateDotsRequest, never by a task
-	// create or a transition.
-	Work *RequestWork `json:"work,omitempty"`
+	// DotsUse keeps, per dots_results id, the id of the latest comment that
+	// recorded how that result was used (hk 12436). Written only by
+	// SetDotsAdoption.
+	DotsUse map[int64]int64 `json:"dots_use,omitempty"`
 	// Grade and Tier are the task's (grade X, Tn) marker values (hk 4425).
 	// Read them through TaskRefs.GradeTier, which falls back to the legacy
 	// refs.linear copy this release still keeps.
