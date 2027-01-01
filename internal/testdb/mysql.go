@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/mysqlurl"
 )
@@ -82,13 +83,15 @@ func newMySQLDatabase(t testing.TB) *mysqlDatabase {
 }
 
 func (db *mysqlDatabase) checkSync() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	var exists bool
-	if err := db.admin.QueryRow("SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=? AND table_name='sync_log')", db.name).Scan(&exists); err != nil {
+	if err := db.admin.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=? AND table_name='sync_log')", db.name).Scan(&exists); err != nil {
 		return fmt.Errorf("check sync_log existence: %w", err)
 	}
 	if exists {
 		var pending int64
-		if err := db.admin.QueryRow("SELECT COUNT(*) FROM `" + db.name + "`.sync_log WHERE sync_id IS NULL").Scan(&pending); err != nil {
+		if err := db.admin.QueryRowContext(ctx, "SELECT COUNT(*) FROM `"+db.name+"`.sync_log WHERE sync_id IS NULL").Scan(&pending); err != nil {
 			return fmt.Errorf("check pending sync rows: %w", err)
 		}
 		if pending != 0 {
@@ -100,7 +103,9 @@ func (db *mysqlDatabase) checkSync() error {
 
 func (db *mysqlDatabase) drop() error {
 	// Drop only the exact random name created by this process.
-	_, err := db.admin.Exec("DROP DATABASE `" + db.name + "`")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := db.admin.ExecContext(ctx, "DROP DATABASE `"+db.name+"`")
 	if closeErr := db.admin.Close(); err == nil {
 		return closeErr
 	}

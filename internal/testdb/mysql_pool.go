@@ -19,9 +19,10 @@ import (
 // MySQLPool owns one test process's idle databases. Give each migration
 // function its own pool and call os.Exit(pool.Run(m)) in TestMain.
 type MySQLPool struct {
-	migrate func(context.Context, string) error
-	mu      sync.Mutex
-	idle    []*fixture
+	migrate    func(context.Context, string) error
+	mu         sync.Mutex
+	idle       []*fixture
+	quarantine []*mysqlDatabase
 }
 
 func NewMySQLPool(migrate func(context.Context, string) error) *MySQLPool {
@@ -30,8 +31,8 @@ func NewMySQLPool(migrate func(context.Context, string) error) *MySQLPool {
 
 func (p *MySQLPool) Run(m *testing.M) int {
 	code := m.Run()
-	for _, f := range p.idle {
-		if err := f.drop(); err != nil {
+	for _, db := range p.retired() {
+		if err := db.drop(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			code = 1
 		}
@@ -39,7 +40,18 @@ func (p *MySQLPool) Run(m *testing.M) int {
 	return code
 }
 
+// Called after all test and parent cleanups, when leaked transaction
+// holders have had a chance to release metadata locks.
+func (p *MySQLPool) retired() []*mysqlDatabase {
+	dbs := p.quarantine
+	for _, f := range p.idle {
+		dbs = append(dbs, f.mysqlDatabase)
+	}
+	return dbs
+}
+
 type fixture struct {
+	charset, collation string
 	*mysqlDatabase
 	base     map[string]table
 	triggers [][]any
@@ -87,9 +99,11 @@ func (p *MySQLPool) Database(t testing.TB) string {
 				return
 			}
 		}
-		if err := f.drop(); err != nil {
-			t.Error(err)
-		}
+		// DROP can wait for a transaction held until the parent cleanup.
+		// Quarantined names are never offered to another lease.
+		p.mu.Lock()
+		p.quarantine = append(p.quarantine, f.mysqlDatabase)
+		p.mu.Unlock()
 	})
 	if !ready {
 		if err := p.migrate(t.Context(), f.url); err != nil {
@@ -103,7 +117,7 @@ func (p *MySQLPool) Database(t testing.TB) string {
 	return f.url
 }
 
-// Use one private session for the batched reads and all FK/trigger overrides.
+// Use one private session for the batched reads and all FK overrides.
 // Closing it also discards those settings on every error path.
 func (f *fixture) connect() (*sql.DB, error) {
 	cfg, err := mysqlurl.Parse(f.url)
@@ -125,6 +139,10 @@ func (f *fixture) snapshot(ctx context.Context) error {
 		return err
 	}
 	defer db.Close()
+	f.charset, f.collation, err = defaults(ctx, db)
+	if err != nil {
+		return err
+	}
 	f.triggers, err = triggers(ctx, db)
 	if err != nil {
 		return err
@@ -159,6 +177,10 @@ func (f *fixture) reset() (bool, error) {
 		return false, err
 	}
 	defer db.Close()
+	charset, collation, err := defaults(ctx, db)
+	if err != nil || charset != f.charset || collation != f.collation {
+		return false, err
+	}
 	current, err := triggers(ctx, db)
 	if err != nil || !reflect.DeepEqual(current, f.triggers) {
 		return false, err
@@ -173,7 +195,7 @@ func (f *fixture) reset() (bool, error) {
 		}
 	}
 	// TRUNCATE bypasses append-only triggers and resets AUTO_INCREMENT.
-	// The store's bulk-load guard suppresses sync writes during seed replay.
+	// Suppress sync triggers only on the private seed replay session.
 	if _, err = db.ExecContext(ctx, "SET FOREIGN_KEY_CHECKS=0, @hk_bulk_load=1, sql_mode=CONCAT_WS(',',@@sql_mode,'NO_AUTO_VALUE_ON_ZERO')"); err != nil {
 		return false, err
 	}
@@ -209,6 +231,13 @@ func (b table) restore(ctx context.Context, db *sql.DB, name string) error {
 		return err
 	}
 	return nil
+}
+
+func defaults(ctx context.Context, db *sql.DB) (string, string, error) {
+	var charset, collation string
+	err := db.QueryRowContext(ctx, `SELECT default_character_set_name, default_collation_name
+ FROM information_schema.schemata WHERE schema_name=DATABASE()`).Scan(&charset, &collation)
+	return charset, collation, err
 }
 
 func triggers(ctx context.Context, db *sql.DB) ([][]any, error) {

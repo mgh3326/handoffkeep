@@ -298,6 +298,9 @@ func TestPRStoreCoverage(t *testing.T) {
 	if err := yaml.Unmarshal(readWorkflow(t, "ci.yml"), &wf); err != nil {
 		t.Fatal(err)
 	}
+	if !unfilteredPR(wf) {
+		t.Fatal("store coverage requires every pull request")
+	}
 	shard := wf.Jobs["mysql-store-shard"]
 	if shard.If != prStoreDBSuite || shard.Needs != nil || shard.Env["HANDOFFKEEP_TEST_NO_DB"] != nil {
 		t.Fatal("store shards must run regardless of changed paths")
@@ -342,5 +345,23 @@ func TestPRStoreCoverage(t *testing.T) {
 	}
 	if !found {
 		t.Error("PR needs MySQL")
+	}
+}
+
+func unfilteredPR(wf tierWorkflow) bool {
+	trigger, ok := wf.On["pull_request"]
+	return ok && trigger == nil
+}
+
+func TestStoreRejectsPathFilters(t *testing.T) {
+	for _, key := range []string{"paths", "paths-ignore"} {
+		src := strings.Replace(string(readWorkflow(t, "ci.yml")), "  pull_request:\n", "  pull_request:\n    "+key+": ['internal/store/**']\n", 1)
+		var wf tierWorkflow
+		if err := yaml.Unmarshal([]byte(src), &wf); err != nil {
+			t.Fatal(err)
+		}
+		if unfilteredPR(wf) {
+			t.Errorf("%s leaves unrelated PRs uncovered", key)
+		}
 	}
 }
