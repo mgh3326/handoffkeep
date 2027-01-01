@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
@@ -94,31 +93,6 @@ func (c *queryCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pg
 }
 
 func (c *queryCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-// countingStore is schemaStore with a pool whose tracer counts statements. The
-// schema is migrated through Open first, so the counting Store only serves
-// reads.
-func countingStore(t *testing.T, prefix string) (*Store, *queryCounter) {
-	t.Helper()
-	_, url := testdb.Schema(t, prefix)
-	seed, err := Open(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	seed.Close()
-	config, err := pgxpool.ParseConfig(url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	counter := &queryCounter{}
-	config.ConnConfig.Tracer = counter
-	pool, err := pgxpool.NewWithConfig(t.Context(), config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	return &Store{pool: pool}, counter
-}
 
 // deployRecordsOf is ListDeployRecordsByPrefix for one prefix: the read the
 // console makes for one deploy service.
