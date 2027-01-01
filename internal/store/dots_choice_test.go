@@ -25,9 +25,7 @@ func TestCheckDotsChoiceOptionLabelByteLimit(t *testing.T) {
 func dotsChoiceAttachment(t *testing.T, s *Store, n int, caption string) DecisionOptionAttachment {
 	t.Helper()
 	sha := fmt.Sprintf("%064x", n)
-	if _, err := s.pool.Exec(t.Context(), `INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at) VALUES($1,1,'image/png',$2,'operator',now())`, sha, fmt.Sprintf("%d.png", n)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at) VALUES(?,1,'image/png',?,'operator',UTC_TIMESTAMP(6))`, sha, fmt.Sprintf("%d.png", n))
 	return DecisionOptionAttachment{SHA256: sha, Caption: caption}
 }
 
@@ -58,7 +56,7 @@ func dotsChoiceRequest(t *testing.T, s *Store, body string) (Task, DotsReplyResu
 // materials), dots's recommendation, its reason, its unverified list and its
 // one fix, and leaves the task waiting instead of completing it.
 func TestDotsChoiceResultOpensDecision(t *testing.T) {
-	s := schemaStore(t, "dots_choice_open")
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task, started := dotsChoiceRequest(t, s, "Investigate\n[알릴 레인] lane-a")
 	first := task.Refs.DotsChoice
@@ -204,7 +202,7 @@ func TestDotsChoiceAnswerCompletesAndDelivers(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := schemaStore(t, "dots_choice_answer")
+			s := mysqlSchemaStore(t)
 			task, result := dotsChoiceAnsweredRequest(t, s, "result")
 			if err := tc.answer(t, s, task); err != nil {
 				t.Fatal(err)
@@ -219,7 +217,7 @@ func TestDotsChoiceAnswerCompletesAndDelivers(t *testing.T) {
 			if done.Refs.Closure == nil || !strings.Contains(done.Refs.Closure.Evidence, done.Refs.DecisionRequest.ID) || !strings.Contains(done.Refs.Closure.Evidence, "B로 갑시다") {
 				t.Fatalf("closure=%+v", done.Refs.Closure)
 			}
-			rows, err := s.pool.Query(context.Background(), `SELECT target_lane,event_id,text FROM notification_outbox WHERE starts_with(event_id,'dots-answer-') ORDER BY id`)
+			rows, err := s.db().Query(context.Background(), `SELECT target_lane,event_id,text FROM notification_outbox WHERE event_id LIKE 'dots-answer-%' ORDER BY id`)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -252,7 +250,7 @@ func TestDotsChoiceAnswerCompletesAndDelivers(t *testing.T) {
 				t.Fatal(err)
 			}
 			var n int
-			if err := s.pool.QueryRow(context.Background(), `SELECT count(*) FROM notification_outbox WHERE starts_with(event_id,'dots-answer-')`).Scan(&n); err != nil || n != 2 {
+			if err := s.db().QueryRow(context.Background(), `SELECT count(*) FROM notification_outbox WHERE event_id LIKE 'dots-answer-%'`).Scan(&n); err != nil || n != 2 {
 				t.Fatalf("rows after replay=%d err=%v", n, err)
 			}
 		})
@@ -262,7 +260,7 @@ func TestDotsChoiceAnswerCompletesAndDelivers(t *testing.T) {
 // Invariant (hk 4789): a request with no declaration behaves exactly as
 // before; its RESULT completes the task and opens no decision.
 func TestDotsNoDeclarationCompletesOnResult(t *testing.T) {
-	s := schemaStore(t, "dots_choice_none")
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate", RequesterLane: "requester"})
 	if err != nil {
@@ -289,7 +287,7 @@ func TestDotsNoDeclarationCompletesOnResult(t *testing.T) {
 // never refused for it. An address no attachment row holds, a recommended
 // flag, a malformed option and secret-like text are all refused up front.
 func TestDotsChoiceRefusedAtCreation(t *testing.T) {
-	s := schemaStore(t, "dots_choice_bad")
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	missing := DecisionOptionAttachment{SHA256: strings.Repeat("a", 64)}
 	for _, tc := range []struct {
@@ -314,7 +312,7 @@ func TestDotsChoiceRefusedAtCreation(t *testing.T) {
 		})
 	}
 	var tasks int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE lane='dots'`).Scan(&tasks); err != nil || tasks != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM tasks WHERE lane='dots'`).Scan(&tasks); err != nil || tasks != 0 {
 		t.Fatalf("refused declarations filed %d tasks err=%v", tasks, err)
 	}
 }
@@ -322,7 +320,7 @@ func TestDotsChoiceRefusedAtCreation(t *testing.T) {
 // Invariant (hk 4789): the RESULT annotations belong to RESULT, name a
 // declared key, and mean nothing on a request that declares no options.
 func TestDotsChoiceAnnotationsRefused(t *testing.T) {
-	s := schemaStore(t, "dots_choice_annotations")
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task, started := dotsChoiceRequest(t, s, "Investigate")
 	for _, tc := range []struct {
@@ -364,7 +362,7 @@ func TestDotsChoiceAnnotationsRefused(t *testing.T) {
 // task withdrew the request, so the answer is refused as task_terminal, and
 // the requester lane hears nothing.
 func TestDotsChoiceAnswerOnSettledTaskResolvesOnly(t *testing.T) {
-	s := schemaStore(t, "dots_choice_settled")
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task, _ := dotsChoiceAnsweredRequest(t, s, "result")
 	if _, err := s.TransitionTaskWith(ctx, task.ID, TransitionInput{To: StateDropped, By: "operator:test@example.com", Note: "not needed any more", Evidence: "declined"}); err != nil {
@@ -385,7 +383,7 @@ func TestDotsChoiceAnswerOnSettledTaskResolvesOnly(t *testing.T) {
 		t.Fatalf("request=%+v, want it withdrawn by the settle", done.Refs.DecisionRequest)
 	}
 	var n int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE starts_with(event_id,'dots-answer-')`).Scan(&n); err != nil || n != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id LIKE 'dots-answer-%'`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("answer notices=%d err=%v", n, err)
 	}
 }
@@ -394,7 +392,7 @@ func TestDotsChoiceAnswerOnSettledTaskResolvesOnly(t *testing.T) {
 // request closes, the task stays open for a replacement RESULT, and the
 // requester lane hears nothing.
 func TestDotsChoiceWithdrawnIsNotAResult(t *testing.T) {
-	s := schemaStore(t, "dots_choice_withdrawn")
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task, _ := dotsChoiceAnsweredRequest(t, s, "result")
 	out, err := s.ResolveDecision(ctx, ResolveDecisionInput{
@@ -412,7 +410,7 @@ func TestDotsChoiceWithdrawnIsNotAResult(t *testing.T) {
 		t.Fatalf("request=%+v, want it withdrawn", done.Refs.DecisionRequest)
 	}
 	var n int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE starts_with(event_id,'dots-answer-')`).Scan(&n); err != nil || n != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id LIKE 'dots-answer-%'`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("answer notices=%d err=%v", n, err)
 	}
 }
@@ -423,7 +421,7 @@ func TestDotsChoiceWithdrawnIsNotAResult(t *testing.T) {
 // completion the state graph would otherwise refuse must not roll the answer
 // back.
 func TestDotsChoiceAnswerClosesParkedRequest(t *testing.T) {
-	s := schemaStore(t, "dots_choice_parked")
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task, started := dotsChoiceRequest(t, s, "Investigate")
 	blocked, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "BLOCKED", Body: "waiting on a tool", IdempotencyKey: "blocked", RunToken: started.RunToken})
@@ -460,7 +458,7 @@ func TestDotsChoiceAnswerClosesParkedRequest(t *testing.T) {
 // answer to the RESULT decision resumes nothing and notifies nobody; when that
 // other decision closes, the reconcile finishes the request exactly once.
 func TestDotsChoiceAnswerWaitsForAnotherDecision(t *testing.T) {
-	s := schemaStore(t, "dots_choice_second")
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task, started := dotsChoiceRequest(t, s, "Investigate")
 	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "BLOCKED", Body: "waiting", IdempotencyKey: "blocked", RunToken: started.RunToken}); err != nil {
@@ -475,9 +473,7 @@ func TestDotsChoiceAnswerWaitsForAnotherDecision(t *testing.T) {
 	}
 	// A second blocking decision stays open on the task (a flag row left by
 	// another producer; it is not the RESULT decision).
-	if _, err := s.pool.Exec(ctx, `INSERT INTO decision_requests(source,source_ref,task_id,lane,question,status,created_at,updated_at) VALUES('task_flag','flag-1',$1,'dots','another question','open',now(),now())`, task.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO decision_requests(source,source_ref,task_id,lane,question,status,created_at,updated_at) VALUES('task_flag','flag-1',?,'dots','another question','open',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`, task.ID)
 	out, err := s.ResolveDecision(ctx, ResolveDecisionInput{
 		RequestID: parked.Refs.DecisionRequest.ID, Kind: DecisionRequestAnswered, Option: "A", Text: "A로 갑시다",
 		Channel: DecisionChannelConsole, Actor: "operator:robin@example.com", Verified: true, EventKey: "console-blocked",
@@ -490,54 +486,46 @@ func TestDotsChoiceAnswerWaitsForAnotherDecision(t *testing.T) {
 		t.Fatalf("task=%+v err=%v, want it parked and still awaiting", held, err)
 	}
 	var n int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE starts_with(event_id,'dots-answer-')`).Scan(&n); err != nil || n != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id LIKE 'dots-answer-%'`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("answer notices=%d err=%v, want none while another decision blocks", n, err)
 	}
 	// The other decision closes. Its resolve clears the flag and re-runs the
 	// reconcile; here the close is simulated, and the reconcile runs as it does
 	// at the end of every resolving transaction.
-	if _, err := s.pool.Exec(ctx, `UPDATE decision_requests SET status='superseded' WHERE source='task_flag' AND source_ref='flag-1'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET awaiting_decision=false WHERE id=$1`, task.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE decision_requests SET status='superseded' WHERE source='task_flag' AND source_ref='flag-1'`)
+	mysqlSetupExec(t, s, `UPDATE tasks SET awaiting_decision=FALSE WHERE id=?`, task.ID)
 	closed, _, err := s.GetTask(ctx, task.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	reconcile := func(x Task) Task {
+		t.Helper()
+		tx, release, err := s.begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		defer tx.Rollback(ctx)
+		done, err := s.reconcileDotsChoiceTx(ctx, tx, x, time.Now().UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return done
 	}
-	done, err := s.reconcileDotsChoiceTx(ctx, pgTransaction{tx}, closed, time.Now().UTC())
-	if err != nil {
-		tx.Rollback(ctx)
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+	done := reconcile(closed)
 	if done.State != StateCompleted {
 		t.Fatalf("state=%s, want completed after the other decision closed", done.State)
 	}
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE starts_with(event_id,'dots-answer-')`).Scan(&n); err != nil || n != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id LIKE 'dots-answer-%'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("answer notices=%d err=%v, want exactly one", n, err)
 	}
 	// A second reconcile sends nothing: the outbox id names the decision and the
 	// task is settled.
-	tx, err = s.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.reconcileDotsChoiceTx(ctx, pgTransaction{tx}, done, time.Now().UTC()); err != nil {
-		tx.Rollback(ctx)
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE starts_with(event_id,'dots-answer-')`).Scan(&n); err != nil || n != 1 {
+	reconcile(done)
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id LIKE 'dots-answer-%'`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("answer notices after a second reconcile=%d err=%v", n, err)
 	}
 }

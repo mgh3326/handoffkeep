@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -9,8 +10,8 @@ import (
 // TestResolveDecisionReturnsReviewingTaskAfterItsOnlyImplementsPRClosed
 // verifies that the committed answer re-applies the closed-change return.
 func TestResolveDecisionReturnsReviewingTaskAfterItsOnlyImplementsPRClosed(t *testing.T) {
-	s := schemaStore(t, "decision_closed_pr_return")
-	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	prn := 95101
 	linkPRToTask(t, s, x.ID, prn)
 	in := decisionInput()
@@ -41,11 +42,11 @@ func TestResolveDecisionReturnsReviewingTaskAfterItsOnlyImplementsPRClosed(t *te
 }
 
 // TestResolveDecisionReturnRollsBackWithOuterDecisionTransaction proves the
-// return is part of the decision transaction: a deferred return failure at
+// return is part of the decision transaction: a return failure raised at
 // outer commit rolls the answer back with it.
 func TestResolveDecisionReturnRollsBackWithOuterDecisionTransaction(t *testing.T) {
-	s := schemaStore(t, "decision_return_outer_rollback")
-	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	const prn = 95109
 	linkPRToTask(t, s, x.ID, prn)
 	in := decisionInput()
@@ -55,32 +56,27 @@ func TestResolveDecisionReturnRollsBackWithOuterDecisionTransaction(t *testing.T
 		t.Fatal(err)
 	}
 	applyClosedState(t, s, prn, time.Now().UTC())
-	if _, err := s.pool.Exec(t.Context(), `
-		CREATE FUNCTION reject_test_closed_pr_return_at_commit() RETURNS trigger
-		LANGUAGE plpgsql AS $$
+	// MySQL has no deferred trigger. Its commit numbers the sync rows and then
+	// writes sync_state, so a trigger there fails the outer commit, after the
+	// return ran inside its savepoint.
+	if _, err := s.mysqlPool.ExecContext(t.Context(), fmt.Sprintf(`CREATE TRIGGER reject_test_closed_pr_return_at_commit BEFORE UPDATE ON sync_state FOR EACH ROW
 		BEGIN
-			IF OLD.state = 'reviewing' AND NEW.state = 'unstarted' THEN
-				RAISE EXCEPTION 'test rejects closed PR return at outer commit';
+			IF EXISTS(SELECT 1 FROM tasks WHERE id=%d AND state='unstarted') THEN
+				SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test rejects closed PR return at outer commit';
 			END IF;
-			RETURN NEW;
-		END;
-		$$;
-		CREATE CONSTRAINT TRIGGER reject_test_closed_pr_return_at_commit
-		AFTER UPDATE ON tasks DEFERRABLE INITIALLY DEFERRED
-		FOR EACH ROW EXECUTE FUNCTION reject_test_closed_pr_return_at_commit();
-	`); err != nil {
+		END`, x.ID)); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := s.ResolveDecision(t.Context(), answerA(request.Request, DecisionChannelCLI, "director-1")); err == nil {
-		t.Fatal("ResolveDecision succeeded; want deferred closed-PR return failure at outer commit")
+	if _, err := s.ResolveDecision(t.Context(), answerA(request.Request, DecisionChannelCLI, "director-1")); err == nil || !strings.Contains(err.Error(), "test rejects closed PR return at outer commit") {
+		t.Fatalf("ResolveDecision err=%v; want the closed-PR return failure at outer commit", err)
 	}
 	got := stateOf(t, s, x.ID)
 	if got.State != StateReviewing || !got.AwaitingDecision {
 		t.Fatalf("task after rolled-back answer: state=%s awaiting=%t", got.State, got.AwaitingDecision)
 	}
 	var resolutions int
-	if err := s.pool.QueryRow(t.Context(), `SELECT count(*) FROM decision_resolutions WHERE task_id=$1`, x.ID).Scan(&resolutions); err != nil {
+	if err := s.db().QueryRow(t.Context(), `SELECT count(*) FROM decision_resolutions WHERE task_id=?`, x.ID).Scan(&resolutions); err != nil {
 		t.Fatal(err)
 	}
 	if resolutions != 0 {
@@ -91,8 +87,8 @@ func TestResolveDecisionReturnRollsBackWithOuterDecisionTransaction(t *testing.T
 // TestResolveDecisionReplayDoesNotReturnANewerWorkCycle verifies a replay of
 // an answered event key cannot apply the closed-change return to later work.
 func TestResolveDecisionReplayDoesNotReturnANewerWorkCycle(t *testing.T) {
-	s := schemaStore(t, "decision_closed_pr_replay")
-	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	prn := 95104
 	linkPRToTask(t, s, x.ID, prn)
 	in := decisionInput()
@@ -106,9 +102,7 @@ func TestResolveDecisionReplayDoesNotReturnANewerWorkCycle(t *testing.T) {
 	if _, err := s.ResolveDecision(t.Context(), answer); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET state=$2,claimed_by='new-worker',refs=refs||'{"job_id":"new-job"}'::jsonb WHERE id=$1`, x.ID, StateReviewing); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state=?,claimed_by='new-worker',refs=JSON_SET(refs,'$.job_id','new-job') WHERE id=?`, StateReviewing, x.ID)
 
 	out, err := s.ResolveDecision(t.Context(), answer)
 	if err != nil || !out.Duplicate {
@@ -123,8 +117,8 @@ func TestResolveDecisionReplayDoesNotReturnANewerWorkCycle(t *testing.T) {
 // TestResolveDecisionLeavesReviewingTaskWithAnotherOpenImplementsPR verifies
 // the existing return rule still keeps a task with an open change in reviewing.
 func TestResolveDecisionLeavesReviewingTaskWithAnotherOpenImplementsPR(t *testing.T) {
-	s := schemaStore(t, "decision_open_pr_remains")
-	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	closedPR, openPR := 95102, 95103
 	linkPRToTask(t, s, x.ID, closedPR)
 	linkPRToTask(t, s, x.ID, openPR)
@@ -149,8 +143,8 @@ func TestResolveDecisionLeavesReviewingTaskWithAnotherOpenImplementsPR(t *testin
 // TestResolveDecisionWithoutLinkedChangeLeavesReviewingTaskUnchanged verifies
 // a decision answer alone does not alter the work state or claim.
 func TestResolveDecisionWithoutLinkedChangeLeavesReviewingTaskUnchanged(t *testing.T) {
-	s := schemaStore(t, "decision_no_pr_unchanged")
-	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	request, err := s.RecordDecisionRequest(t.Context(), x.ID, "director-1", decisionInput())
 	if err != nil {
 		t.Fatal(err)
@@ -168,14 +162,12 @@ func TestResolveDecisionWithoutLinkedChangeLeavesReviewingTaskUnchanged(t *testi
 // TestLegacyClaimedWithoutFlagDoesNotReturnReviewingWork verifies an idempotent
 // legacy claimed write does not mistake an unflagged task for a flag clear.
 func TestLegacyClaimedWithoutFlagDoesNotReturnReviewingWork(t *testing.T) {
-	s := schemaStore(t, "decision_legacy_claimed_no_flag")
-	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	prn := 95105
 	linkPRToTask(t, s, x.ID, prn)
 	applyClosedState(t, s, prn, time.Now().UTC())
-	if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET state=$2,claimed_by='new-worker',refs=refs||'{"job_id":"new-job"}'::jsonb WHERE id=$1`, x.ID, StateReviewing); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state=?,claimed_by='new-worker',refs=JSON_SET(refs,'$.job_id','new-job') WHERE id=?`, StateReviewing, x.ID)
 
 	got, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: legacyClaimed, By: "new-worker", Refs: &TaskRefs{HeadSHA: "fresh-head"}})
 	if err != nil {
@@ -189,14 +181,12 @@ func TestLegacyClaimedWithoutFlagDoesNotReturnReviewingWork(t *testing.T) {
 // TestResolveDecisionCommitsWhenClosedPRReturnSavepointFails verifies a
 // rejected follow-up rolls back to its savepoint while the answer commits.
 func TestResolveDecisionCommitsWhenClosedPRReturnSavepointFails(t *testing.T) {
-	s := schemaStore(t, "decision_return_savepoint_failure")
-	x := flowTask(t, s, s.pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateReviewing, true)
 	prn := 95108
 	linkPRToTask(t, s, x.ID, prn)
 	job := "ghp_" + strings.Repeat("a", 36)
-	if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET refs=refs||jsonb_build_object('job_id',$2::text) WHERE id=$1`, x.ID, job); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(refs,'$.job_id',?) WHERE id=?`, job, x.ID)
 	in := decisionInput()
 	in.Block = true
 	request, err := s.RecordDecisionRequest(t.Context(), x.ID, "director-1", in)

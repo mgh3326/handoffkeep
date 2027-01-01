@@ -8,8 +8,8 @@ import (
 // TestMergedCompletesOnlyWithEvidence needs a database: a merged task closes
 // to completed only with closure evidence, the same validation completed uses.
 func TestMergedCompletesOnlyWithEvidence(t *testing.T) {
-	s := schemaStore(t, "merged_edge")
-	x := flowTask(t, s, s.pool, "implement", StateBacklog, false)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateBacklog, false)
 	send(t, s, mergeEvent(x.ID, repoPR(changeRepo("merged_edge"), 11)))
 	if got, _, err := s.GetTask(t.Context(), x.ID); err != nil || got.State != StateMerged {
 		t.Fatalf("task %d state %s err %v, want merged", x.ID, got.State, err)
@@ -53,6 +53,9 @@ func settleState(t *testing.T, s *Store, id int64) string {
 // TestSettleMergedReasons needs a database: one merged task per reason, a
 // dry run that writes nothing, an apply that moves only the covered task, and
 // a re-run that changes nothing.
+//
+// PostgreSQL only, removed with slice 8 of hk 12353: MySQL keeps no services or
+// deploys tables, and every merged task settles there as no_deploy_stage.
 func TestSettleMergedReasons(t *testing.T) {
 	f := newDeployFixture(t, "settle", "prod")
 	notYet := f.mergedWithSHA(t, 2)
@@ -113,6 +116,9 @@ func TestSettleMergedReasons(t *testing.T) {
 // and merged again under the same attempt, already has that attempt's deploy
 // event recorded. The event cannot apply twice, so the sweep must count the
 // task as redelivered, not deployed, and leave it merged.
+//
+// PostgreSQL only, removed with slice 8 of hk 12353: MySQL has no deploy stage
+// to settle through.
 func TestSettleMergedRedeliveredStaysMerged(t *testing.T) {
 	f := newDeployFixture(t, "settle_redelivered", "prod")
 	f.start(t, "s-1", "deploy", []string{"prod"}, f.cand(1, "internal/x.go"))

@@ -62,7 +62,7 @@ func TestDotsReplyRunTokenRefusedBeforeState(t *testing.T) {
 }
 
 func TestDotsRunTokenGatesLaterReplies(t *testing.T) {
-	s := schemaStore(t, "dots_run_gate")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate"})
 	if err != nil {
@@ -104,7 +104,7 @@ func TestDotsRunTokenGatesLaterReplies(t *testing.T) {
 }
 
 func TestDotsSecondStartNeedsTakeover(t *testing.T) {
-	s := schemaStore(t, "dots_takeover")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate"})
 	if err != nil {
@@ -139,17 +139,17 @@ func TestDotsSecondStartNeedsTakeover(t *testing.T) {
 	}
 	// The handover is in the request's history, and no event carries a token.
 	var handovers int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id=$1 AND source='dots-run-token' AND field='run_token'`, task.ID).Scan(&handovers); err != nil || handovers != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id=? AND source='dots-run-token' AND field='run_token'`, task.ID).Scan(&handovers); err != nil || handovers != 1 {
 		t.Fatalf("handovers=%d err=%v", handovers, err)
 	}
 	var leaked int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id=$1 AND (note LIKE '%'||$2||'%' OR from_value LIKE '%'||$2||'%' OR to_value LIKE '%'||$2||'%')`, task.ID, first.RunToken).Scan(&leaked); err != nil || leaked != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id=? AND (note LIKE CONCAT('%',?,'%') OR from_value LIKE CONCAT('%',?,'%') OR to_value LIKE CONCAT('%',?,'%'))`, task.ID, first.RunToken, first.RunToken, first.RunToken).Scan(&leaked); err != nil || leaked != 0 {
 		t.Fatalf("token in history: leaked=%d err=%v", leaked, err)
 	}
 }
 
 func TestDotsTakeoverRefusedWhenNotStarted(t *testing.T) {
-	s := schemaStore(t, "dots_takeover_new")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate"})
 	if err != nil {

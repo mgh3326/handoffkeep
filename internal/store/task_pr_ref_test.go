@@ -11,16 +11,12 @@ import (
 // bundle task.
 func linkUnderParent(t *testing.T, s *Store, child, parent int64) {
 	t.Helper()
-	if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET parent_id=$2 WHERE id=$1`, child, parent); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET parent_id=? WHERE id=?`, parent, child)
 }
 
 func setTitle(t *testing.T, s *Store, id int64, title string) {
 	t.Helper()
-	if _, err := s.pool.Exec(t.Context(), `UPDATE tasks SET title=$2 WHERE id=$1`, id, title); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET title=? WHERE id=?`, title, id)
 }
 
 // closeNoJob closes a task to merged with no PR of its own, the way the
@@ -35,9 +31,9 @@ func closeNoJob(t *testing.T, s *Store, id int64) {
 // TestBarePRRefIsStoredAsURL needs a database: a bare PR number written to a
 // task of a project whose PRs live in one repo is stored as that repo's URL.
 func TestBarePRRefIsStoredAsURL(t *testing.T) {
-	s, pool := searchTestStore(t)
-	send(t, s, mergeEvent(flowTask(t, s, pool, "implement", StateDeveloping, false).ID, testPR(301)))
-	x := flowTask(t, s, pool, "implement", StateDeveloping, false)
+	s := mysqlSchemaStore(t)
+	send(t, s, mergeEvent(changesFlowTask(t, s, "implement", StateDeveloping, false).ID, testPR(301)))
+	x := changesFlowTask(t, s, "implement", StateDeveloping, false)
 	if _, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateReviewing, By: "tester", Refs: &TaskRefs{PR: "302"}}); err != nil {
 		t.Fatalf("transition with a bare PR number: %v", err)
 	}
@@ -57,11 +53,11 @@ func TestBarePRRefIsStoredAsURL(t *testing.T) {
 // live in two repos, a bare number names no PR, so the transition is refused
 // and the task is left as it was.
 func TestBarePRRefRefusedWithoutOneRepo(t *testing.T) {
-	s, pool := searchTestStore(t)
-	send(t, s, mergeEvent(flowTask(t, s, pool, "implement", StateDeveloping, false).ID, testPR(311)))
+	s := mysqlSchemaStore(t)
+	send(t, s, mergeEvent(changesFlowTask(t, s, "implement", StateDeveloping, false).ID, testPR(311)))
 	other := changeRepo("bare_pr_other")
-	send(t, s, mergeEvent(flowTask(t, s, pool, "implement", StateDeveloping, false).ID, repoPR(other, 5)))
-	x := flowTask(t, s, pool, "implement", StateDeveloping, false)
+	send(t, s, mergeEvent(changesFlowTask(t, s, "implement", StateDeveloping, false).ID, repoPR(other, 5)))
+	x := changesFlowTask(t, s, "implement", StateDeveloping, false)
 	_, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateReviewing, By: "tester", Refs: &TaskRefs{PR: "302"}})
 	if !errors.Is(err, ErrInvalidChangeWrite) {
 		t.Fatalf("bare PR number with two repos in the project: err %v, want invalid_context", err)
@@ -76,13 +72,13 @@ func TestBarePRRefRefusedWithoutOneRepo(t *testing.T) {
 // with the bundle's PR, whether it closes before the deploy record lands or
 // after. A replayed record changes nothing.
 func TestBundleSiblingDeploysWithItsPR(t *testing.T) {
-	s, pool := searchTestStore(t)
-	bundle := flowTask(t, s, pool, "implement", StateDeveloping, false)
+	s := mysqlSchemaStore(t)
+	bundle := changesFlowTask(t, s, "implement", StateDeveloping, false)
 	setTitle(t, s, bundle.ID, "[bundle hk4844 B01] deploy reach")
 	pr := testPR(401)
 	send(t, s, mergeEvent(bundle.ID, pr))
 
-	early := flowTask(t, s, pool, "implement", StateReviewing, false)
+	early := changesFlowTask(t, s, "implement", StateReviewing, false)
 	linkUnderParent(t, s, early.ID, bundle.ID)
 	closeNoJob(t, s, early.ID)
 	key := "deploy/svc/20261105T070000Z"
@@ -94,7 +90,7 @@ func TestBundleSiblingDeploysWithItsPR(t *testing.T) {
 		t.Fatalf("sibling deploy rows %+v", rows)
 	}
 
-	late := flowTask(t, s, pool, "implement", StateReviewing, false)
+	late := changesFlowTask(t, s, "implement", StateReviewing, false)
 	linkUnderParent(t, s, late.ID, bundle.ID)
 	putDeploy(t, s, "deploy/svc/20261105T075000Z", "svc", "success", []string{pr})
 	closeNoJob(t, s, late.ID)
@@ -112,12 +108,12 @@ func TestBundleSiblingDeploysWithItsPR(t *testing.T) {
 // its PR down, so a child of an ordinary parent that closes with no PR of its
 // own stays merged when the parent's PR deploys.
 func TestEpicPRDoesNotDeliverChild(t *testing.T) {
-	s, pool := searchTestStore(t)
-	epic := flowTask(t, s, pool, "implement", StateDeveloping, false)
+	s := mysqlSchemaStore(t)
+	epic := changesFlowTask(t, s, "implement", StateDeveloping, false)
 	setTitle(t, s, epic.ID, "epic: deploy reach")
 	pr := testPR(402)
 	send(t, s, mergeEvent(epic.ID, pr))
-	child := flowTask(t, s, pool, "implement", StateReviewing, false)
+	child := changesFlowTask(t, s, "implement", StateReviewing, false)
 	linkUnderParent(t, s, child.ID, epic.ID)
 	closeNoJob(t, s, child.ID)
 	putDeploy(t, s, "deploy/svc/20261105T080000Z", "svc", "success", []string{pr})
@@ -135,6 +131,9 @@ func TestEpicPRDoesNotDeliverChild(t *testing.T) {
 // merged. A deploy that covers both PRs, finished
 // before the open link, does not move it. Once PR 2 is reconciled to merged,
 // settle-merged moves it, and a re-run changes nothing.
+//
+// PostgreSQL only, removed with slice 8 of hk 12353: MySQL has no deploy stage
+// for settle-merged to move the task through.
 func TestReconciledChangeSettlesHeldTask(t *testing.T) {
 	f := newDeployFixture(t, "reconcile", "prod")
 	held := flowTask(t, f.s, f.s.pool, "implement", StateBacklog, false)
@@ -201,12 +200,12 @@ func TestReconciledChangeSettlesHeldTask(t *testing.T) {
 // PR that delivered a child with no PR of its own rolls the child back too, as
 // it rolls back a task linked through its own refs.pr (propagateRevertTx).
 func TestBundleChildRevertReachesChild(t *testing.T) {
-	s, pool := searchTestStore(t)
-	bundle := flowTask(t, s, pool, "implement", StateDeveloping, false)
+	s := mysqlSchemaStore(t)
+	bundle := changesFlowTask(t, s, "implement", StateDeveloping, false)
 	setTitle(t, s, bundle.ID, "[bundle hk4844 B02] revert reach")
 	pr := testPR(411)
 	send(t, s, mergeEvent(bundle.ID, pr))
-	child := flowTask(t, s, pool, "implement", StateReviewing, false)
+	child := changesFlowTask(t, s, "implement", StateReviewing, false)
 	linkUnderParent(t, s, child.ID, bundle.ID)
 	closeNoJob(t, s, child.ID)
 	putDeploy(t, s, "deploy/svc/20261105T090000Z", "svc", "success", []string{pr})
@@ -223,9 +222,9 @@ func TestBundleChildRevertReachesChild(t *testing.T) {
 // exit that sets a project leaves the task there, so a bare PR number on that
 // transition resolves against the destination project's repo, not the old one.
 func TestTriageExitResolvesBarePRInDestinationProject(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	// experiment's PRs live in example/app (testPR).
-	send(t, s, mergeEvent(flowTask(t, s, pool, "implement", StateDeveloping, false).ID, testPR(421)))
+	send(t, s, mergeEvent(changesFlowTask(t, s, "implement", StateDeveloping, false).ID, testPR(421)))
 	// handoffkeep's PRs live in another repo.
 	dest := changeRepo("triage_dest")
 	destTask, err := s.CreateTask(t.Context(), Task{Lane: relaneLane(t, "flow"), Title: "dest", Kind: "implement", Priority: 5, CreatedBy: "tester", Project: projectPtr("handoffkeep")})
@@ -234,7 +233,7 @@ func TestTriageExitResolvesBarePRInDestinationProject(t *testing.T) {
 	}
 	send(t, s, TaskSourceEvent{Source: SourceMergewakeMerge, SourceRef: repoPR(dest, 7), TaskID: destTask.ID, MergeSHA: testSHA1})
 
-	x := flowTask(t, s, pool, "implement", StateTriage, false)
+	x := changesFlowTask(t, s, "implement", StateTriage, false)
 	if _, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateBacklog, By: "tester", Project: projectPtr("handoffkeep"), Refs: &TaskRefs{PR: "302"}}); err != nil {
 		t.Fatalf("triage exit with a bare PR number: %v", err)
 	}
@@ -246,9 +245,9 @@ func TestTriageExitResolvesBarePRInDestinationProject(t *testing.T) {
 // TestBarePRRefLongDigitsRefused needs a database: a run of more than nine
 // digits is refused, never stored as text.
 func TestBarePRRefLongDigitsRefused(t *testing.T) {
-	s, pool := searchTestStore(t)
-	send(t, s, mergeEvent(flowTask(t, s, pool, "implement", StateDeveloping, false).ID, testPR(431)))
-	x := flowTask(t, s, pool, "implement", StateDeveloping, false)
+	s := mysqlSchemaStore(t)
+	send(t, s, mergeEvent(changesFlowTask(t, s, "implement", StateDeveloping, false).ID, testPR(431)))
+	x := changesFlowTask(t, s, "implement", StateDeveloping, false)
 	_, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateReviewing, By: "tester", Refs: &TaskRefs{PR: "1234567890"}})
 	if !errors.Is(err, ErrInvalidChangeWrite) {
 		t.Fatalf("ten-digit PR number: err %v, want invalid_context", err)

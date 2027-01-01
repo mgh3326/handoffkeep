@@ -7,8 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/go-sql-driver/mysql"
 )
 
 // ticketBody is a body with the five ticket sections.
@@ -20,14 +19,26 @@ func intPtr(v int) *int { return &v }
 
 type intakeCounts struct{ tasks, relations, documents, sets int }
 
-func countIntakeTables(t *testing.T, pool *pgxpool.Pool) intakeCounts {
+func countIntakeTables(t *testing.T, s *Store) intakeCounts {
 	t.Helper()
 	var c intakeCounts
-	err := pool.QueryRow(t.Context(), `SELECT (SELECT count(*) FROM tasks), (SELECT count(*) FROM task_relations), (SELECT count(*) FROM documents), (SELECT count(*) FROM ticket_sets)`).Scan(&c.tasks, &c.relations, &c.documents, &c.sets)
+	err := s.db().QueryRow(t.Context(), `SELECT (SELECT count(*) FROM tasks), (SELECT count(*) FROM task_relations), (SELECT count(*) FROM documents), (SELECT count(*) FROM ticket_sets)`).Scan(&c.tasks, &c.relations, &c.documents, &c.sets)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return c
+}
+
+// agentsFlowTask is flowTask without linkage on MySQL: it files a task through
+// CreateTask and forces its state in SQL.
+func agentsFlowTask(t *testing.T, s *Store, kind, state string) Task {
+	t.Helper()
+	x, err := s.CreateTask(t.Context(), Task{Lane: relaneLane(t, "flow"), Title: "flow " + state, Kind: kind, Priority: 5, CreatedBy: "tester", Project: projectPtr(testProjectName)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state=? WHERE id=?`, state, x.ID)
+	return stateOf(t, s, x.ID)
 }
 
 func liveRelations(t *testing.T, s *Store, id int64) []TaskRelation {
@@ -40,7 +51,7 @@ func liveRelations(t *testing.T, s *Store, id int64) []TaskRelation {
 }
 
 func TestIntakeCreatesOnceAndAllowsUnsetKindOnlyInTriageOrDeclined(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	in := IntakeInput{Source: "dots", SourceRef: "issue-7/comment-3", Title: "follow up on the release notes", Body: "the body", CreatedBy: "tester"}
 	x, created, err := s.IntakeTask(ctx, in)
@@ -60,17 +71,21 @@ func TestIntakeCreatesOnceAndAllowsUnsetKindOnlyInTriageOrDeclined(t *testing.T)
 	if err != nil || created || again.ID != x.ID || again.Title != x.Title {
 		t.Fatalf("repeat created=%t err=%v task=%+v", created, err, again)
 	}
-	if c := countIntakeTables(t, pool); c.tasks != 1 || c.documents != 1 {
+	if c := countIntakeTables(t, s); c.tasks != 1 || c.documents != 1 {
 		t.Fatalf("repeat wrote rows: %+v", c)
 	}
 	// The unset kind is valid in triage only: the CHECK refuses it elsewhere.
-	_, err = pool.Exec(ctx, `UPDATE tasks SET state='backlog' WHERE id=$1`, x.ID)
-	var pg *pgconn.PgError
-	if !errors.As(err, &pg) || pg.Code != "23514" || pg.ConstraintName != "tasks_kind_check" {
+	// 3819 is MySQL's check-violation number; the message names the check.
+	kindCheck := func(err error) bool {
+		var me *mysql.MySQLError
+		return errors.As(err, &me) && me.Number == 3819 && strings.Contains(me.Message, "'tasks_kind_check'")
+	}
+	_, err = s.mysqlPool.ExecContext(ctx, `UPDATE tasks SET state='backlog' WHERE id=?`, x.ID)
+	if !kindCheck(err) {
 		t.Fatalf("kind '' outside triage err=%v, want tasks_kind_check", err)
 	}
-	_, err = pool.Exec(ctx, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES('l','t','','backlog','tester',now(),now(),now())`)
-	if !errors.As(err, &pg) || pg.ConstraintName != "tasks_kind_check" {
+	_, err = s.mysqlPool.ExecContext(ctx, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES('l','t','','backlog','tester',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`)
+	if !kindCheck(err) {
 		t.Fatalf("insert kind '' in backlog err=%v, want tasks_kind_check", err)
 	}
 	// tasks add keeps requiring a kind, and leaves source to intake.
@@ -93,23 +108,23 @@ func TestIntakeCreatesOnceAndAllowsUnsetKindOnlyInTriageOrDeclined(t *testing.T)
 			t.Errorf("%s: intake succeeded", name)
 		}
 	}
-	if c := countIntakeTables(t, pool); c.tasks != 1 {
+	if c := countIntakeTables(t, s); c.tasks != 1 {
 		t.Fatalf("refused intake wrote tasks: %+v", c)
 	}
 }
 
 func TestDiscussionLaneReservedForFlaggedServiceIntake(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	in := IntakeInput{Source: "chatgpt", SourceRef: "reserved-discussion", Title: "Reserved lane", CreatedBy: "tester", Lane: LaneDiscussion}
 	if err := CheckIntake(in); err != nil {
 		t.Fatalf("CheckIntake error=%v, want valid request shape before idempotency lookup", err)
 	}
-	before := countIntakeTables(t, pool)
+	before := countIntakeTables(t, s)
 	if _, created, err := s.IntakeServiceTask(ctx, MCPServiceDuet, in); !errors.Is(err, ErrDiscussionLaneReserved) || created {
 		t.Fatalf("unflagged service intake created=%v err=%v, want refusal", created, err)
 	}
-	if after := countIntakeTables(t, pool); after != before {
+	if after := countIntakeTables(t, s); after != before {
 		t.Fatalf("refused intake wrote rows: before=%+v after=%+v", before, after)
 	}
 	in.Discussion = true
@@ -134,7 +149,7 @@ func TestDiscussionLaneReservedForFlaggedServiceIntake(t *testing.T) {
 }
 
 func TestTriageGateOnIntakeTask(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	n := 0
 	intake := func(in IntakeInput) Task {
@@ -199,7 +214,7 @@ func TestTriageGateOnIntakeTask(t *testing.T) {
 		t.Fatal("set on a non-triage transition succeeded")
 	}
 	// A decline needs a reason; every decline sets triaged_at.
-	other := flowTask(t, s, pool, "implement", StateBacklog, false)
+	other := agentsFlowTask(t, s, "implement", StateBacklog)
 	for _, to := range []string{StateDropped, StateDuplicate} {
 		d := intake(IntakeInput{})
 		in := TransitionInput{To: to, By: "desk"}
@@ -243,7 +258,7 @@ func ticketSetFixture(ref string) TicketSetInput {
 }
 
 func TestTicketSetReplayReturnsLegacyDiscussionRows(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	legacy := ticketSetFixture("set-legacy-discussion")
 	created, wasCreated, err := s.EmitTicketSet(ctx, legacy)
@@ -255,12 +270,8 @@ func TestTicketSetReplayReturnsLegacyDiscussionRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE ticket_sets SET payload_sha256=$2 WHERE id=$1`, created.ID, hash); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET lane=$2 WHERE source=$1 AND (source_ref=$3 OR source_ref LIKE $4)`, legacy.Source, LaneDiscussion, legacy.SourceRef, legacy.SourceRef+"/%"); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE ticket_sets SET payload_sha256=? WHERE id=?`, hash, created.ID)
+	mysqlSetupExec(t, s, `UPDATE tasks SET lane=? WHERE source=? AND (source_ref=? OR source_ref LIKE ?)`, LaneDiscussion, legacy.Source, legacy.SourceRef, legacy.SourceRef+"/%")
 	replayed, wasCreated, err := s.EmitTicketSet(ctx, legacy)
 	if err != nil || wasCreated || replayed.ID != created.ID || replayed.ParentID != created.ParentID || len(replayed.Children) != len(created.Children) {
 		t.Fatalf("legacy ticket set replay=%+v created=%v err=%v, want recorded set %+v", replayed, wasCreated, err, created)
@@ -268,12 +279,12 @@ func TestTicketSetReplayReturnsLegacyDiscussionRows(t *testing.T) {
 }
 
 func TestTicketSetIsAtomicAndIdempotent(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	existing := flowTask(t, s, pool, "implement", StateBacklog, false)
+	existing := agentsFlowTask(t, s, "implement", StateBacklog)
 	in := ticketSetFixture("set-1")
 	in.Children = append(in.Children, Ticket{Ref: "c", Title: "third slice", Body: ticketBody("c"), BlockedBy: []TicketBlocker{{Ref: "b"}, {TaskID: existing.ID}}})
-	before := countIntakeTables(t, pool)
+	before := countIntakeTables(t, s)
 	set, created, err := s.EmitTicketSet(ctx, in)
 	if err != nil || !created {
 		t.Fatalf("emit created=%t err=%v", created, err)
@@ -281,7 +292,7 @@ func TestTicketSetIsAtomicAndIdempotent(t *testing.T) {
 	if len(set.Children) != 3 || set.ParentID < 1 {
 		t.Fatalf("set=%+v", set)
 	}
-	after := countIntakeTables(t, pool)
+	after := countIntakeTables(t, s)
 	if after.tasks-before.tasks != 4 || after.documents-before.documents != 4 || after.sets-before.sets != 1 || after.relations-before.relations != 3 {
 		t.Fatalf("emit wrote %+v -> %+v", before, after)
 	}
@@ -314,7 +325,7 @@ func TestTicketSetIsAtomicAndIdempotent(t *testing.T) {
 	if err != nil || created || again.ParentID != set.ParentID || fmt.Sprint(again.Children) != fmt.Sprint(set.Children) {
 		t.Fatalf("repeat created=%t err=%v set=%+v want %+v", created, err, again, set)
 	}
-	if c := countIntakeTables(t, pool); c != after {
+	if c := countIntakeTables(t, s); c != after {
 		t.Fatalf("repeat wrote %+v -> %+v", after, c)
 	}
 	// A changed payload is a conflict and changes nothing.
@@ -324,7 +335,7 @@ func TestTicketSetIsAtomicAndIdempotent(t *testing.T) {
 	if _, _, err := s.EmitTicketSet(ctx, changed); !errors.Is(err, ErrTicketSetConflict) {
 		t.Fatalf("changed payload err=%v, want ErrTicketSetConflict", err)
 	}
-	if c := countIntakeTables(t, pool); c != after {
+	if c := countIntakeTables(t, s); c != after {
 		t.Fatalf("conflict wrote %+v -> %+v", after, c)
 	}
 	if x := stateOf(t, s, ids["a"]); x.Title != "first slice set-1" {
@@ -376,7 +387,7 @@ func TestTicketSetIsAtomicAndIdempotent(t *testing.T) {
 		if _, _, err := s.EmitTicketSet(ctx, tc.in); !errors.Is(err, tc.want) {
 			t.Errorf("%s: err=%v, want %v", name, err, tc.want)
 		}
-		if c := countIntakeTables(t, pool); c != after {
+		if c := countIntakeTables(t, s); c != after {
 			t.Errorf("%s wrote %+v -> %+v", name, after, c)
 		}
 	}
@@ -396,7 +407,7 @@ func TestMissingTicketSections(t *testing.T) {
 }
 
 func TestTicketSetAcceptAndDeclineCascade(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	in := ticketSetFixture("accept")
 	in.Children[0].Priority, in.Children[0].Kind = 7, "verify"
@@ -472,7 +483,7 @@ func TestTicketSetAcceptAndDeclineCascade(t *testing.T) {
 }
 
 func TestTriageListShowsASetAsOneRow(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	single, _, err := s.IntakeTask(ctx, IntakeInput{Source: "dots", SourceRef: "one", Title: "lone intake item", CreatedBy: "tester"})
 	if err != nil {
@@ -519,7 +530,7 @@ func TestTriageListShowsASetAsOneRow(t *testing.T) {
 }
 
 func TestDuplicateCheckAtCreate(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	base := func(title string) Task {
 		return Task{Lane: "dup", Title: title, Kind: "fix", CreatedBy: "tester", Project: projectPtr(testProjectName)}
@@ -529,16 +540,14 @@ func TestDuplicateCheckAtCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A dropped task with the same title is not a candidate.
-	if _, err := pool.Exec(ctx, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES('dup','fix the login redirect loop','fix','dropped','tester',now(),now(),now())`); err != nil {
-		t.Fatal(err)
-	}
-	before := countIntakeTables(t, pool)
+	mysqlSetupExec(t, s, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES('dup','fix the login redirect loop','fix','dropped','tester',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`)
+	before := countIntakeTables(t, s)
 	_, err = s.CreateTaskChecked(ctx, base("Fix login redirect loop"), DuplicateCheck{})
 	var similar *SimilarTasksError
 	if !errors.As(err, &similar) || len(similar.Tasks) != 1 || similar.Tasks[0].ID != open.ID || similar.Tasks[0].Similarity < SimilarTaskThreshold {
 		t.Fatalf("similar create err=%v", err)
 	}
-	if c := countIntakeTables(t, pool); c != before {
+	if c := countIntakeTables(t, s); c != before {
 		t.Fatalf("refused create wrote %+v -> %+v", before, c)
 	}
 	linked, err := s.CreateTaskChecked(ctx, base("Fix login redirect loop"), DuplicateCheck{Link: open.ID})

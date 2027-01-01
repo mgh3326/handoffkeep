@@ -13,6 +13,8 @@ import (
 // deploys and deploy_changes rows, so these fixtures write those rows directly,
 // the way the removed writers did.
 
+// PostgreSQL only, removed with slice 8 of hk 12353: MySQL does not carry the
+// services, deploys and deploy_changes tables.
 func TestDeploysMigration(t *testing.T) {
 	s := schemaStore(t, "deploys_mig")
 	ctx := t.Context()

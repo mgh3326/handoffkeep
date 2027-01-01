@@ -147,7 +147,7 @@ type stateFixture struct {
 
 func newStateFixture(t *testing.T, name string) stateFixture {
 	t.Helper()
-	s := schemaStore(t, "change_state_"+name)
+	s := mysqlSchemaStore(t)
 	return stateFixture{s: s, ref: ChangeRef{Repo: "example/" + name, PR: 1}, base: time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)}
 }
 
@@ -180,27 +180,23 @@ func (f stateFixture) view(t *testing.T, opt ChangeReadOptions) ChangeView {
 func (f stateFixture) count(t *testing.T, query string, args ...any) int {
 	t.Helper()
 	var n int
-	if err := f.s.pool.QueryRow(t.Context(), query, args...).Scan(&n); err != nil {
+	if err := f.s.db().QueryRow(t.Context(), query, args...).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
 }
 
 func TestChangeStateMigration(t *testing.T) {
-	s := schemaStore(t, "change_state_mig")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	var version int
-	if err := s.pool.QueryRow(ctx, `SELECT max(version) FROM schema_version`).Scan(&version); err != nil || version != SchemaVersion {
-		t.Fatalf("max(version)=%d err=%v, want %d", version, err, SchemaVersion)
-	}
+	changesMySQLMigrated(t, s)
 	for _, table := range []string{"change_checks", "change_threads", "change_findings"} {
-		var found bool
-		if err := s.pool.QueryRow(ctx, `SELECT to_regclass(format('%I.%I', current_schema(), $1::text)) IS NOT NULL`, table).Scan(&found); err != nil || !found {
-			t.Fatalf("%s: found=%v err=%v", table, found, err)
+		if !changesMySQLTable(t, s, table) {
+			t.Fatalf("%s: not found", table)
 		}
 	}
 	var n int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='changes' AND column_name IN
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='changes' AND column_name IN
 ('draft','base_ref','title','author','state_observed_at','state_source','gate_state','gate_head','gate_reasons','gate_decided_at','gate_policy_revision','checks_observed_at','threads_observed_at')`).Scan(&n); err != nil || n != 13 {
 		t.Fatalf("changes columns: %d err=%v", n, err)
 	}
@@ -216,7 +212,7 @@ func TestChangeSectionStaleness(t *testing.T) {
 			t.Fatalf("first write: %+v", r)
 		}
 		var updated0 time.Time
-		if err := f.s.pool.QueryRow(ctx, `SELECT updated_at FROM changes WHERE id=(SELECT id FROM changes WHERE repo=$1 AND pr_number=$2)`, f.ref.Repo, f.ref.PR).Scan(&updated0); err != nil {
+		if err := f.s.db().QueryRow(ctx, `SELECT updated_at FROM changes WHERE id=(SELECT id FROM changes WHERE repo=? AND pr_number=?)`, f.ref.Repo, f.ref.PR).Scan(&updated0); err != nil {
 			t.Fatal(err)
 		}
 		equal := f.apply(t, ChangeBatch{State: ptr(validState(f.at(10)))})
@@ -224,7 +220,7 @@ func TestChangeSectionStaleness(t *testing.T) {
 			t.Fatalf("equal write: %+v", equal)
 		}
 		var updated1 time.Time
-		if err := f.s.pool.QueryRow(ctx, `SELECT updated_at FROM changes WHERE id=$1`, equal.ChangeID).Scan(&updated1); err != nil || !updated1.Equal(updated0) {
+		if err := f.s.db().QueryRow(ctx, `SELECT updated_at FROM changes WHERE id=?`, equal.ChangeID).Scan(&updated1); err != nil || !updated1.Equal(updated0) {
 			t.Fatalf("an equal write touched the row: %v -> %v (%v)", updated0, updated1, err)
 		}
 		old := validState(f.at(5))
@@ -304,7 +300,7 @@ func TestChangeSectionStaleness(t *testing.T) {
 		if got := f.apply(t, ChangeBatch{Findings: w(5, 2)}).Sections["findings"]; got.Applied || got.Reason != "stale" {
 			t.Fatalf("older: %+v", got)
 		}
-		if n := f.count(t, `SELECT count(*) FROM change_findings WHERE change_id=(SELECT id FROM changes WHERE repo=$1 AND pr_number=$2) AND pass=2`, f.ref.Repo, f.ref.PR); n != 0 {
+		if n := f.count(t, `SELECT count(*) FROM change_findings WHERE change_id=(SELECT id FROM changes WHERE repo=? AND pr_number=?) AND pass=2`, f.ref.Repo, f.ref.PR); n != 0 {
 			t.Fatalf("a stale findings write inserted %d rows", n)
 		}
 		if got := f.apply(t, ChangeBatch{Findings: w(20, 2)}).Sections["findings"]; !got.Applied {
@@ -359,16 +355,15 @@ func TestChangeChecksCompleteMarksGone(t *testing.T) {
 	// complete with an empty set marks all of that head gone; other heads keep theirs.
 	f.apply(t, ChangeBatch{Checks: &ChangeChecksWrite{HeadSHA: testSHA2, ObservedAt: f.at(5), Source: "poll", Checks: []ChangeCheckIn{{Name: "build", State: "queued"}}}})
 	f.apply(t, ChangeBatch{Checks: &ChangeChecksWrite{HeadSHA: testSHA1, ObservedAt: f.at(6), Source: "poll", Complete: true, Checks: []ChangeCheckIn{}}})
-	if n := f.count(t, `SELECT count(*) FROM change_checks WHERE head_sha=$1 AND NOT gone`, testSHA1); n != 0 {
+	if n := f.count(t, `SELECT count(*) FROM change_checks WHERE head_sha=? AND NOT gone`, testSHA1); n != 0 {
 		t.Fatalf("empty complete set left %d checks", n)
 	}
-	if n := f.count(t, `SELECT count(*) FROM change_checks WHERE head_sha=$1 AND NOT gone`, testSHA2); n != 1 {
+	if n := f.count(t, `SELECT count(*) FROM change_checks WHERE head_sha=? AND NOT gone`, testSHA2); n != 1 {
 		t.Fatalf("another head's checks were touched: %d", n)
 	}
 }
 
-// checkChunkedPollFreshness is the hk 7050 scenario both store dialects run:
-// the later chunks of an older chunked poll must still land the checks a
+// checkChunkedPollFreshness is the hk 7050 scenario: the later chunks of an older chunked poll must still land the checks a
 // newer partial write did not name, while every named check keeps its own
 // freshness and the watermark never moves back.
 func checkChunkedPollFreshness(t *testing.T, f stateFixture) {
@@ -496,7 +491,7 @@ func TestChangeChecksCompleteSetFloor(t *testing.T) {
 	checkCompleteSetFloor(t, newStateFixture(t, "completefloor"))
 }
 
-// checkCompleteSetFloor pins hk 7056 on both dialects: an older write cannot
+// checkCompleteSetFloor pins hk 7056: an older write cannot
 // insert a check that the head's newest complete set left out, while a newer
 // write, another head, and a complete set's own marking are unchanged.
 func checkCompleteSetFloor(t *testing.T, f stateFixture) {
@@ -632,8 +627,8 @@ func TestChangeBatchAtomic(t *testing.T) {
 	// too: a findings write whose head violates nothing in the validator but
 	// the reviews insert is forced to fail by a clashing check constraint.
 	g := f
-	g.ref.PR = 2 // a second PR in the same schema: a second schemaStore would clash on pg_trgm (hk 3196)
-	if _, err = g.s.pool.Exec(t.Context(), `ALTER TABLE change_findings ADD CONSTRAINT never CHECK(false)`); err != nil {
+	g.ref.PR = 2 // a second PR in the same database
+	if _, err = g.s.db().Exec(t.Context(), `ALTER TABLE change_findings ADD CONSTRAINT never_findings CHECK (FALSE)`); err != nil {
 		t.Fatal(err)
 	}
 	st := validState(g.at(1))
@@ -746,46 +741,36 @@ func TestChangeFindingsLinkReviews(t *testing.T) {
 		return ChangeBatch{Findings: &ChangeFindingsWrite{ReviewedHead: testSHA1, Round: 1, Pass: pass, Lens: "correctness", ObservedAt: f.at(min), Findings: fs}}
 	}
 	first := f.apply(t, w(1, 1, 2))
-	if n := f.count(t, `SELECT count(*) FROM reviews WHERE change_id=$1`, first.ChangeID); n != 1 {
+	if n := f.count(t, `SELECT count(*) FROM reviews WHERE change_id=?`, first.ChangeID); n != 1 {
 		t.Fatalf("reviews=%d", n)
 	}
 	var reviewID int64
 	var verdict *string
-	if err := f.s.pool.QueryRow(ctx, `SELECT id,verdict FROM reviews WHERE change_id=$1`, first.ChangeID).Scan(&reviewID, &verdict); err != nil || verdict != nil {
+	if err := f.s.db().QueryRow(ctx, `SELECT id,verdict FROM reviews WHERE change_id=?`, first.ChangeID).Scan(&reviewID, &verdict); err != nil || verdict != nil {
 		t.Fatalf("review: %v %v", verdict, err)
 	}
-	if n := f.count(t, `SELECT count(*) FROM change_findings WHERE review_id=$1`, reviewID); n != 2 {
+	if n := f.count(t, `SELECT count(*) FROM change_findings WHERE review_id=?`, reviewID); n != 2 {
 		t.Fatalf("findings linked to the review=%d", n)
 	}
 	// Append-only: the same pass again changes nothing; a longer list appends the new ordinals.
 	f.apply(t, w(2, 1, 2))
 	f.apply(t, w(3, 1, 3))
-	if n := f.count(t, `SELECT count(*) FROM change_findings WHERE review_id=$1`, reviewID); n != 3 {
+	if n := f.count(t, `SELECT count(*) FROM change_findings WHERE review_id=?`, reviewID); n != 3 {
 		t.Fatalf("findings after replay and growth=%d", n)
 	}
 	// A pass with no findings still creates its review row.
 	f.apply(t, w(4, 2, 0))
-	if n := f.count(t, `SELECT count(*) FROM reviews WHERE change_id=$1`, first.ChangeID); n != 2 {
+	if n := f.count(t, `SELECT count(*) FROM reviews WHERE change_id=?`, first.ChangeID); n != 2 {
 		t.Fatalf("reviews after an empty pass=%d", n)
 	}
 	// A review a task event wrote first is linked, not replaced.
-	tx, err := f.s.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rv := TaskEventReview{ReviewedHead: testSHA1, Round: 2, Pass: 1, Lens: "security", Verdict: "pass", Family: "openai"}
-	if err = insertReviewTx(ctx, tx, first.ChangeID, rv, time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	preID := f.count(t, `SELECT id FROM reviews WHERE change_id=$1 AND lens='security'`, first.ChangeID)
+	changesInsertReview(t, f.s, first.ChangeID, TaskEventReview{ReviewedHead: testSHA1, Round: 2, Pass: 1, Lens: "security", Verdict: "pass", Family: "openai"})
+	preID := f.count(t, `SELECT id FROM reviews WHERE change_id=? AND lens='security'`, first.ChangeID)
 	f.apply(t, ChangeBatch{Findings: &ChangeFindingsWrite{ReviewedHead: testSHA1, Round: 2, Pass: 1, Lens: "security", ObservedAt: f.at(5), Findings: []ChangeFindingIn{{ID: "g", Severity: "high"}}}})
-	if n := f.count(t, `SELECT count(*) FROM change_findings WHERE review_id=$1`, preID); n != 1 {
+	if n := f.count(t, `SELECT count(*) FROM change_findings WHERE review_id=?`, preID); n != 1 {
 		t.Fatalf("finding not linked to the existing review: %d", n)
 	}
-	if n := f.count(t, `SELECT count(*) FROM reviews WHERE change_id=$1 AND lens='security' AND verdict='pass' AND family='openai'`, first.ChangeID); n != 1 {
+	if n := f.count(t, `SELECT count(*) FROM reviews WHERE change_id=? AND lens='security' AND verdict='pass' AND family='openai'`, first.ChangeID); n != 1 {
 		t.Fatal("a findings write altered the task event's review")
 	}
 }
@@ -796,35 +781,21 @@ func TestInsertReviewFillsBareRow(t *testing.T) {
 	f := newStateFixture(t, "bare")
 	ctx := t.Context()
 	res := f.apply(t, ChangeBatch{Findings: &ChangeFindingsWrite{ReviewedHead: testSHA1, Round: 1, Pass: 1, Lens: "correctness", ObservedAt: f.at(1)}})
-	insert := func(rv TaskEventReview) {
-		t.Helper()
-		tx, err := f.s.pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(ctx)
-		if err = insertReviewTx(ctx, tx, res.ChangeID, rv, time.Now().UTC()); err != nil {
-			t.Fatal(err)
-		}
-		if err = tx.Commit(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
 	key := TaskEventReview{ReviewedHead: testSHA1, Round: 1, Pass: 1, Lens: "correctness"}
 	first := key
 	first.Verdict, first.Family = "changes_requested", "anthropic"
-	insert(first)
+	changesInsertReview(t, f.s, res.ChangeID, first)
 	second := key
 	second.Verdict, second.Family = "pass", "openai"
-	insert(second)
+	changesInsertReview(t, f.s, res.ChangeID, second)
 	var verdict, family string
-	if err := f.s.pool.QueryRow(ctx, `SELECT verdict,family FROM reviews WHERE change_id=$1`, res.ChangeID).Scan(&verdict, &family); err != nil {
+	if err := f.s.db().QueryRow(ctx, `SELECT verdict,family FROM reviews WHERE change_id=?`, res.ChangeID).Scan(&verdict, &family); err != nil {
 		t.Fatal(err)
 	}
 	if verdict != "changes_requested" || family != "anthropic" {
 		t.Fatalf("review=%s/%s: the first report must win", verdict, family)
 	}
-	if n := f.count(t, `SELECT count(*) FROM reviews WHERE change_id=$1`, res.ChangeID); n != 1 {
+	if n := f.count(t, `SELECT count(*) FROM reviews WHERE change_id=?`, res.ChangeID); n != 1 {
 		t.Fatalf("reviews=%d", n)
 	}
 }

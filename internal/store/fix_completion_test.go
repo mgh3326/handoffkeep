@@ -10,9 +10,9 @@ import (
 // work — an operator action, another change — closes as completed on closure
 // evidence when it has no implements change of its own in flight or merged.
 func TestFixCompletedWithoutOwnChange(t *testing.T) {
-	s := schemaStore(t, "fix_complete")
+	s := mysqlSchemaStore(t)
 	for _, from := range []string{StateBacklog, StateUnstarted, StateResearching, StateDeveloping, StateReviewing} {
-		x := flowTask(t, s, s.pool, "fix", from, true)
+		x := changesFlowTask(t, s, "fix", from, true)
 		got, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateCompleted, By: "tester", Evidence: "fixed by the YouTrack schema apply"})
 		if err != nil || got.State != StateCompleted {
 			t.Fatalf("%s -> completed: state=%s err=%v", from, got.State, err)
@@ -26,8 +26,8 @@ func TestFixCompletedWithoutOwnChange(t *testing.T) {
 // TestFixCompletedNeedsEvidence: the completed closure rules apply to fix
 // like every other kind — no evidence, no close.
 func TestFixCompletedNeedsEvidence(t *testing.T) {
-	s := schemaStore(t, "fix_complete_evidence")
-	x := flowTask(t, s, s.pool, "fix", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "fix", StateDeveloping, true)
 	if _, err := s.TransitionTaskWith(t.Context(), x.ID, TransitionInput{To: StateCompleted, By: "tester"}); !errors.Is(err, ErrClosureInvalid) {
 		t.Fatalf("completed without evidence: err=%v, want ErrClosureInvalid", err)
 	}
@@ -41,13 +41,13 @@ func TestFixCompletedNeedsEvidence(t *testing.T) {
 // leaves the merged change on record, so relanding takes a new PR. A closed
 // change delivered nothing and does not block.
 func TestFixCompletedWaitsForItsPR(t *testing.T) {
-	s := schemaStore(t, "fix_complete_pr")
+	s := mysqlSchemaStore(t)
 	complete := func(id int64) error {
 		_, err := s.TransitionTaskWith(t.Context(), id, TransitionInput{To: StateCompleted, By: "tester", Evidence: "https://example.com/result"})
 		return err
 	}
 
-	x := flowTask(t, s, s.pool, "fix", StateReviewing, true)
+	x := changesFlowTask(t, s, "fix", StateReviewing, true)
 	pr := testPR(7201)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: pr, TaskID: x.ID, PR: pr})
 	if err := complete(x.ID); !errors.Is(err, ErrTaskConflict) || !strings.Contains(err.Error(), "example/app#7201") {
@@ -86,10 +86,10 @@ func TestFixCompletedWaitsForItsPR(t *testing.T) {
 	}
 
 	// A fix whose PR closed unmerged has no live delivery and completes too.
-	y := flowTask(t, s, s.pool, "fix", StateDeveloping, true)
+	y := changesFlowTask(t, s, "fix", StateDeveloping, true)
 	closedPR := testPR(7202)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: closedPR, TaskID: y.ID, PR: closedPR})
-	if _, err := s.pool.Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=7202`); err != nil {
+	if _, err := s.db().Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=7202`); err != nil {
 		t.Fatal(err)
 	}
 	if err := complete(y.ID); err != nil {
@@ -101,8 +101,8 @@ func TestFixCompletedWaitsForItsPR(t *testing.T) {
 // merged/deployed path, so the fix guard does not hold it — a merged fix
 // task closes on evidence even while its change record shows merged.
 func TestFixMergedStillCompletes(t *testing.T) {
-	s := schemaStore(t, "fix_complete_merged")
-	x := flowTask(t, s, s.pool, "fix", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "fix", StateReviewing, true)
 	pr := testPR(7203)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: pr, TaskID: x.ID, PR: pr})
 	if got := send(t, s, mergeEvent(x.ID, pr)); got.Task.State != StateMerged {

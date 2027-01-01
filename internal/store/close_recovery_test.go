@@ -7,7 +7,7 @@ import (
 )
 
 // The pure tests below run without a database. The tests after them reach
-// Postgres through searchTestStore and run in CI.
+// MySQL through mysqlSchemaStore and run in CI.
 
 // TestSubTaskRollupCloseTarget (hk 4172): a parent's close target from its
 // sub-tasks. A completed sub-task never deploys, so it does not hold the
@@ -113,8 +113,8 @@ func driftEntry(c TaskDriftClass, id int64) (TaskDriftTask, bool) {
 // PR is held (its merge did not reach it) is found through change_tasks, names
 // the open PR that holds it, and is mechanical once that PR is closed.
 func TestDriftMergedPRFindsTheTaskThroughItsChange(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	first, second := testPR(9101), testPR(9102)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: first, TaskID: x.ID})
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: second, TaskID: x.ID})
@@ -134,7 +134,7 @@ func TestDriftMergedPRFindsTheTaskThroughItsChange(t *testing.T) {
 		t.Fatalf("held row %+v, want open_prs=[%s] and not mechanical", row, second)
 	}
 
-	if _, err := pool.Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=9102`); err != nil {
+	if _, err := s.db().Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=9102`); err != nil {
 		t.Fatal(err)
 	}
 	row, ok = driftEntry(driftAt(t, s, time.Now().UTC(), DriftDefaultMergedDays).MergedPRNotMerged, x.ID)
@@ -146,8 +146,8 @@ func TestDriftMergedPRFindsTheTaskThroughItsChange(t *testing.T) {
 // TestDriftMergedPRSkipsAnUnrelandedRevert (hk 4172): a revert holds the task
 // until it is relanded, so the merged-PR class does not name it.
 func TestDriftMergedPRSkipsAnUnrelandedRevert(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := changesFlowTask(t, s, "implement", StateDeveloping, true)
 	piece := testPR(9201)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: piece, TaskID: x.ID})
 	if res := send(t, s, mergeEvent(x.ID, piece)); !res.Applied {
@@ -165,10 +165,10 @@ func TestDriftMergedPRSkipsAnUnrelandedRevert(t *testing.T) {
 // nothing holds it, so the hygiene job may apply the close. A decide parent
 // whose only sub-tasks completed (a completed target) is covered the same way.
 func TestDriftAutoCloseHeldNamesTheStrandedParent(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 
-	parent := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	child := flowTask(t, s, pool, "implement", StateReviewing, true)
+	parent := changesFlowTask(t, s, "implement", StateDeveloping, true)
+	child := changesFlowTask(t, s, "implement", StateReviewing, true)
 	setParent(t, s, child, parent)
 	open := testPR(9301)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: open, TaskID: parent.ID})
@@ -179,7 +179,7 @@ func TestDriftAutoCloseHeldNamesTheStrandedParent(t *testing.T) {
 	if !ok || len(row.OpenPRs) != 1 || row.OpenPRs[0] != open || row.Mechanical {
 		t.Fatalf("held parent row %+v listed=%t, want open_prs=[%s] and not mechanical", row, ok, open)
 	}
-	if _, err := pool.Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=9301`); err != nil {
+	if _, err := s.db().Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=9301`); err != nil {
 		t.Fatal(err)
 	}
 	row, ok = driftEntry(driftAt(t, s, time.Now().UTC(), DriftDefaultMergedDays).AutoCloseHeld, parent.ID)
@@ -188,15 +188,13 @@ func TestDriftAutoCloseHeldNamesTheStrandedParent(t *testing.T) {
 	}
 
 	// A decide parent whose only sub-task completed: its target is completed.
-	decide := flowTask(t, s, pool, "decide", StateResearching, true)
-	done := flowTask(t, s, pool, "decide", StateReviewing, true)
+	decide := changesFlowTask(t, s, "decide", StateResearching, true)
+	done := changesFlowTask(t, s, "decide", StateReviewing, true)
 	setParent(t, s, done, decide)
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET state='completed' WHERE id=$1`, done.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state='completed' WHERE id=?`, done.ID)
 	decidePR := testPR(9303)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: decidePR, TaskID: decide.ID})
-	if _, err := pool.Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=9303`); err != nil {
+	if _, err := s.db().Exec(t.Context(), `UPDATE changes SET state='closed' WHERE repo='example/app' AND pr_number=9303`); err != nil {
 		t.Fatal(err)
 	}
 	rep := driftAt(t, s, time.Now().UTC(), DriftDefaultMergedDays)
@@ -209,15 +207,13 @@ func TestDriftAutoCloseHeldNamesTheStrandedParent(t *testing.T) {
 // merged on a sub-task's merge is moved on to deployed when that sub-task
 // deploys. A completed sub-task does not hold it back.
 func TestMergedParentDeploysWhenASubTaskDeploys(t *testing.T) {
-	s, pool := searchTestStore(t)
-	parent := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	delivered := flowTask(t, s, pool, "implement", StateReviewing, true)
-	finished := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	parent := changesFlowTask(t, s, "implement", StateDeveloping, true)
+	delivered := changesFlowTask(t, s, "implement", StateReviewing, true)
+	finished := changesFlowTask(t, s, "implement", StateReviewing, true)
 	setParent(t, s, delivered, parent)
 	setParent(t, s, finished, parent)
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET state='completed' WHERE id=$1`, finished.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state='completed' WHERE id=?`, finished.ID)
 	pr := testPR(9401)
 	if res := send(t, s, mergeEvent(delivered.ID, pr)); !res.Applied {
 		t.Fatalf("sub-task merge %+v", res)
@@ -239,15 +235,13 @@ func TestMergedParentDeploysWhenASubTaskDeploys(t *testing.T) {
 // of its own adopts the PR a merge names, but the adoption does not deploy it
 // past a sub-task that is merged and not yet deployed.
 func TestAdoptedPRDoesNotDeployPastASubTask(t *testing.T) {
-	s, pool := searchTestStore(t)
-	parent := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	delivered := flowTask(t, s, pool, "implement", StateReviewing, true)
-	finished := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	parent := changesFlowTask(t, s, "implement", StateDeveloping, true)
+	delivered := changesFlowTask(t, s, "implement", StateReviewing, true)
+	finished := changesFlowTask(t, s, "implement", StateReviewing, true)
 	setParent(t, s, delivered, parent)
 	setParent(t, s, finished, parent)
-	if _, err := pool.Exec(t.Context(), `UPDATE tasks SET state='completed' WHERE id=$1`, finished.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state='completed' WHERE id=?`, finished.ID)
 	if res := send(t, s, mergeEvent(delivered.ID, testPR(9501))); !res.Applied {
 		t.Fatalf("sub-task merge %+v", res)
 	}
@@ -270,9 +264,9 @@ func TestAdoptedPRDoesNotDeployPastASubTask(t *testing.T) {
 // parent is held while a sub-task is open, and records no PR on the parent.
 // When the sub-task closes the parent, the parent adopts the held PR.
 func TestHeldParentAdoptsThePRWhenItsChildClosesIt(t *testing.T) {
-	s, pool := searchTestStore(t)
-	parent := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	child := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	parent := changesFlowTask(t, s, "implement", StateDeveloping, true)
+	child := changesFlowTask(t, s, "implement", StateReviewing, true)
 	setParent(t, s, child, parent)
 	own := testPR(9601)
 	if res := send(t, s, mergeEvent(parent.ID, own)); res.Applied {
@@ -295,9 +289,9 @@ func TestHeldParentAdoptsThePRWhenItsChildClosesIt(t *testing.T) {
 // but is not a held merge. When the task later leaves triage and an automatic
 // close moves it to merged, it does not adopt that refused PR.
 func TestRefusedMergeIsNotAdopted(t *testing.T) {
-	s, pool := searchTestStore(t)
-	parent := flowTask(t, s, pool, "implement", StateTriage, true)
-	child := flowTask(t, s, pool, "implement", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	parent := changesFlowTask(t, s, "implement", StateTriage, true)
+	child := changesFlowTask(t, s, "implement", StateReviewing, true)
 	setParent(t, s, child, parent)
 	if res := send(t, s, mergeEvent(parent.ID, testPR(9701))); res.Applied {
 		t.Fatalf("merge applied in triage: %+v", res)

@@ -32,7 +32,7 @@ func TestDeployServiceValidation(t *testing.T) {
 }
 
 func TestDeployServicesMigrationAndCRUD(t *testing.T) {
-	s := schemaStore(t, "deploy_services")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	xs, err := s.ListDeployServices(ctx)
 	if err != nil {
@@ -52,7 +52,7 @@ func TestDeployServicesMigrationAndCRUD(t *testing.T) {
 		t.Fatalf("aliases=%v", xs[4].RecordPrefixes)
 	}
 	var recorded bool
-	if err = s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE id='20261107-deploy-services')`).Scan(&recorded); err != nil || !recorded {
+	if err = s.db().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE id='20261117-mysql-changes')`).Scan(&recorded); err != nil || !recorded {
 		t.Fatalf("migration recorded=%v err=%v", recorded, err)
 	}
 	x, err := s.PutDeployService(ctx, DeployService{Name: "zzz", Repo: "owner/repo", RecordPrefixes: []string{"deploy/zzz/"}})
