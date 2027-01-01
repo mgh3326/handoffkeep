@@ -374,12 +374,21 @@ func storeShardCommandProblems(j tierJob) []string {
 					continue
 				}
 				goTest = true
+				if !strings.Contains(trimmed, `-run "$RUN_REGEX"`) {
+					out = append(out, `store shard go test must expand $RUN_REGEX in double quotes: -run "$RUN_REGEX"`)
+				}
 				var args []string
-				for _, token := range tokens[i+2:] {
-					if token == "|" || token == "||" || token == "&&" || token == ";" || strings.HasPrefix(token, "2>") || strings.HasPrefix(token, ">") {
+				for j := i + 2; j < len(tokens); {
+					token := tokens[j]
+					if token == "|" || token == "||" || token == "&&" || token == "&" || token == ";" {
 						break
 					}
+					if next := redirectionEnd(tokens, j); next > j {
+						j = next
+						continue
+					}
 					args = append(args, token)
+					j++
 				}
 				if !slices.Equal(args, want) {
 					out = append(out, fmt.Sprintf("store shard go test must use exactly %q, got %q", want, args))
@@ -470,19 +479,55 @@ func TestStoreCoverageRejectsExcludedShard(t *testing.T) {
 	}
 }
 
+// redirectionEnd returns the next token index after a shell redirection at j,
+// or j when tokens[j] is an ordinary argument. A standalone operator consumes
+// its target token; attached forms such as 2>&1 consume only themselves.
+func redirectionEnd(tokens []string, j int) int {
+	token := tokens[j]
+	i := 0
+	for i < len(token) && token[i] >= '0' && token[i] <= '9' {
+		i++
+	}
+	rest := token[i:]
+	switch {
+	case strings.HasPrefix(rest, "&>>"):
+		rest = rest[3:]
+	case strings.HasPrefix(rest, "&>"):
+		rest = rest[2:]
+	case strings.HasPrefix(rest, ">>"):
+		rest = rest[2:]
+	case strings.HasPrefix(rest, ">"), strings.HasPrefix(rest, "<"):
+		rest = rest[1:]
+	default:
+		return j
+	}
+	if rest == "" {
+		return j + 2
+	}
+	return j + 1
+}
+
 func TestStoreCoverageRejectsGoTestFilter(t *testing.T) {
 	src := string(readWorkflow(t, "ci.yml"))
 	needle := `go test -p 2 -tags=mysql -v -timeout 30m -run "$RUN_REGEX" ./internal/store 2>&1`
 	if strings.Count(src, needle) != 1 {
 		t.Fatalf("expected one store shard go test line, found %d", strings.Count(src, needle))
 	}
-	mutated := strings.Replace(src, needle, `go test -p 2 -tags=mysql -v -timeout 30m -run "$RUN_REGEX" -skip '^TestMySQL' ./internal/store 2>&1`, 1)
-	var wf tierWorkflow
-	if err := yaml.Unmarshal([]byte(mutated), &wf); err != nil {
-		t.Fatal(err)
-	}
-	if problems := storeShardCommandProblems(wf.Jobs["mysql-store-shard"]); len(problems) == 0 {
-		t.Fatal("a -skip filter behind go test was accepted")
+	for _, tc := range []struct{ name, replacement string }{
+		{"skip-before-package", `go test -p 2 -tags=mysql -v -timeout 30m -run "$RUN_REGEX" -skip '^TestMySQL' ./internal/store 2>&1`},
+		{"skip-after-redirection", `go test -p 2 -tags=mysql -v -timeout 30m -run "$RUN_REGEX" ./internal/store 2>&1 -skip '^TestMySQL'`},
+		{"single-quoted-run-regex", `go test -p 2 -tags=mysql -v -timeout 30m -run '$RUN_REGEX' ./internal/store 2>&1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mutated := strings.Replace(src, needle, tc.replacement, 1)
+			var wf tierWorkflow
+			if err := yaml.Unmarshal([]byte(mutated), &wf); err != nil {
+				t.Fatal(err)
+			}
+			if problems := storeShardCommandProblems(wf.Jobs["mysql-store-shard"]); len(problems) == 0 {
+				t.Fatalf("%s was accepted", tc.name)
+			}
+		})
 	}
 }
 

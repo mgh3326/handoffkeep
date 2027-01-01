@@ -421,6 +421,16 @@ func TestMySQLDatabaseDiscardChangedDefault(t *testing.T) {
 }
 
 func TestSplitNextID(t *testing.T) {
+	fresh := "CREATE TABLE `t` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  `c` varchar(80) NOT NULL DEFAULT ' AUTO_INCREMENT=9'\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+	after := "CREATE TABLE `t` (\n  `id` bigint NOT NULL AUTO_INCREMENT,\n  `c` varchar(80) NOT NULL DEFAULT ' AUTO_INCREMENT=9'\n) ENGINE=InnoDB AUTO_INCREMENT=2 DEFAULT CHARSET=utf8mb4"
+	gotFresh, freshNext := splitNextID(fresh)
+	gotAfter, afterNext := splitNextID(after)
+	if freshNext != "" || afterNext != "AUTO_INCREMENT=2" {
+		t.Fatalf("fresh next = %q, after next = %q", freshNext, afterNext)
+	}
+	if gotFresh != gotAfter {
+		t.Fatalf("absent vs present AUTO_INCREMENT normalized differently:\nfresh: %q\nafter: %q", gotFresh, gotAfter)
+	}
 	ddl := "CREATE TABLE `t` (\n  `c` varchar(80) NOT NULL DEFAULT ' AUTO_INCREMENT=9'\n) ENGINE=InnoDB AUTO_INCREMENT=12 DEFAULT CHARSET=utf8mb4"
 	got, next := splitNextID(ddl)
 	if next != "AUTO_INCREMENT=12" {
