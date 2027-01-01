@@ -126,6 +126,19 @@ func (m materialServer) assertNothingWritten(t *testing.T) {
 	}
 }
 
+// addUpload records an upload of sha in the given state with its ticket's
+// expiry. A pending row is created as it is; the other states are set after.
+func (m materialServer) addUpload(t *testing.T, id, sha, status, reason string, expiresAt time.Time) {
+	t.Helper()
+	now := time.Now().UTC()
+	if err := m.st.CreateAttachmentUpload(t.Context(), store.AttachmentUpload{ID: id, StagingKey: "staging/" + id, Name: "x", MIME: "text/plain", SizeBytes: 4, SHA256: sha, RefKind: "none", CreatedBy: "caller", CreatedAt: now, ExpiresAt: expiresAt, UpdatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if status != store.AttachmentUploadPending {
+		m.exec(t, "UPDATE attachment_uploads SET status=?, reason=? WHERE id=?", status, reason, id)
+	}
+}
+
 func research(shas ...string) map[string]any {
 	return map[string]any{"title": "Research", "body": "Investigate", "work": "research", "needs": []string{"none"}, "attachments": shas}
 }
@@ -142,6 +155,18 @@ func TestDotsRequestMaterialRefusals(t *testing.T) {
 	if err := m.st.CreateAttachmentUpload(t.Context(), store.AttachmentUpload{ID: strings.Repeat("1", 32), StagingKey: "staging/x", Name: "x", MIME: "text/plain", SizeBytes: 4, SHA256: unfinished, RefKind: "none", CreatedBy: "caller", CreatedAt: now, ExpiresAt: now.Add(time.Hour), UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
+	// One upload per state, each sha its own reason; the ids are distinct.
+	refused := testSHA("refused")
+	m.addUpload(t, strings.Repeat("2", 32), refused, store.AttachmentUploadRefused, "content_mismatch", now.Add(time.Hour))
+	expired := testSHA("expired")
+	m.addUpload(t, strings.Repeat("3", 32), expired, store.AttachmentUploadPending, "", now.Add(-time.Hour))
+	expiredRefused := testSHA("expired and refused")
+	m.addUpload(t, strings.Repeat("4", 32), expiredRefused, store.AttachmentUploadRefused, store.AttachmentUploadReasonExpired, now.Add(-time.Hour))
+	completing := testSHA("completing")
+	m.addUpload(t, strings.Repeat("5", 32), completing, store.AttachmentUploadCompleting, "", now.Add(time.Hour))
+	beside := testSHA("valid beside a refused one")
+	m.addUpload(t, strings.Repeat("6", 32), beside, store.AttachmentUploadRefused, "content_mismatch", now.Add(time.Hour))
+	m.addUpload(t, strings.Repeat("7", 32), beside, store.AttachmentUploadPending, "", now.Add(time.Hour))
 	archived := m.file(t, "archived")
 	m.exec(t, "UPDATE attachments SET archived_at=?, archive_location='drive:archived' WHERE sha256=?", now, archived)
 	cold := m.file(t, "cold")
@@ -165,6 +190,11 @@ func TestDotsRequestMaterialRefusals(t *testing.T) {
 		{"unknown", research(good, unknown), []string{"--attachment " + unknown + ": hk에 없는"}},
 		{"unknown in the body", bodyUnknown, []string{"본문의 sha256 " + unknown + ": hk에 없는"}},
 		{"unfinished", research(unfinished), []string{unfinished + ": 업로드가 끝나지 않았습니다"}},
+		{"refused", research(refused), []string{refused + ": 업로드가 거절되어 hk에 없는 첨부입니다"}},
+		{"expired pending", research(expired), []string{expired + ": 업로드 기한이 지나 hk에 없는 첨부입니다"}},
+		{"expired and refused", research(expiredRefused), []string{expiredRefused + ": 업로드 기한이 지나 hk에 없는 첨부입니다"}},
+		{"completing", research(completing), []string{completing + ": 업로드가 끝나지 않았습니다"}},
+		{"valid beside a refused one", research(beside), []string{beside + ": 업로드가 끝나지 않았습니다"}},
 		{"archived", research(archived), []string{archived + ": Drive 보관"}},
 		{"only in the archive", research(cold), []string{cold + ": Drive 보관"}},
 		{"absent from the store", research(good, absent), []string{absent + ": 파일 저장소에 파일이 없습니다"}},

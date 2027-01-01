@@ -81,26 +81,24 @@ func TestEmitTicketSetRefusesReservedDotsSourceRef(t *testing.T) {
 }
 
 func TestIntakeTaskRefusesExistingReservedDotsSourceRef(t *testing.T) {
-	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
-		request := reservedDotsRequest(t, s)
-		in := IntakeInput{Source: request.Source, SourceRef: request.SourceRef, Title: "Reserved reference", CreatedBy: "tester"}
-		const want = "invalid_context: source ref reserved for dots requests"
-		if _, _, err := s.IntakeTask(t.Context(), in); !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != want {
-			t.Fatalf("IntakeTask error = %v, want %q", err, want)
-		}
-	})
+	s := mysqlSchemaStore(t)
+	request := reservedDotsRequest(t, s)
+	in := IntakeInput{Source: request.Source, SourceRef: request.SourceRef, Title: "Reserved reference", CreatedBy: "tester"}
+	const want = "invalid_context: source ref reserved for dots requests"
+	if _, _, err := s.IntakeTask(t.Context(), in); !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != want {
+		t.Fatalf("IntakeTask error = %v, want %q", err, want)
+	}
 }
 
 func TestIntakeTicketSetRefusesExistingReservedDotsSourceRef(t *testing.T) {
-	forEachDotsNoteDialect(t, func(t *testing.T, s *Store) {
-		request := reservedDotsRequest(t, s)
-		in := ticketSetFixture(request.SourceRef)
-		in.Source = request.Source
-		const want = "invalid_context: source ref reserved for dots requests"
-		if _, _, err := s.EmitTicketSet(t.Context(), in); !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != want {
-			t.Fatalf("EmitTicketSet error = %v, want %q", err, want)
-		}
-	})
+	s := mysqlSchemaStore(t)
+	request := reservedDotsRequest(t, s)
+	in := ticketSetFixture(request.SourceRef)
+	in.Source = request.Source
+	const want = "invalid_context: source ref reserved for dots requests"
+	if _, _, err := s.EmitTicketSet(t.Context(), in); !errors.Is(err, ErrDotsRequestInvalid) || err.Error() != want {
+		t.Fatalf("EmitTicketSet error = %v, want %q", err, want)
+	}
 }
 
 func reservedDotsRequest(t *testing.T, s *Store) Task {

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -11,7 +12,7 @@ import (
 )
 
 func TestDotsReplyAtomicAndIdempotent(t *testing.T) {
-	s := schemaStore(t, "dots_reply")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate", RequesterLane: "requester"})
 	if err != nil {
@@ -20,9 +21,7 @@ func TestDotsReplyAtomicAndIdempotent(t *testing.T) {
 	started, _ := startDotsRun(t, s, task.ID, "start")
 	// A triage task cannot be completed: the refusal happens after the reply
 	// and result were tentatively written and must roll them all back.
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET state='triage' WHERE id=$1`, task.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state='triage' WHERE id=?`, task.ID)
 	in := DotsReplyInput{TaskID: task.ID, Kind: "RESULT", Body: "The answer", IdempotencyKey: "reply-1", RunToken: started.RunToken}
 	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in); err == nil {
 		t.Fatal("triage completion unexpectedly succeeded")
@@ -36,16 +35,14 @@ func TestDotsReplyAtomicAndIdempotent(t *testing.T) {
 		t.Fatalf("results=%v err=%v", results, err)
 	}
 	var documents int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM documents WHERE key LIKE 'dots/results/%'`).Scan(&documents); err != nil || documents != 0 {
+	if err := s.db().QueryRow(ctx, "SELECT count(*) FROM documents WHERE `key` LIKE 'dots/results/%'").Scan(&documents); err != nil || documents != 0 {
 		t.Fatalf("documents=%d err=%v", documents, err)
 	}
 	var notifications int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE target_lane='requester'`).Scan(&notifications); err != nil || notifications != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE target_lane='requester'`).Scan(&notifications); err != nil || notifications != 0 {
 		t.Fatalf("notifications=%d err=%v", notifications, err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET state='backlog' WHERE id=$1`, task.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state='backlog' WHERE id=?`, task.ID)
 	first, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in)
 	closed, found, getErr := s.GetTask(ctx, task.ID)
 	if err != nil || first.Duplicate || first.State != StateCompleted || getErr != nil || !found || closed.Refs.Closure == nil || closed.Refs.Closure.Evidence != "hk:doc "+first.DocumentKey {
@@ -67,7 +64,7 @@ func TestDotsReplyAtomicAndIdempotent(t *testing.T) {
 	if err != nil || len(results) != 1 || results[0].Source != "hk" || results[0].RoutedLane != "requester" || !strings.HasPrefix(results[0].DocumentKey, "dots/results/hk-") {
 		t.Fatalf("results=%v err=%v", results, err)
 	}
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE target_lane='requester'`).Scan(&notifications); err != nil || notifications != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE target_lane='requester'`).Scan(&notifications); err != nil || notifications != 1 {
 		t.Fatalf("notifications=%d err=%v", notifications, err)
 	}
 	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Too late?", IdempotencyKey: "new-question", RunToken: started.RunToken}); !errors.Is(err, ErrTaskConflict) {
@@ -84,7 +81,7 @@ func TestDotsReplyAtomicAndIdempotent(t *testing.T) {
 }
 
 func TestDotsReplyRejectsDocumentCollision(t *testing.T) {
-	s := schemaStore(t, "dots_doc_collision")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate"})
 	if err != nil {
@@ -114,7 +111,7 @@ func TestDotsReplyRejectsDocumentCollision(t *testing.T) {
 }
 
 func TestDotsStartConcurrentClaim(t *testing.T) {
-	s := schemaStore(t, "dots_claim")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate"})
 	if err != nil {
@@ -157,7 +154,7 @@ func TestDotsStartConcurrentClaim(t *testing.T) {
 }
 
 func TestDotsOperatorQuestionRollsBackAndRetries(t *testing.T) {
-	s := schemaStore(t, "dots_question")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate"})
 	if err != nil {
@@ -166,12 +163,7 @@ func TestDotsOperatorQuestionRollsBackAndRetries(t *testing.T) {
 	// START writes a dots_reply event, which the trigger below rejects, so the
 	// run starts before the trigger exists.
 	started, _ := startDotsRun(t, s, task.ID, "start")
-	_, err = s.pool.Exec(ctx, `CREATE FUNCTION reject_dots_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.source = 'dots-hk-chatgpt' THEN RAISE EXCEPTION 'injected failure'; END IF; RETURN NEW; END $$`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.pool.Exec(ctx, `CREATE TRIGGER reject_dots_event BEFORE INSERT ON task_events FOR EACH ROW EXECUTE FUNCTION reject_dots_event()`)
-	if err != nil {
+	if _, err := s.mysqlPool.ExecContext(ctx, `CREATE TRIGGER reject_dots_event BEFORE INSERT ON task_events FOR EACH ROW BEGIN IF NEW.source = 'dots-hk-chatgpt' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected failure'; END IF; END`); err != nil {
 		t.Fatal(err)
 	}
 	in := DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: "Which option?", AskOperator: true, IdempotencyKey: "question-1", RunToken: started.RunToken}
@@ -191,14 +183,14 @@ func TestDotsOperatorQuestionRollsBackAndRetries(t *testing.T) {
 		t.Fatalf("results=%v err=%v", results, err)
 	}
 	var documents int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM documents WHERE key LIKE 'dots/results/%'`).Scan(&documents); err != nil || documents != 0 {
+	if err := s.db().QueryRow(ctx, "SELECT count(*) FROM documents WHERE `key` LIKE 'dots/results/%'").Scan(&documents); err != nil || documents != 0 {
 		t.Fatalf("documents=%d err=%v", documents, err)
 	}
 	var notifications int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox`).Scan(&notifications); err != nil || notifications != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox`).Scan(&notifications); err != nil || notifications != 0 {
 		t.Fatalf("notifications=%d err=%v", notifications, err)
 	}
-	if _, err := s.pool.Exec(ctx, `DROP TRIGGER reject_dots_event ON task_events`); err != nil {
+	if _, err := s.mysqlPool.ExecContext(ctx, `DROP TRIGGER reject_dots_event`); err != nil {
 		t.Fatal(err)
 	}
 	first, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", in)
@@ -237,7 +229,7 @@ func TestDotsReplyStates(t *testing.T) {
 		{"RESULT", StateCompleted, false, 1, false},
 	} {
 		t.Run(tc.kind+map[bool]string{true: "_operator"}[tc.ask], func(t *testing.T) {
-			s := schemaStore(t, "dots_state")
+			s := mysqlSchemaStore(t)
 			task, err := s.CreateDotsRequest(t.Context(), "caller", DotsRequestInput{Title: "Research", Body: "Investigate"})
 			if err != nil {
 				t.Fatal(err)
@@ -267,7 +259,7 @@ func TestDotsReplyStates(t *testing.T) {
 }
 
 func TestDotsProgressRecordsPartialResult(t *testing.T) {
-	s := schemaStore(t, "dots_progress")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate", RequesterLane: "requester"})
 	if err != nil {
@@ -301,7 +293,7 @@ func TestDotsProgressRecordsPartialResult(t *testing.T) {
 	}
 	// PROGRESS is kept as a document and sends no lane event (operator decision 166).
 	var count int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE target_lane='requester'`).Scan(&count); err != nil || count != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE target_lane='requester'`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("notifications=%d err=%v", count, err)
 	}
 	if DotsKindRecorded("PROGRESS") {
@@ -312,7 +304,7 @@ func TestDotsProgressRecordsPartialResult(t *testing.T) {
 // An operator answer to a dots question clears the flag its Block request set,
 // so the run can still record its RESULT.
 func TestDotsOperatorAnswerLetsResultComplete(t *testing.T) {
-	s := schemaStore(t, "dots_answer_result")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate"})
 	if err != nil {
@@ -342,8 +334,12 @@ func TestDotsOperatorAnswerLetsResultComplete(t *testing.T) {
 	}
 }
 
+// The closed-PR answer below runs on a one-connection pool, so
+// AnswerDotsQuestion must release its transaction's connection before it reads
+// the returned task back.
 func TestAnswerDotsQuestion(t *testing.T) {
-	s := schemaStore(t, "dots_answer_q")
+	s := mysqlSchemaStore(t)
+	s.mysqlPool.SetMaxOpenConns(1)
 	ctx := t.Context()
 
 	// 1. Task with no open question and no open decision request -> ErrNoOpenDotsQuestion
@@ -374,9 +370,7 @@ func TestAnswerDotsQuestion(t *testing.T) {
 	}
 	prn := 95106
 	linkPRToTask(t, s, task.ID, prn)
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET state=$2 WHERE id=$1`, task.ID, StateReviewing); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET state=? WHERE id=?`, StateReviewing, task.ID)
 	applyClosedState(t, s, prn, time.Now().UTC())
 
 	// 3. Plain comment does NOT resolve it
@@ -393,10 +387,13 @@ func TestAnswerDotsQuestion(t *testing.T) {
 	}
 
 	// 4. AnswerDotsQuestion resolves request, clears awaiting_decision, records comment
-	answerRes, err := s.AnswerDotsQuestion(ctx, task.ID, "caller", DotsAnswerInput{Text: "proceed with option B"})
+	answerCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	answerRes, err := s.AnswerDotsQuestion(answerCtx, task.ID, "caller", DotsAnswerInput{Text: "proceed with option B"})
 	if err != nil {
 		t.Fatalf("AnswerDotsQuestion failed: %v", err)
 	}
+	s.mysqlPool.SetMaxOpenConns(mysqlMaxOpenConns)
 	if answerRes.Task.AwaitingDecision {
 		t.Fatalf("awaiting_decision should be false, got true")
 	}
@@ -446,9 +443,7 @@ func TestAnswerDotsQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Make decision request human-only / operator_direct
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET refs=jsonb_set(refs, '{decision_request,human_only}', 'true') WHERE id=$1`, opTask.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(refs,'$.decision_request.human_only',CAST('true' AS JSON)) WHERE id=?`, opTask.ID)
 	if _, err := s.AnswerDotsQuestion(ctx, opTask.ID, "caller", DotsAnswerInput{Text: "unauthorized"}); !errors.Is(err, ErrDecisionRequestHumanOnly) {
 		t.Fatalf("expected ErrDecisionRequestHumanOnly, got %v", err)
 	}
@@ -469,7 +464,7 @@ func TestAnswerDotsQuestion(t *testing.T) {
 // its dots_results row marks the question answered, and a question is answered
 // once.
 func TestAnswerDotsPlainQuestion(t *testing.T) {
-	s := schemaStore(t, "dots_answer_plain")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate", RequesterLane: "requester"})
 	if err != nil {
@@ -537,7 +532,7 @@ func TestAnswerDotsPlainQuestion(t *testing.T) {
 // the one it closes instead of silently leaving another open, and the target
 // is the reply id dots_inbox already exposes.
 func TestAnswerDotsMultipleOpenQuestions(t *testing.T) {
-	s := schemaStore(t, "dots_answer_multi")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate", RequesterLane: "requester"})
 	if err != nil {
@@ -572,6 +567,9 @@ func TestAnswerDotsMultipleOpenQuestions(t *testing.T) {
 // backfills the rows a closed decision request answered, and the plain path
 // refuses a second answer to an unbackfilled row whose body matches the
 // closed request.
+//
+// PostgreSQL only, removed with slice 8 of hk 12353: it runs the PostgreSQL
+// backfill migration, which MySQL has no counterpart for.
 func TestDotsQuestionAnswerBackfill(t *testing.T) {
 	s := schemaStore(t, "dots_answer_backfill")
 	ctx := t.Context()
@@ -631,7 +629,7 @@ func TestDotsQuestionAnswerBackfill(t *testing.T) {
 // came from, even when a later plain question repeats its text; a withdrawn
 // decision closes it too.
 func TestDotsDecisionClosesItsExactQuestion(t *testing.T) {
-	s := schemaStore(t, "dots_answer_link")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate", RequesterLane: "requester"})
 	if err != nil {
@@ -674,7 +672,7 @@ func TestDotsDecisionClosesItsExactQuestion(t *testing.T) {
 // Invariant (hk 5000): a targeted answer closes the plain question it names
 // even while a decision request is open; the decision is not resolved by it.
 func TestAnswerDotsTargetsPlainQuestionBesideDecision(t *testing.T) {
-	s := schemaStore(t, "dots_answer_beside")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate", RequesterLane: "requester"})
 	if err != nil {
@@ -719,6 +717,9 @@ func TestAnswerDotsTargetsPlainQuestionBesideDecision(t *testing.T) {
 
 // Invariant (hk 5000): the migration's body fallback closes the question the
 // closed decision came from, never a later repeat of the same text.
+//
+// PostgreSQL only, removed with slice 8 of hk 12353: it runs the PostgreSQL
+// backfill migration, which MySQL has no counterpart for.
 func TestDotsQuestionAnswerBackfillKeepsLaterRepeat(t *testing.T) {
 	s := schemaStore(t, "dots_answer_backfill_repeat")
 	ctx := t.Context()
@@ -779,6 +780,9 @@ func TestDotsQuestionAnswerBackfillKeepsLaterRepeat(t *testing.T) {
 // Invariant (hk 5000): the migration classifies every legacy QUESTION by the
 // reply's own record, so a question answered by an earlier decision cycle is
 // closed even when the task's current request has since been replaced.
+//
+// PostgreSQL only, removed with slice 8 of hk 12353: it runs the PostgreSQL
+// backfill migration, which MySQL has no counterpart for.
 func TestDotsQuestionAnswerBackfillEarlierCycle(t *testing.T) {
 	s := schemaStore(t, "dots_answer_backfill_cycles")
 	ctx := t.Context()
@@ -828,7 +832,7 @@ func TestDotsQuestionAnswerBackfillEarlierCycle(t *testing.T) {
 // two same-text questions keep their owners; the plain one stays answerable
 // while the decision's own question stays open in dots_inbox.
 func TestDotsQuestionAnswerBackfillClassifiesOwners(t *testing.T) {
-	s := schemaStore(t, "dots_answer_backfill_owners")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate", RequesterLane: "requester"})
 	if err != nil {
@@ -842,18 +846,10 @@ func TestDotsQuestionAnswerBackfillClassifiesOwners(t *testing.T) {
 	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: task.ID, Kind: "QUESTION", Body: body, IdempotencyKey: "plain", RunToken: started.RunToken}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE dots_results SET answered_at=NULL,answered_by=NULL,answer_comment_id=NULL,answer_text=NULL,ask_operator=NULL WHERE task_id=$1 AND kind='QUESTION'`, task.ID); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := applyDotsQuestionAnswerMigration(ctx, tx); err != nil {
-		tx.Rollback(ctx)
-		t.Fatal(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
+	mysqlSetupExec(t, s, `UPDATE dots_results SET answered_at=NULL,answered_by=NULL,answer_comment_id=NULL,answer_text=NULL,ask_operator=NULL WHERE task_id=? AND kind='QUESTION'`, task.ID)
+	if err := s.mysqlWriteTransaction(ctx, func(tx transaction) error {
+		return classifyDotsQuestionsFlowTx(ctx, tx, 0)
+	}); err != nil {
 		t.Fatal(err)
 	}
 	results, err := s.ListDotsResults(ctx, task.ID, "", 10)
@@ -883,7 +879,7 @@ func TestDotsQuestionAnswerBackfillClassifiesOwners(t *testing.T) {
 // ask_operator QUESTION, so a targeted answer can never resolve the new
 // request with text meant for the old question.
 func TestDotsSupersedeClosesTheOldQuestion(t *testing.T) {
-	s := schemaStore(t, "dots_answer_supersede")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate", RequesterLane: "requester", Options: []DecisionOption{{Key: "A", Label: "first"}}})
 	if err != nil {
@@ -923,10 +919,10 @@ func TestDotsSupersedeClosesTheOldQuestion(t *testing.T) {
 }
 
 // Invariant (hk 5000): a QUESTION row written by the previous release during
-// blue-green has no owner column. The answer and resolve paths classify the
-// task's rows with the payload-hash rule before using them.
+// blue-green has no owner column. The answer path classifies the task's rows
+// with the payload-hash rule before using them.
 func TestDotsQuestionClassifiedAtAnswerTime(t *testing.T) {
-	s := schemaStore(t, "dots_answer_bluegreen")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 
 	// A plain question written without the owner column stays answerable.
@@ -938,9 +934,7 @@ func TestDotsQuestionClassifiedAtAnswerTime(t *testing.T) {
 	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: plainTask.ID, Kind: "QUESTION", Body: "Which first?", IdempotencyKey: "plain", RunToken: plainStart.RunToken}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE dots_results SET ask_operator=NULL WHERE task_id=$1 AND kind='QUESTION'`, plainTask.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE dots_results SET ask_operator=NULL WHERE task_id=? AND kind='QUESTION'`, plainTask.ID)
 	res, err := s.AnswerDotsQuestion(ctx, plainTask.ID, "caller", DotsAnswerInput{Text: "the van", RequesterLane: "requester"})
 	if err != nil || res.Question == nil || res.Question.CommentID == 0 {
 		t.Fatalf("blue-green plain answer=%+v err=%v", res, err)
@@ -956,9 +950,7 @@ func TestDotsQuestionClassifiedAtAnswerTime(t *testing.T) {
 	if _, err := s.ReplyDots(ctx, "operator:test@example.com", "chatgpt", "dots", DotsReplyInput{TaskID: askTask.ID, Kind: "QUESTION", Body: "Needs the operator?", AskOperator: true, IdempotencyKey: "asked", RunToken: askStart.RunToken}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE dots_results SET ask_operator=NULL WHERE task_id=$1 AND kind='QUESTION'`, askTask.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE dots_results SET ask_operator=NULL WHERE task_id=? AND kind='QUESTION'`, askTask.ID)
 	res, err = s.AnswerDotsQuestion(ctx, askTask.ID, "caller", DotsAnswerInput{Text: "operator answer"})
 	if err != nil || res.Request == nil || res.Request.Status != DecisionRequestAnswered {
 		t.Fatalf("blue-green decision answer=%+v err=%v", res, err)
@@ -967,8 +959,17 @@ func TestDotsQuestionClassifiedAtAnswerTime(t *testing.T) {
 	if err != nil || replies[1].Answer == nil {
 		t.Fatalf("blue-green decision question=%+v err=%v", replies, err)
 	}
+}
 
-	// The console/MCP resolve path classifies too, so its question closes.
+// Invariant (hk 5000): the console/MCP resolve path classifies an unowned
+// QUESTION row too, so its question closes.
+//
+// PostgreSQL only, removed with slice 8 of hk 12353: on MySQL ResolveDecision
+// does not classify, because no previous release writes such a row there.
+func TestDotsQuestionClassifiedAtResolveTime(t *testing.T) {
+	s := schemaStore(t, "dots_resolve_bluegreen")
+	ctx := t.Context()
+
 	resolveTask, err := s.CreateDotsRequest(ctx, "caller", DotsRequestInput{Title: "Research", Body: "Investigate", RequesterLane: "requester"})
 	if err != nil {
 		t.Fatal(err)
@@ -985,7 +986,7 @@ func TestDotsQuestionClassifiedAtAnswerTime(t *testing.T) {
 	if _, err := s.ResolveDecisionRequest(ctx, resolveTask.ID, "operator:test@example.com", DecisionResolveInput{RequestID: request.ID, Kind: DecisionRequestAnswered, Option: "A", Text: "go ahead", Responder: "operator"}); err != nil {
 		t.Fatal(err)
 	}
-	replies, err = s.ListDotsReplies(ctx, resolveTask.ID)
+	replies, err := s.ListDotsReplies(ctx, resolveTask.ID)
 	if err != nil || replies[1].Answer == nil || replies[1].Answer.Text != "go ahead" {
 		t.Fatalf("blue-green resolved question=%+v err=%v", replies, err)
 	}
