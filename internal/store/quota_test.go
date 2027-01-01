@@ -251,6 +251,29 @@ func TestQuotaPostgresUpgrade(t *testing.T) {
 	}
 }
 
+// PostgreSQL only, removed with slice 8 of hk 12353: the prune there is the
+// function quota_prune_history(), and its flag must not outlive it inside a
+// larger transaction.
+func TestQuotaPostgresPruneFunction(t *testing.T) {
+	_, pool := searchTestStore(t)
+	ctx := context.Background()
+	var id int64
+	if err := pool.QueryRow(ctx, `INSERT INTO quota_observations(account_key,kind,window_key,measured_at,value) VALUES($1,'auto','',now(),'{}'::jsonb) RETURNING id`, quotaTestKey).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT quota_prune_history()`); err != nil {
+		t.Fatalf("retention prune in tx: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM quota_observations WHERE id=$1`, id); err == nil {
+		t.Fatal("retention prune flag leaked into the enclosing transaction")
+	}
+}
+
 func TestQuotaDedupe(t *testing.T) {
 	s := mysqlSchemaStore(t)
 	ctx := context.Background()
