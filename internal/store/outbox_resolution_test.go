@@ -5,13 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // hk 3295: every resolution path writes one outbox row in the transaction of
@@ -19,23 +18,24 @@ import (
 // received then applied. Each test names the invariant it pins.
 
 // failOutboxCommit makes every transaction that wrote a notification_outbox
-// row fail at COMMIT, after all its other writes: a deferred constraint
-// trigger raises when the transaction tries to commit. The state change and
-// the outbox row must roll back together; the returned func removes the
-// trigger so the same call can be retried.
-func failOutboxCommit(t *testing.T, pool *pgxpool.Pool) (undo func()) {
+// row fail at COMMIT, after all its other writes. MySQL has no deferred
+// trigger; a commit of synced rows updates sync_state last
+// (mysqlAllocateSync), so a trigger there raises when the transaction holds an
+// outbox row that was not there when the trigger was made. The state change and
+// the outbox row must roll back together; the returned func removes the trigger
+// so the same call can be retried.
+func failOutboxCommit(t *testing.T, s *Store) (undo func()) {
 	t.Helper()
 	ctx := context.Background()
-	for _, q := range []string{
-		`CREATE OR REPLACE FUNCTION hk_fail_outbox_commit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected commit failure'; END $$`,
-		`CREATE CONSTRAINT TRIGGER hk_fail_outbox_commit AFTER INSERT ON notification_outbox DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hk_fail_outbox_commit()`,
-	} {
-		if _, err := pool.Exec(ctx, q); err != nil {
-			t.Fatal(err)
-		}
+	var last int64
+	if err := s.db().QueryRow(ctx, `SELECT COALESCE(MAX(id),0) FROM notification_outbox`).Scan(&last); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db().Exec(ctx, fmt.Sprintf(`CREATE TRIGGER hk_fail_outbox_commit BEFORE UPDATE ON sync_state FOR EACH ROW BEGIN IF EXISTS(SELECT 1 FROM notification_outbox WHERE id > %d) THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected commit failure'; END IF; END`, last)); err != nil {
+		t.Fatal(err)
 	}
 	return func() {
-		if _, err := pool.Exec(ctx, `DROP TRIGGER hk_fail_outbox_commit ON notification_outbox`); err != nil {
+		if _, err := s.db().Exec(ctx, `DROP TRIGGER hk_fail_outbox_commit`); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -43,9 +43,9 @@ func failOutboxCommit(t *testing.T, pool *pgxpool.Pool) (undo func()) {
 
 // outboxByPrefix returns every outbox row, sent or not, whose event id starts
 // with prefix.
-func outboxByPrefix(t *testing.T, pool *pgxpool.Pool, prefix string) []NotificationOutbox {
+func outboxByPrefix(t *testing.T, s *Store, prefix string) []NotificationOutbox {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `SELECT `+notificationOutboxColumns+` FROM notification_outbox WHERE starts_with(event_id,$1) ORDER BY id`, prefix)
+	rows, err := s.db().Query(context.Background(), `SELECT `+notificationOutboxColumns+` FROM notification_outbox WHERE LEFT(event_id,CHAR_LENGTH(?))=? ORDER BY id`, prefix, prefix)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func outboxByPrefix(t *testing.T, pool *pgxpool.Pool, prefix string) []Notificat
 // writes nothing new, and a commit failure takes the notice and the
 // resolution back together.
 func TestResolveNoticeWithdrawnAndDefaultApplied(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	cases := []struct {
 		kind  string
@@ -87,11 +87,11 @@ func TestResolveNoticeWithdrawnAndDefaultApplied(t *testing.T) {
 		task := assistantTask(t, s, "in_progress")
 		request := assistantRecord(t, s, task.ID)
 
-		undo := failOutboxCommit(t, pool)
+		undo := failOutboxCommit(t, s)
 		if _, err := s.ResolveDecision(ctx, c.in(request)); err == nil {
 			t.Fatalf("%s: commit failure was not reported", c.kind)
 		}
-		if rows := outboxByPrefix(t, pool, "decision-answered-"+request.ID+"-"); len(rows) != 0 {
+		if rows := outboxByPrefix(t, s, "decision-answered-"+request.ID+"-"); len(rows) != 0 {
 			t.Fatalf("%s: rolled back resolution left %d notices", c.kind, len(rows))
 		}
 		live, _, _ := s.GetTask(ctx, task.ID)
@@ -104,7 +104,7 @@ func TestResolveNoticeWithdrawnAndDefaultApplied(t *testing.T) {
 		if err != nil || out.Request.Status != c.kind {
 			t.Fatalf("%s: out=%+v err=%v", c.kind, out, err)
 		}
-		rows := outboxByPrefix(t, pool, "decision-answered-"+request.ID+"-")
+		rows := outboxByPrefix(t, s, "decision-answered-"+request.ID+"-")
 		if len(rows) != 1 || rows[0].TargetLane != task.Lane || rows[0].EventID != decisionAnswerNoticeEventID(request.ID, out.ResolutionID) {
 			t.Fatalf("%s: rows=%+v", c.kind, rows)
 		}
@@ -114,7 +114,7 @@ func TestResolveNoticeWithdrawnAndDefaultApplied(t *testing.T) {
 		if _, err := s.ResolveDecision(ctx, c.in(request)); err != nil {
 			t.Fatalf("%s: replay err=%v", c.kind, err)
 		}
-		if rows := outboxByPrefix(t, pool, "decision-answered-"+request.ID+"-"); len(rows) != 1 {
+		if rows := outboxByPrefix(t, s, "decision-answered-"+request.ID+"-"); len(rows) != 1 {
 			t.Fatalf("%s: replay left %d notices", c.kind, len(rows))
 		}
 	}
@@ -123,17 +123,17 @@ func TestResolveNoticeWithdrawnAndDefaultApplied(t *testing.T) {
 // Invariant: the assistant resolve path notifies in its own transaction: a
 // commit failure leaves no notice and an open request, the retry writes one.
 func TestResolveAssistantNoticeRollsBack(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
 	in := DecisionAssistantResolveInput{RequestID: request.ID, Option: "A", Text: "x", EventKey: "assistant-rb-" + request.ID}
 
-	undo := failOutboxCommit(t, pool)
+	undo := failOutboxCommit(t, s)
 	if _, err := s.ResolveDecisionRequestAssistant(ctx, task.ID, "berry-mcp", in); err == nil {
 		t.Fatal("commit failure was not reported")
 	}
-	if rows := outboxByPrefix(t, pool, "decision-answered-"+request.ID+"-"); len(rows) != 0 {
+	if rows := outboxByPrefix(t, s, "decision-answered-"+request.ID+"-"); len(rows) != 0 {
 		t.Fatalf("rolled back resolve left %d notices", len(rows))
 	}
 	if live, _, _ := s.GetTask(ctx, task.ID); live.Refs.DecisionRequest.Status != DecisionRequestOpen {
@@ -143,7 +143,7 @@ func TestResolveAssistantNoticeRollsBack(t *testing.T) {
 	if _, err := s.ResolveDecisionRequestAssistant(ctx, task.ID, "berry-mcp", in); err != nil {
 		t.Fatal(err)
 	}
-	rows := outboxByPrefix(t, pool, "decision-answered-"+request.ID+"-")
+	rows := outboxByPrefix(t, s, "decision-answered-"+request.ID+"-")
 	if len(rows) != 1 || rows[0].TargetLane != task.Lane {
 		t.Fatalf("rows=%+v", rows)
 	}
@@ -154,7 +154,7 @@ func TestResolveAssistantNoticeRollsBack(t *testing.T) {
 // and a refused second deny write none, and a commit failure takes the notice
 // and the deny attempt back together.
 func TestDecisionDenyNotice(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	s.SetConsoleURL("https://console.example.test")
 	ctx := context.Background()
 	task := decisionTask(t, s, "in_progress")
@@ -168,16 +168,16 @@ func TestDecisionDenyNotice(t *testing.T) {
 	deny := func(key string) ResolveDecisionInput {
 		return ResolveDecisionInput{RequestID: request.ID, Kind: DecisionKindDeny, DeniesAttemptID: pending.AttemptID, Receipt: "relay was wrong", EventKey: key, Channel: DecisionChannelConsole, Actor: "operator:robin@example.com", Verified: true}
 	}
-	attempts := len(attemptsOf(t, pool, task.ID))
+	attempts := len(changesAttemptsOf(t, s, task.ID))
 
-	undo := failOutboxCommit(t, pool)
+	undo := failOutboxCommit(t, s)
 	if _, err := s.ResolveDecision(ctx, deny("deny-notice-1")); err == nil {
 		t.Fatal("commit failure was not reported")
 	}
-	if rows := outboxByPrefix(t, pool, "decision-denied-"+request.ID+"-"); len(rows) != 0 {
+	if rows := outboxByPrefix(t, s, "decision-denied-"+request.ID+"-"); len(rows) != 0 {
 		t.Fatalf("rolled back deny left %d notices", len(rows))
 	}
-	if n := len(attemptsOf(t, pool, task.ID)); n != attempts {
+	if n := len(changesAttemptsOf(t, s, task.ID)); n != attempts {
 		t.Fatalf("rolled back deny left attempts %d -> %d", attempts, n)
 	}
 	undo()
@@ -186,7 +186,7 @@ func TestDecisionDenyNotice(t *testing.T) {
 	if err != nil || out.Result != DecisionResultDenied {
 		t.Fatalf("deny: %+v %v", out, err)
 	}
-	rows := outboxByPrefix(t, pool, "decision-denied-"+request.ID+"-")
+	rows := outboxByPrefix(t, s, "decision-denied-"+request.ID+"-")
 	if len(rows) != 1 || rows[0].EventID != decisionDenyNoticeEventID(request.ID, out.AttemptID) || rows[0].Kind != OutboxKindDecisionDenied || rows[0].TargetLane != task.Lane {
 		t.Fatalf("rows=%+v", rows)
 	}
@@ -200,7 +200,7 @@ func TestDecisionDenyNotice(t *testing.T) {
 	if _, err := s.ResolveDecision(ctx, deny("deny-notice-2")); !errors.Is(err, ErrDecisionAttemptDenied) {
 		t.Fatalf("second deny err=%v", err)
 	}
-	if rows := outboxByPrefix(t, pool, "decision-denied-"+request.ID+"-"); len(rows) != 1 {
+	if rows := outboxByPrefix(t, s, "decision-denied-"+request.ID+"-"); len(rows) != 1 {
 		t.Fatalf("replay and refusal left %d notices", len(rows))
 	}
 }
@@ -211,7 +211,7 @@ func TestDecisionDenyNotice(t *testing.T) {
 // takes the answer and the notice back together, and a skipped item writes
 // none.
 func TestDispositionAnswerNotice(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	merged := time.Now().UTC().Add(-time.Hour)
 	item := func(lane, pr string) Task {
@@ -223,7 +223,7 @@ func TestDispositionAnswerNotice(t *testing.T) {
 		return x
 	}
 	gen := func(x Task) int64 {
-		g, err := dispositionGen(ctx, pool, x.ID)
+		g, err := changesDispositionGen(ctx, s, x.ID)
 		if err != nil || g < 1 {
 			t.Fatalf("gen=%d err=%v", g, err)
 		}
@@ -232,11 +232,11 @@ func TestDispositionAnswerNotice(t *testing.T) {
 
 	single := item("outbox-single", "1")
 	in := DispositionAnswerInput{ID: single.ID, Gen: gen(single), Key: "B", OperatorEmail: "robin@example.com", EventID: "web-disposition-" + strconv.FormatInt(single.ID, 10) + "-g1"}
-	undo := failOutboxCommit(t, pool)
+	undo := failOutboxCommit(t, s)
 	if _, err := s.AnswerDisposition(ctx, in); err == nil {
 		t.Fatal("commit failure was not reported")
 	}
-	if rows := outboxByPrefix(t, pool, in.EventID); len(rows) != 0 {
+	if rows := outboxByPrefix(t, s, in.EventID); len(rows) != 0 {
 		t.Fatalf("rolled back answer left %d notices", len(rows))
 	}
 	if live, _, _ := s.GetTask(ctx, single.ID); !live.AwaitingDecision || live.Refs.Disposition.Answer != nil {
@@ -251,14 +251,14 @@ func TestDispositionAnswerNotice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows := outboxByPrefix(t, pool, in.EventID)
+	rows := outboxByPrefix(t, s, in.EventID)
 	if len(rows) != 1 || rows[0].EventID != in.EventID || rows[0].Kind != OutboxKindDispositionAnswered || rows[0].TargetLane != "outbox-single" || rows[0].Text != wantText {
 		t.Fatalf("rows=%+v want text %q", rows, wantText)
 	}
 	if _, err := s.AnswerDisposition(ctx, in); !errors.Is(err, ErrTaskConflict) {
 		t.Fatalf("second answer err=%v", err)
 	}
-	if rows := outboxByPrefix(t, pool, in.EventID); len(rows) != 1 {
+	if rows := outboxByPrefix(t, s, in.EventID); len(rows) != 1 {
 		t.Fatalf("refused re-answer left %d notices", len(rows))
 	}
 
@@ -271,7 +271,7 @@ func TestDispositionAnswerNotice(t *testing.T) {
 		t.Fatalf("batch answered=%d skipped=%+v err=%v", len(answeredBatch), skipped, err)
 	}
 	for lane, ids := range map[string][]int64{"outbox-lane-a": {a1.ID, a2.ID}, "outbox-lane-b": {b1.ID}} {
-		rows := outboxByPrefix(t, pool, eventFor(lane))
+		rows := outboxByPrefix(t, s, eventFor(lane))
 		if len(rows) != 1 || rows[0].TargetLane != lane || rows[0].Kind != OutboxKindDispositionAnswered {
 			t.Fatalf("lane %s rows=%+v", lane, rows)
 		}
@@ -281,7 +281,7 @@ func TestDispositionAnswerNotice(t *testing.T) {
 			}
 		}
 	}
-	if rows := outboxByPrefix(t, pool, "web-disposition-batch-b1-"); len(rows) != 2 {
+	if rows := outboxByPrefix(t, s, "web-disposition-batch-b1-"); len(rows) != 2 {
 		t.Fatalf("batch wrote %d notices, want one per lane", len(rows))
 	}
 }
@@ -295,15 +295,16 @@ func TestDispositionAnswerNotice(t *testing.T) {
 // ambiguous job/ref pairs never share an id, and a record with no job or no
 // recorded lane writes none. (The attempt-finish notice went with /v1/deploys.)
 func TestDeployResultNotice(t *testing.T) {
-	f := newDeployFixture(t, "outbox_deploy", "prod")
-	pool := f.s.pool
+	// The service is only a name here: MySQL keeps no services table.
+	s := mysqlSchemaStore(t)
+	const svc = "svc-outbox_deploy"
 	ctx := context.Background()
 	claim := func(job, parent, owner string) {
 		t.Helper()
-		if _, _, err := f.s.ClaimJob(ctx, Job{JobID: job, Host: "m1b", CreatedBy: "test"}); err != nil {
+		if _, _, err := s.ClaimJob(ctx, Job{JobID: job, Host: "m1b", CreatedBy: "test"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, `UPDATE jobs SET parent_lane=$2,owner_lane=$3 WHERE job_id=$1`, job, parent, owner); err != nil {
+		if _, err := s.db().Exec(ctx, `UPDATE jobs SET parent_lane=?,owner_lane=? WHERE job_id=?`, parent, owner, job); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -315,30 +316,30 @@ func TestDeployResultNotice(t *testing.T) {
 	// target still notifies, replaying a body writes nothing new, and any
 	// corrected body (result, step, target, job or ref) notifies once.
 	body := func(target, ref, result, step, job string) string {
-		return `{"schema":"` + DeployRecordSchema + `","service":"` + f.svc + `","target":"` + target + `","deployed_ref":` + ref + `,"result":"` + result + `",` + step + `"job_id":"` + job + `","included_prs":[]}`
+		return `{"schema":"` + DeployRecordSchema + `","service":"` + svc + `","target":"` + target + `","deployed_ref":` + ref + `,"result":"` + result + `",` + step + `"job_id":"` + job + `","included_prs":[]}`
 	}
 	put := func(key, text string) string {
 		t.Helper()
 		doc := Document{Key: key, Kind: "report", Session: "test", CreatedBy: "tester", Body: text}
-		if _, _, err := f.s.PutDocument(ctx, doc); err != nil {
+		if _, _, err := s.PutDocument(ctx, doc); err != nil {
 			t.Fatalf("put %s: %v", key, err)
 		}
 		sum := sha256.Sum256([]byte(text))
 		return deployResultRecordEventID(key, hex.EncodeToString(sum[:]))
 	}
-	rec := "deploy/" + f.svc + "/20261113T010203Z"
+	rec := "deploy/" + svc + "/20261113T010203Z"
 	recID := put(rec, body("staging", `"ref-att-1"`, "success", "", "job-deploy-1"))
 	if again := put(rec, body("staging", `"ref-att-1"`, "success", "", "job-deploy-1")); again != recID {
 		t.Fatal("same body, different id")
 	}
-	if rows := outboxByPrefix(t, pool, recID); len(rows) != 1 || rows[0].TargetLane != "asker-lane" {
+	if rows := outboxByPrefix(t, s, recID); len(rows) != 1 || rows[0].TargetLane != "asker-lane" {
 		t.Fatalf("record rows=%+v (replay must add none)", rows)
 	}
 	// A correction at the same key notifies again: result, then failed step.
 	failedID := put(rec, body("staging", `"ref-att-1"`, "failed", `"failed_step":2,`, "job-deploy-1"))
 	step3ID := put(rec, body("staging", `"ref-att-1"`, "failed", `"failed_step":3,`, "job-deploy-1"))
 	for step, eid := range map[string]string{"2": failedID, "3": step3ID} {
-		if rows := outboxByPrefix(t, pool, eid); len(rows) != 1 || !strings.HasSuffix(rows[0].Text, ": failed at step "+step) {
+		if rows := outboxByPrefix(t, s, eid); len(rows) != 1 || !strings.HasSuffix(rows[0].Text, ": failed at step "+step) {
 			t.Fatalf("corrected record (step %s) rows=%+v", step, rows)
 		}
 	}
@@ -346,47 +347,47 @@ func TestDeployResultNotice(t *testing.T) {
 	// distinct ids (no NUL-joined identity), each on its own job's lane.
 	claim("job-amb-a", "lane-amb-a", "")
 	claim("job-amb-b", "lane-amb-b", "")
-	ambKey := "deploy/" + f.svc + "/20261113T010253Z"
+	ambKey := "deploy/" + svc + "/20261113T010253Z"
 	ambA := put(ambKey, body("prod", `"b\u0000c"`, "failed", "", "job-amb-a"))
 	ambB := put(ambKey, body(`prod\u0000job-amb-a`, `"c"`, "failed", "", "job-amb-b"))
 	if ambA == ambB {
 		t.Fatal("distinct bodies share an id")
 	}
 	for eid, lane := range map[string]string{ambA: "lane-amb-a", ambB: "lane-amb-b"} {
-		if rows := outboxByPrefix(t, pool, eid); len(rows) != 1 || rows[0].TargetLane != lane {
+		if rows := outboxByPrefix(t, s, eid); len(rows) != 1 || rows[0].TargetLane != lane {
 			t.Fatalf("ambiguous-field record rows=%+v want lane %s", rows, lane)
 		}
 	}
 	// Control characters in a field are mapped, NUL in the job id names no
 	// job; the document write commits either way.
-	ctlID := put("deploy/"+f.svc+"/20261113T010303Z", body("prod", `"ref\nwith\u0000nul"`, "success", "", "job-deploy-1"))
-	if rows := outboxByPrefix(t, pool, ctlID); len(rows) != 1 || !validLaneEventText(rows[0].Text) {
+	ctlID := put("deploy/"+svc+"/20261113T010303Z", body("prod", `"ref\nwith\u0000nul"`, "success", "", "job-deploy-1"))
+	if rows := outboxByPrefix(t, s, ctlID); len(rows) != 1 || !validLaneEventText(rows[0].Text) {
 		t.Fatalf("control character record rows=%+v", rows)
 	}
-	nulID := put("deploy/"+f.svc+"/20261113T010403Z", body("prod", `"ref-x"`, "success", "", `job-deploy-1\u0000x`))
-	if rows := outboxByPrefix(t, pool, nulID); len(rows) != 0 {
+	nulID := put("deploy/"+svc+"/20261113T010403Z", body("prod", `"ref-x"`, "success", "", `job-deploy-1\u0000x`))
+	if rows := outboxByPrefix(t, s, nulID); len(rows) != 0 {
 		t.Fatalf("NUL job id queued %d notices", len(rows))
 	}
 	// A record of another ref is another result, and a failed one says so.
-	docID := put("deploy/"+f.svc+"/20261113T020203Z", `{"schema":"`+DeployRecordSchema+`","service":"`+f.svc+`","target":"prod","deployed_ref":"ref-doc","result":"failed","failed_step":3,"job_id":"job-deploy-2","included_prs":null}`)
-	if rows := outboxByPrefix(t, pool, docID); len(rows) != 1 || rows[0].TargetLane != "owner-only-lane" || rows[0].Text != "[hk] deploy "+f.svc+" ref-doc job job-deploy-2: failed at step 3" {
+	docID := put("deploy/"+svc+"/20261113T020203Z", `{"schema":"`+DeployRecordSchema+`","service":"`+svc+`","target":"prod","deployed_ref":"ref-doc","result":"failed","failed_step":3,"job_id":"job-deploy-2","included_prs":null}`)
+	if rows := outboxByPrefix(t, s, docID); len(rows) != 1 || rows[0].TargetLane != "owner-only-lane" || rows[0].Text != "[hk] deploy "+svc+" ref-doc job job-deploy-2: failed at step 3" {
 		t.Fatalf("record rows=%+v", rows)
 	}
 
 	// A record without a ref is still a result of its own.
-	noRefID := put("deploy/"+f.svc+"/20261113T030203Z", `{"schema":"`+DeployRecordSchema+`","service":"`+f.svc+`","target":"prod","deployed_ref":null,"result":"failed","job_id":"job-deploy-2","included_prs":null}`)
-	if rows := outboxByPrefix(t, pool, noRefID); len(rows) != 1 || rows[0].TargetLane != "owner-only-lane" || rows[0].Text != "[hk] deploy "+f.svc+" (no ref) job job-deploy-2: failed" {
+	noRefID := put("deploy/"+svc+"/20261113T030203Z", `{"schema":"`+DeployRecordSchema+`","service":"`+svc+`","target":"prod","deployed_ref":null,"result":"failed","job_id":"job-deploy-2","included_prs":null}`)
+	if rows := outboxByPrefix(t, s, noRefID); len(rows) != 1 || rows[0].TargetLane != "owner-only-lane" || rows[0].Text != "[hk] deploy "+svc+" (no ref) job job-deploy-2: failed" {
 		t.Fatalf("record without ref rows=%+v", rows)
 	}
 
 	// A record with no job, or a job no lane is recorded for: nobody asked.
 	claim("job-deploy-3", "", "")
-	noJobID := put("deploy/"+f.svc+"/20261113T040203Z", `{"schema":"`+DeployRecordSchema+`","service":"`+f.svc+`","target":"prod","deployed_ref":"ref-nj","result":"failed","job_id":null,"included_prs":null}`)
-	if rows := outboxByPrefix(t, pool, noJobID); len(rows) != 0 {
+	noJobID := put("deploy/"+svc+"/20261113T040203Z", `{"schema":"`+DeployRecordSchema+`","service":"`+svc+`","target":"prod","deployed_ref":"ref-nj","result":"failed","job_id":null,"included_prs":null}`)
+	if rows := outboxByPrefix(t, s, noJobID); len(rows) != 0 {
 		t.Fatalf("record with no job wrote %+v", rows)
 	}
-	noLaneID := put("deploy/"+f.svc+"/20261113T050203Z", body("prod", `"ref-nl"`, "rolled_back", "", "job-deploy-3"))
-	if rows := outboxByPrefix(t, pool, noLaneID); len(rows) != 0 {
+	noLaneID := put("deploy/"+svc+"/20261113T050203Z", body("prod", `"ref-nl"`, "rolled_back", "", "job-deploy-3"))
+	if rows := outboxByPrefix(t, s, noLaneID); len(rows) != 0 {
 		t.Fatalf("record for a job with no lane wrote %+v", rows)
 	}
 }
@@ -397,13 +398,15 @@ func TestDeployResultNotice(t *testing.T) {
 // unknown event is not found, and the table itself refuses applied without
 // received.
 func TestOutboxReceiptsReceivedThenApplied(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
-	tx, err := s.pool.Begin(ctx)
+	tx, release, err := s.begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = insertNotificationOutboxOnce(ctx, pgTransaction{tx}, OutboxKindDecisionAnswered, "receipt-lane", "receipt-event-1", "text", time.Now().UTC()); err != nil {
+	defer release()
+	defer tx.Rollback(ctx)
+	if _, err = insertNotificationOutboxOnce(ctx, tx, OutboxKindDecisionAnswered, "receipt-lane", "receipt-event-1", "text", time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -419,10 +422,10 @@ func TestOutboxReceiptsReceivedThenApplied(t *testing.T) {
 	if _, err := s.MarkNotificationApplied(ctx, "receipt-event-1", ""); err == nil {
 		t.Fatal("an ack without an identity was accepted")
 	}
-	if _, err := pool.Exec(ctx, `UPDATE notification_outbox SET applied_at=now() WHERE event_id='receipt-event-1'`); err == nil {
+	if _, err := s.db().Exec(ctx, `UPDATE notification_outbox SET applied_at=UTC_TIMESTAMP(6) WHERE event_id='receipt-event-1'`); err == nil {
 		t.Fatal("the table accepted applied without received")
 	}
-	row := outboxByPrefix(t, pool, "receipt-event-1")[0]
+	row := outboxByPrefix(t, s, "receipt-event-1")[0]
 	if row.SentAt != nil || row.AppliedAt != nil {
 		t.Fatalf("refused acks left receipts: %+v", row)
 	}
@@ -454,7 +457,7 @@ func TestOutboxReceiptsReceivedThenApplied(t *testing.T) {
 }
 
 // laneSafeText leaves a deploy field deliverable: control characters and
-// invalid UTF-8 never reach the lane-event contract or a PostgreSQL text
+// invalid UTF-8 never reach the lane-event contract or a database text
 // parameter, and distinct record fields name distinct event ids.
 func TestLaneSafeTextAndRecordEventID(t *testing.T) {
 	got := laneSafeText("a\nb\x00c\x7f\xffd")
@@ -473,4 +476,15 @@ func TestLaneSafeTextAndRecordEventID(t *testing.T) {
 	if base != deployResultRecordEventID("k", "aa") {
 		t.Fatal("event id is not stable")
 	}
+}
+
+// changesDispositionGen is dispositionGen in a transaction of its own.
+func changesDispositionGen(ctx context.Context, s *Store, id int64) (int64, error) {
+	tx, release, err := s.begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	defer tx.Rollback(ctx)
+	return dispositionGenTx(ctx, tx, id)
 }

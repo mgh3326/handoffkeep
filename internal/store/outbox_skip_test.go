@@ -13,7 +13,7 @@ import (
 // received alone. Skipping is idempotent, and a skipped row can never gain
 // sent_at: it was settled without being sent.
 func TestSkipNotificationsBeforeSettlesOnlyTheOldUnsentRows(t *testing.T) {
-	s, _ := schemaStoreAt(t, "outboxskip")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	cutoff := time.Now().UTC().Truncate(time.Second)
 	for _, row := range []struct {
@@ -27,9 +27,9 @@ func TestSkipNotificationsBeforeSettlesOnlyTheOldUnsentRows(t *testing.T) {
 	} {
 		var err error
 		if row.sent {
-			_, err = s.pool.Exec(ctx, `INSERT INTO notification_outbox(kind,target_lane,event_id,text,created_at,sent_at,hub_row_id) VALUES('dots_report','skip-lane',$1,'t',$2,now(),7)`, row.event, row.at)
+			_, err = s.db().Exec(ctx, `INSERT INTO notification_outbox(kind,target_lane,event_id,text,created_at,sent_at,hub_row_id) VALUES('dots_report','skip-lane',?,'t',?,UTC_TIMESTAMP(6),7)`, row.event, row.at)
 		} else {
-			_, err = s.pool.Exec(ctx, `INSERT INTO notification_outbox(kind,target_lane,event_id,text,created_at) VALUES('dots_report','skip-lane',$1,'t',$2)`, row.event, row.at)
+			_, err = s.db().Exec(ctx, `INSERT INTO notification_outbox(kind,target_lane,event_id,text,created_at) VALUES('dots_report','skip-lane',?,'t',?)`, row.event, row.at)
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -41,7 +41,7 @@ func TestSkipNotificationsBeforeSettlesOnlyTheOldUnsentRows(t *testing.T) {
 		t.Fatalf("skipped=%d err=%v", skipped, err)
 	}
 	rows := map[string]NotificationOutbox{}
-	for _, row := range outboxByPrefix(t, s.pool, "skip-test-") {
+	for _, row := range outboxByPrefix(t, s, "skip-test-") {
 		rows[row.EventID] = row
 	}
 	if old, ok := rows["skip-test-old"]; !ok || old.SkippedAt == nil || old.SkipReason == nil || *old.SkipReason != OutboxSkipBeforeForwarder {
@@ -84,14 +84,14 @@ func TestSkipNotificationsBeforeSettlesOnlyTheOldUnsentRows(t *testing.T) {
 	if _, err := s.MarkNotificationApplied(ctx, "skip-test-old", "skip-lane"); !errors.Is(err, ErrOutboxNotReceived) {
 		t.Fatalf("apply skipped row err=%v", err)
 	}
-	if row := outboxByPrefix(t, s.pool, "skip-test-old")[0]; row.SentAt != nil || row.AppliedAt != nil || row.HubRowID != nil {
+	if row := outboxByPrefix(t, s, "skip-test-old")[0]; row.SentAt != nil || row.AppliedAt != nil || row.HubRowID != nil {
 		t.Fatalf("a refused receipt changed the row: %+v", row)
 	}
 
 	// A row that commits after the settle but carries a pre-cutoff created_at
 	// is still not listed: the cutoff is part of the read, so no backlog row
 	// can slip through between the settle and the list.
-	if _, err := s.pool.Exec(ctx, `INSERT INTO notification_outbox(kind,target_lane,event_id,text,created_at) VALUES('dots_report','skip-lane','skip-test-late','t',$1)`, cutoff.Add(-time.Minute)); err != nil {
+	if _, err := s.db().Exec(ctx, `INSERT INTO notification_outbox(kind,target_lane,event_id,text,created_at) VALUES('dots_report','skip-lane','skip-test-late','t',?)`, cutoff.Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	late, err := s.ListUnsentNotifications(ctx, 100, cutoff)
@@ -107,7 +107,7 @@ func TestSkipNotificationsBeforeSettlesOnlyTheOldUnsentRows(t *testing.T) {
 	if settled, err := s.SkipNotificationsBefore(ctx, cutoff, OutboxSkipBeforeForwarder); err != nil || settled != 1 {
 		t.Fatalf("late settle=%d err=%v", settled, err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE notification_outbox SET skipped_at=now() WHERE event_id='skip-test-edge'`); err == nil {
+	if _, err := s.db().Exec(ctx, `UPDATE notification_outbox SET skipped_at=UTC_TIMESTAMP(6) WHERE event_id='skip-test-edge'`); err == nil {
 		t.Fatal("the table accepted a skip without a reason")
 	}
 }

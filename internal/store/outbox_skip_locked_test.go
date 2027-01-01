@@ -6,27 +6,27 @@ import (
 	"time"
 )
 
-// TestSkipNotificationsBeforeSettlesAroundALockedRow pins hk 6920 on
-// PostgreSQL: a pre-cutoff row another transaction holds is skipped, not
-// waited on, so the settle returns and settles the rest; the next call, after
-// the lock is released, settles the held row.
+// TestSkipNotificationsBeforeSettlesAroundALockedRow pins hk 6920: the settle
+// locks its rows with SKIP LOCKED, so a pre-cutoff row another transaction
+// holds is skipped, not waited on. The settle returns and settles the rest; the
+// next call, after the lock is released, settles the held row.
 func TestSkipNotificationsBeforeSettlesAroundALockedRow(t *testing.T) {
-	s := schemaStore(t, "outboxskiplock")
+	s := mysqlSchemaStore(t)
 	checkSettleAroundHeldRow(t, s, func(ctx context.Context, event string) (func(), error) {
-		tx, err := s.pool.Begin(ctx)
+		tx, err := s.mysqlPool.BeginTx(ctx, nil)
 		if err != nil {
 			return nil, err
 		}
 		var id int64
-		if err := tx.QueryRow(ctx, `SELECT id FROM notification_outbox WHERE event_id=$1 FOR UPDATE`, event).Scan(&id); err != nil {
-			_ = tx.Rollback(ctx)
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM notification_outbox WHERE event_id=? FOR UPDATE`, event).Scan(&id); err != nil {
+			_ = tx.Rollback()
 			return nil, err
 		}
-		return func() { _ = tx.Rollback(context.Background()) }, nil
+		return func() { _ = tx.Rollback() }, nil
 	})
 }
 
-// checkSettleAroundHeldRow is the scenario both dialects run (hk 6920). hold
+// checkSettleAroundHeldRow is the scenario of hk 6920. hold
 // locks the named owed row in another transaction and returns its release.
 func checkSettleAroundHeldRow(t *testing.T, s *Store, hold func(context.Context, string) (func(), error)) {
 	t.Helper()
@@ -77,9 +77,7 @@ func checkSettleAroundHeldRow(t *testing.T, s *Store, hold func(context.Context,
 // insertOutboxRow writes one owed notification row created at at.
 func insertOutboxRow(t *testing.T, s *Store, event string, at time.Time) {
 	t.Helper()
-	q := s.q(
-		`INSERT INTO notification_outbox(kind,target_lane,event_id,text,created_at) VALUES($1,$2,$3,$4,$5)`,
-		`INSERT INTO notification_outbox(kind,target_lane,event_id,text,created_at) VALUES(?,?,?,?,?)`)
+	q := `INSERT INTO notification_outbox(kind,target_lane,event_id,text,created_at) VALUES(?,?,?,?,?)`
 	if _, err := s.db().Exec(t.Context(), q, OutboxKindDotsReport, "skip-lock-lane", event, "text", at); err != nil {
 		t.Fatal(err)
 	}
@@ -88,9 +86,7 @@ func insertOutboxRow(t *testing.T, s *Store, event string, at time.Time) {
 // outboxSkipped reports whether the row for event is settled as skipped.
 func outboxSkipped(t *testing.T, s *Store, event string) bool {
 	t.Helper()
-	q := s.q(
-		`SELECT COUNT(*) FROM notification_outbox WHERE event_id=$1 AND skipped_at IS NOT NULL`,
-		`SELECT COUNT(*) FROM notification_outbox WHERE event_id=? AND skipped_at IS NOT NULL`)
+	q := `SELECT COUNT(*) FROM notification_outbox WHERE event_id=? AND skipped_at IS NOT NULL`
 	var n int64
 	if err := s.db().QueryRow(t.Context(), q, event).Scan(&n); err != nil {
 		t.Fatal(err)
