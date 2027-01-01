@@ -9,10 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // TestConsoleDecisionResolve covers POST /ui/api/decision-requests/resolve:
@@ -20,17 +18,13 @@ import (
 // and CSRF guards, and a re-submitted event_key replays (hk 3061).
 func TestConsoleDecisionResolve(t *testing.T) {
 	ctx := context.Background()
-	_, dbURL := testdb.Schema(t, "console_decision")
+	dbURL := databases.Database(t)
 	st, err := store.Open(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	conn, err := pgx.Connect(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(ctx) })
+	conn := openTestDB(t, dbURL)
 	h := &Handler{store: st, csrfKey: []byte("console-decision-key")}
 	email := cfaccess.Identity{Email: "robin@example.com"}
 
@@ -131,7 +125,7 @@ func TestConsoleDecisionResolve(t *testing.T) {
 		}
 		resolutionID := b["resolution_id"]
 		var provenance, channel, recorder string
-		if err := conn.QueryRow(ctx, `SELECT provenance,channel,recorded_by FROM decision_resolutions WHERE resolution_id=$1`, int64(resolutionID.(float64))).Scan(&provenance, &channel, &recorder); err != nil {
+		if err := conn.QueryRowContext(ctx, `SELECT provenance,channel,recorded_by FROM decision_resolutions WHERE resolution_id=?`, int64(resolutionID.(float64))).Scan(&provenance, &channel, &recorder); err != nil {
 			t.Fatal(err)
 		}
 		if provenance != "operator_direct" || channel != "console" || recorder != "operator:robin@example.com" {
@@ -142,7 +136,7 @@ func TestConsoleDecisionResolve(t *testing.T) {
 			t.Fatalf("replay: %d %v", s, b)
 		}
 		var attempts int
-		if err := conn.QueryRow(ctx, `SELECT count(*) FROM decision_answer_attempts WHERE task_id=$1`, task.ID).Scan(&attempts); err != nil || attempts != 1 {
+		if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM decision_answer_attempts WHERE task_id=?`, task.ID).Scan(&attempts); err != nil || attempts != 1 {
 			t.Fatalf("attempts=%d err=%v", attempts, err)
 		}
 		other := strings.Replace(good(request.ID, "click-1"), `"A"`, `"B"`, 1)

@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestWriteDocumentDownloadServesBodyAsAttachment(t *testing.T) {
@@ -43,7 +42,7 @@ func TestBoardDocDownloadRejectsMalformedKey(t *testing.T) {
 
 func TestBoardDocDownloadServesCurrentBodyOrNotFound(t *testing.T) {
 	ctx := t.Context()
-	_, url := testdb.Schema(t, "ui_doc_download")
+	url := databases.Database(t)
 	st, err := store.Open(ctx, url)
 	if err != nil {
 		t.Fatal(err)

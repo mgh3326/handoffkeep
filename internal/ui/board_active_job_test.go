@@ -8,19 +8,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestBoardListIncludesNewestLiveJob(t *testing.T) {
-	_, url := testdb.Schema(t, "ui_active_job")
-	pool, err := pgxpool.New(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
+	url := databases.Database(t)
+	db := openTestDB(t, url)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +28,7 @@ func TestBoardListIncludesNewestLiveJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = pool.Exec(t.Context(), `UPDATE jobs SET role='worker', model='example-model', profile='high', harness='codex', effort='high' WHERE job_id='example-job'`)
+	_, err = db.ExecContext(t.Context(), `UPDATE jobs SET role='worker', model='example-model', profile='high', harness='codex', effort='high' WHERE job_id='example-job'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +54,7 @@ func TestBoardListIncludesNewestLiveJob(t *testing.T) {
 // The task detail serves each job's readable run summary and never the raw
 // selection record (hk 3516).
 func TestBoardDetailJobRun(t *testing.T) {
-	_, url := testdb.Schema(t, "ui_job_run")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)

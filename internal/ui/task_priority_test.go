@@ -11,12 +11,11 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestTaskPriorityRoute(t *testing.T) {
 	ctx := context.Background()
-	_, url := testdb.Schema(t, "ui_priority")
+	url := databases.Database(t)
 	st, err := store.Open(ctx, url)
 	if err != nil {
 		t.Fatal(err)

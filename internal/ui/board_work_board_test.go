@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestWorkBoardConsoleProjection(t *testing.T) {
@@ -43,7 +42,7 @@ func TestWorkBoardConsoleProjection(t *testing.T) {
 }
 
 func TestBoardWorkBoardListAndDetail(t *testing.T) {
-	_, url := testdb.Schema(t, "ui_work_board")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
