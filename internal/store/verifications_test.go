@@ -10,35 +10,28 @@ import (
 )
 
 func TestVerificationsMigration(t *testing.T) {
-	s := schemaStore(t, "verifications_mig")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	var found bool
-	if err := s.pool.QueryRow(ctx, `SELECT to_regclass(format('%I.%I', current_schema(), 'verifications')) IS NOT NULL`).Scan(&found); err != nil || !found {
-		t.Fatalf("verifications: found=%v err=%v", found, err)
+	if !changesMySQLTable(t, s, "verifications") {
+		t.Fatal("verifications table is missing")
 	}
-	var version int
-	if err := s.pool.QueryRow(ctx, `SELECT max(version) FROM schema_version`).Scan(&version); err != nil || version != SchemaVersion {
-		t.Fatalf("max(version)=%d err=%v, want %d", version, err, SchemaVersion)
-	}
+	changesMySQLMigrated(t, s)
 	now := time.Now().UTC()
-	var id int64
-	if err := s.pool.QueryRow(ctx, `INSERT INTO changes(repo,pr_number,opened_at,created_at,updated_at) VALUES('example/vmig',1,$1,$1,$1) RETURNING id`, now).Scan(&id); err != nil {
+	id := mysqlSetupInsert(t, s, `INSERT INTO changes(repo,pr_number,opened_at,created_at,updated_at) VALUES('example/vmig',1,?,?,?)`, now, now, now)
+	insert := `INSERT INTO verifications(change_id,head_sha,level,verifier,family,evidence,source,recorded_by,recorded_at) VALUES(?,?,?,'v','anthropic','https://example.com/e','direct_merge','tester',?)`
+	if _, err := s.db().Exec(ctx, insert, id, testSHA1, VerificationLive, now); err != nil {
 		t.Fatal(err)
 	}
-	insert := `INSERT INTO verifications(change_id,head_sha,level,verifier,family,evidence,source,recorded_by,recorded_at) VALUES($1,$2,$3,'v','anthropic','https://example.com/e','direct_merge','tester',$4)`
-	if _, err := s.pool.Exec(ctx, insert, id, testSHA1, VerificationLive, now); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.pool.Exec(ctx, insert, id, testSHA1, VerificationUnitTest, now); err == nil {
+	if _, err := s.db().Exec(ctx, insert, id, testSHA1, VerificationUnitTest, now); err == nil {
 		t.Fatal("(change_id, head_sha) is not unique")
 	}
-	if _, err := s.pool.Exec(ctx, insert, id, testSHA2, "ci-green", now); err == nil {
+	if _, err := s.db().Exec(ctx, insert, id, testSHA2, "ci-green", now); err == nil {
 		t.Fatal("an unknown level was accepted")
 	}
 }
 
 func TestRecordVerification(t *testing.T) {
-	s := schemaStore(t, "verifications")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	input := func(pr, head, level string) VerificationInput {
 		return VerificationInput{PR: pr, HeadSHA: head, Level: level, Verifier: "lead", Family: "anthropic", Profile: "omp-opus@low",
@@ -47,7 +40,7 @@ func TestRecordVerification(t *testing.T) {
 	count := func(t *testing.T, changeID int64) int {
 		t.Helper()
 		var n int
-		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM verifications WHERE change_id=$1`, changeID).Scan(&n); err != nil {
+		if err := s.db().QueryRow(ctx, `SELECT count(*) FROM verifications WHERE change_id=?`, changeID).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -86,12 +79,35 @@ func TestRecordVerification(t *testing.T) {
 			t.Fatalf("replace: created=%v err=%v v=%+v", created, err, v)
 		}
 		var n int
-		if err = s.pool.QueryRow(ctx, `SELECT count(*) FROM verifications WHERE change_id=$1 AND head_sha=$2`, v.ChangeID, testSHA2).Scan(&n); err != nil || n != 1 {
+		if err = s.db().QueryRow(ctx, `SELECT count(*) FROM verifications WHERE change_id=? AND head_sha=?`, v.ChangeID, testSHA2).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("rows=%d err=%v", n, err)
 		}
 		// Once a real verdict stands, it is not replaced.
 		if _, _, err = s.RecordVerification(ctx, input(pr, testSHA2, VerificationBlocked), "lead-client"); !errors.Is(err, ErrVerificationExists) {
 			t.Fatalf("re-block err=%v", err)
+		}
+	})
+	t.Run("the change list carries the verdicts", func(t *testing.T) {
+		changes, err := s.ListChangesByPR(ctx, pr, nil, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(changes) != 1 {
+			t.Fatalf("changes=%d, want 1", len(changes))
+		}
+		c := changes[0]
+		// The change's head is the first head recorded (a stub never moves it), so
+		// only testSHA1's verdict is current; testSHA2's is kept but not current.
+		if len(c.Verifications) != 2 {
+			t.Fatalf("verifications=%d, want 2 (one per head; blocked replaced by live)", len(c.Verifications))
+		}
+		if c.Verification == nil || c.Verification.HeadSHA != testSHA1 || c.Verification.Level != VerificationUnitTest || !c.Verification.Current {
+			t.Fatalf("current verification=%+v", c.Verification)
+		}
+		for _, v := range c.Verifications {
+			if v.Current != (v.HeadSHA == testSHA1) {
+				t.Fatalf("verification %s current=%t", v.HeadSHA, v.Current)
+			}
 		}
 	})
 	t.Run("ci-green is not a level", func(t *testing.T) {
