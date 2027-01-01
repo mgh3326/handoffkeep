@@ -282,10 +282,10 @@ author is for the comment audit (`youtrack audit`), never for evidence.
 or `on` (next section), trimmed and exactly in lower case. Any other value, and
 `canary` or `on` without `YOUTRACK_URL` and `YOUTRACK_BOT_API_KEY`, stops
 `serve` at startup (fail closed). `off` needs no YouTrack configuration.
-`canary` and `on` need the two keys but do not turn on serve's legacy read-through
-(the priority/lane overlay, YouTrack search and the lane/priority outbox):
-that has its own gate, `HANDOFFKEEP_YT_READTHROUGH_MODE` (default `off`,
-`docs/youtrack.md`), and the worker reads the keys itself.
+`canary` and `on` need the two keys, and the worker reads them itself. They set
+no search or console source: those are `HANDOFFKEEP_SEARCH_BACKEND` and
+`HANDOFFKEEP_UI_TASKS_SOURCE` (`docs/youtrack.md`). To stop the copy, see
+`docs/youtrack.md` §Stop the copy.
 
 **Enrollment** (`handoffkeep youtrack canary add <task> [--by NAME]`, direct DB
 like `youtrack projects`; also `remove <task>` and `list`). `add` reads the
