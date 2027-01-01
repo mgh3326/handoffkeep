@@ -375,8 +375,11 @@ func TestDeployLagStatusesReadsAreBounded(t *testing.T) {
 			t.Fatalf("statuses[%s] = %+v, want a deployed boundary", svc.Name, st)
 		}
 	}
-	if n := len(mysqlReadStatements(counter)); n != 3 {
-		t.Fatalf("DeployLagStatuses issued %d statements for %d services, want 3", n, len(svcs))
+	if got := mysqlReadStatements(counter); len(got) != 3 {
+		for _, st := range counter.StatementsMatching("") {
+			t.Logf("statement %.160q args=%v", st.SQL, st.Args)
+		}
+		t.Fatalf("DeployLagStatuses issued %d statements for %d services, want 3", len(got), len(svcs))
 	}
 }
 

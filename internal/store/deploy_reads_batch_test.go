@@ -76,7 +76,7 @@ func TestDeployReadsBatchedAnswers(t *testing.T) {
 		{"deploy/alpha/", []string{"deploy/alpha/20261003T000000Z", "deploy/alpha/20261002T000000Z"}, true},
 		{"deploy/beta/", nil, false},
 		{"deploy/gamma/", []string{"deploy/gamma/20261002T000000Z", "deploy/gamma/20261001T000000Z"}, false},
-		{"deploy/delta/", []string{"deploy/delta/20261002T000202Z", "deploy/delta/20261002T000201Z"}, true},
+		{"deploy/delta/", []string{"deploy/delta/20261002T000322Z", "deploy/delta/20261002T000321Z"}, true},
 	}
 	for _, w := range wantPages {
 		page := pages[w.prefix]

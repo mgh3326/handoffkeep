@@ -78,11 +78,12 @@ func (s *Store) deployLagStatusesMySQL(ctx context.Context, svcs []DeployService
 	if len(svcs) == 0 {
 		return out, nil
 	}
-	tx, release, err := s.begin(ctx)
+	// A read-only snapshot, not a write transaction: the three reads see one
+	// state, and the commit sends no sync allocation (hk 12500).
+	tx, err := s.beginSnapshotA5(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
 	defer tx.Rollback(ctx)
 	scan, err := readDeployScanMySQL(ctx, tx)
 	if err != nil {
