@@ -7,15 +7,13 @@ import (
 )
 
 func TestWorkStatusRead(t *testing.T) {
-	st := schemaStore(t, "work_status")
+	st := mysqlSchemaStore(t)
 	ctx := t.Context()
 	now := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
 
 	// Configure projects in task_projects
 	for _, proj := range []string{"handoffkeep", "panewire", "ParkingArcade"} {
-		if _, err := st.pool.Exec(ctx, `INSERT INTO task_projects(name, created_by, created_at) VALUES($1, 'test', $2) ON CONFLICT (name) DO NOTHING`, proj, now); err != nil {
-			t.Fatal(err)
-		}
+		restWrite(t, st, `INSERT INTO task_projects(name, created_by, created_at) VALUES(?, 'test', ?) ON DUPLICATE KEY UPDATE name=name`, proj, now)
 	}
 
 	// Configure deploy services:
@@ -52,15 +50,11 @@ func TestWorkStatusRead(t *testing.T) {
 
 	// Seed deploy records into documents
 	hkDeployDoc := fmt.Sprintf(`{"schema":"deploy-record/v0","service":"handoffkeep","result":"success","deployed_at":"%s"}`, hkDeployTime.Format(time.RFC3339))
-	if _, err := st.pool.Exec(ctx, `INSERT INTO documents(key, kind, session, job, body, sha256, created_by, created_at, updated_at) VALUES($1, 'report', '', '', $2, 'sha1', 'test', $3, $3)`,
-		"deploy/handoffkeep/20261112T070000Z", hkDeployDoc, hkDeployTime); err != nil {
-		t.Fatal(err)
-	}
+	restWrite(t, st, "INSERT INTO documents(`key`, kind, session, job, body, sha256, created_by, created_at, updated_at) VALUES(?, 'report', '', '', ?, 'sha1', 'test', ?, ?)",
+		"deploy/handoffkeep/20261112T070000Z", hkDeployDoc, hkDeployTime, hkDeployTime)
 	pwDeployDoc := fmt.Sprintf(`{"schema":"deploy-record/v0","service":"panewire-hub","result":"success","deployed_at":"%s"}`, pwDeployTime.Format(time.RFC3339))
-	if _, err := st.pool.Exec(ctx, `INSERT INTO documents(key, kind, session, job, body, sha256, created_by, created_at, updated_at) VALUES($1, 'report', '', '', $2, 'sha2', 'test', $3, $3)`,
-		"deploy/panewire-hub/20261111T120000Z", pwDeployDoc, pwDeployTime); err != nil {
-		t.Fatal(err)
-	}
+	restWrite(t, st, "INSERT INTO documents(`key`, kind, session, job, body, sha256, created_by, created_at, updated_at) VALUES(?, 'report', '', '', ?, 'sha2', 'test', ?, ?)",
+		"deploy/panewire-hub/20261111T120000Z", pwDeployDoc, pwDeployTime, pwDeployTime)
 	// Backfilled records can omit deployed_at, and a legacy prefix can still
 	// contain a record written under the canonical configured service name.
 	canonicalBackfillTime := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
@@ -74,11 +68,11 @@ func TestWorkStatusRead(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	tx, err := st.pool.Begin(ctx)
+	tx, err := st.beginSnapshotA5(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	lastDeploys, err := readProjectLastSuccessfulDeploysTx(ctx, tx)
+	lastDeploys, err := st.readLastDeploysSnapshot(ctx, tx)
 	_ = tx.Rollback(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +83,14 @@ func TestWorkStatusRead(t *testing.T) {
 
 	setTask := func(id int64, state string, createdAt time.Time, claimedBy string) {
 		t.Helper()
-		if _, err := st.pool.Exec(ctx, `UPDATE tasks SET state=$2, created_at=$3, updated_at=$3, claimed_by=$4 WHERE id=$1`, id, state, createdAt, claimedBy); err != nil {
+		restWrite(t, st, `UPDATE tasks SET state=?, created_at=?, updated_at=?, claimed_by=? WHERE id=?`, state, createdAt, createdAt, claimedBy, id)
+	}
+	event := func(in taskEventInput) {
+		t.Helper()
+		if err := st.mysqlWriteTransaction(ctx, func(tx transaction) error {
+			_, _, err := insertEvent(ctx, tx, in)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -164,15 +165,13 @@ func TestWorkStatusRead(t *testing.T) {
 	setTask(inWork1.ID, StateDeveloping, now.Add(-10*time.Hour), "")
 	// Seed transition event for developing state entry
 	devSince := now.Add(-3 * time.Hour)
-	if _, _, err := insertEvent(ctx, pgQuerier{st.pool}, taskEventInput{
+	event(taskEventInput{
 		TaskID: inWork1.ID,
 		From:   StateBacklog,
 		To:     StateDeveloping,
 		By:     "test",
 		At:     devSince,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	// Seed job record
 	if _, _, err := st.ClaimJob(ctx, Job{
 		JobID:     "job-dev-1",
@@ -199,15 +198,13 @@ func TestWorkStatusRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	setTask(inWorkLinked.ID, StateDeveloping, now.Add(-20*time.Hour), "")
-	if _, _, err := insertEvent(ctx, pgQuerier{st.pool}, taskEventInput{
+	event(taskEventInput{
 		TaskID: inWorkLinked.ID,
 		From:   StateBacklog,
 		To:     StateDeveloping,
 		By:     "test",
 		At:     now.Add(-20 * time.Hour),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	if _, _, err := st.ClaimJob(ctx, Job{
 		JobID:     "job-linked-done",
 		TaskID:    &inWorkLinked.ID,
@@ -216,18 +213,12 @@ func TestWorkStatusRead(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.pool.Exec(ctx, `UPDATE jobs SET state='completed' WHERE job_id='job-linked-done'`); err != nil {
-		t.Fatal(err)
-	}
-	var linkedChangeID int64
-	if err := st.pool.QueryRow(ctx, `INSERT INTO changes(repo, pr_number, state, opened_at, created_at, updated_at)
-		VALUES('mgh3326/handoffkeep', 321, 'open', $1, $1, $1) RETURNING id`, now.Add(-19*time.Hour)).Scan(&linkedChangeID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.pool.Exec(ctx, `INSERT INTO change_tasks(change_id, task_id, relation, created_at) VALUES($1, $2, 'implements', $3)`,
-		linkedChangeID, inWorkLinked.ID, now.Add(-19*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	restWrite(t, st, `UPDATE jobs SET state='completed' WHERE job_id='job-linked-done'`)
+	linkedAt := now.Add(-19 * time.Hour)
+	linkedChangeID := restInsert(t, st, `INSERT INTO changes(repo, pr_number, state, opened_at, created_at, updated_at)
+		VALUES('mgh3326/handoffkeep', 321, 'open', ?, ?, ?)`, linkedAt, linkedAt, linkedAt)
+	restWrite(t, st, `INSERT INTO change_tasks(change_id, task_id, relation, created_at) VALUES(?, ?, 'implements', ?)`,
+		linkedChangeID, inWorkLinked.ID, linkedAt)
 
 	inWork2, err := st.CreateTask(ctx, Task{
 		Lane:      "panewire-design",
@@ -245,15 +236,13 @@ func TestWorkStatusRead(t *testing.T) {
 	}
 	setTask(inWork2.ID, StateReviewing, now.Add(-8*time.Hour), "mac-reviewer")
 	revSince := now.Add(-1 * time.Hour)
-	if _, _, err := insertEvent(ctx, pgQuerier{st.pool}, taskEventInput{
+	event(taskEventInput{
 		TaskID: inWork2.ID,
 		From:   StateDeveloping,
 		To:     StateReviewing,
 		By:     "test",
 		At:     revSince,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	// 4. Seed merged tasks:
 	// mergedWaiting: merged AFTER handoffkeep deploy time (2026-11-12T07:00:00Z) -> waiting_deploy
@@ -272,15 +261,13 @@ func TestWorkStatusRead(t *testing.T) {
 	}
 	setTask(mergedWaiting.ID, StateMerged, now.Add(-12*time.Hour), "")
 	mergeAfterTime := hkDeployTime.Add(1 * time.Hour)
-	if _, _, err := insertEvent(ctx, pgQuerier{st.pool}, taskEventInput{
+	event(taskEventInput{
 		TaskID: mergedWaiting.ID,
 		From:   StateReviewing,
 		To:     StateMerged,
 		By:     "test",
 		At:     mergeAfterTime,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	// mergedBefore: merged BEFORE handoffkeep deploy time -> merged_before_deploy (already deployed)
 	mergedBefore, err := st.CreateTask(ctx, Task{
@@ -298,15 +285,13 @@ func TestWorkStatusRead(t *testing.T) {
 	}
 	setTask(mergedBefore.ID, StateMerged, now.Add(-24*time.Hour), "")
 	mergeBeforeTime := hkDeployTime.Add(-2 * time.Hour)
-	if _, _, err := insertEvent(ctx, pgQuerier{st.pool}, taskEventInput{
+	event(taskEventInput{
 		TaskID: mergedBefore.ID,
 		From:   StateReviewing,
 		To:     StateMerged,
 		By:     "test",
 		At:     mergeBeforeTime,
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	// mergedNoRecord: ParkingArcade has no deploy service -> merged_no_deploy_project
 	mergedNoRecord, err := st.CreateTask(ctx, Task{
@@ -323,15 +308,13 @@ func TestWorkStatusRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	setTask(mergedNoRecord.ID, StateMerged, now.Add(-5*time.Hour), "")
-	if _, _, err := insertEvent(ctx, pgQuerier{st.pool}, taskEventInput{
+	event(taskEventInput{
 		TaskID: mergedNoRecord.ID,
 		From:   StateReviewing,
 		To:     StateMerged,
 		By:     "test",
 		At:     now.Add(-2 * time.Hour),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	// 5. Seed movement (closed task events across yesterday and today)
 	// Completed task today
@@ -348,15 +331,13 @@ func TestWorkStatusRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	setTask(closedToday.ID, StateCompleted, now.Add(-6*time.Hour), "")
-	if _, _, err := insertEvent(ctx, pgQuerier{st.pool}, taskEventInput{
+	event(taskEventInput{
 		TaskID: closedToday.ID,
 		From:   StateDeveloping,
 		To:     StateCompleted,
 		By:     "test",
 		At:     now.Add(-1 * time.Hour),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	// Dropped task yesterday (24h ago)
 	closedYesterday, err := st.CreateTask(ctx, Task{
@@ -372,15 +353,13 @@ func TestWorkStatusRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	setTask(closedYesterday.ID, StateDropped, now.Add(-30*time.Hour), "")
-	if _, _, err := insertEvent(ctx, pgQuerier{st.pool}, taskEventInput{
+	event(taskEventInput{
 		TaskID: closedYesterday.ID,
 		From:   StateBacklog,
 		To:     StateDropped,
 		By:     "test",
 		At:     now.Add(-24 * time.Hour),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 
 	// EXECUTE ReadWorkStatus
 	status, err := st.ReadWorkStatus(ctx, now)
