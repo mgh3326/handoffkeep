@@ -186,3 +186,23 @@ func TestLogYTCommentsRefusedReadsAuthority(t *testing.T) {
 		t.Errorf("hk authority logged %q", buf.String())
 	}
 }
+
+// A failed authority read never stops serve: with the store closed the read
+// fails, and the line logged is yt.comments_refused_failed. Needs PostgreSQL (CI).
+func TestLogYTCommentsRefusedFailureDoesNotStopServe(t *testing.T) {
+	_, dbURL := testdb.Schema(t, "yt_comments_refused_failed")
+	st, err := store.Open(context.Background(), dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+	serveEnv(t, "", "", "")
+	buf := captureStdLog(t)
+	logYTCommentsRefused(st)
+	if !strings.Contains(buf.String(), "yt.comments_refused_failed") {
+		t.Errorf("closed store: log %q, want yt.comments_refused_failed", buf.String())
+	}
+	if strings.Contains(buf.String(), "yt.comments_refused authority=") {
+		t.Errorf("closed store logged the refusal line: %q", buf.String())
+	}
+}
