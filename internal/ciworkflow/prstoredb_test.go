@@ -350,117 +350,27 @@ func TestPRStoreCoverage(t *testing.T) {
 	}
 }
 
-// storeShardCommandProblems checks the whole selector and go test argument
-// list: an extra filter such as -skip would silently skip MySQL-only tests.
-func storeShardCommandProblems(j tierJob) []string {
-	var out []string
-	var selector, goTest bool
-	const selectorLine = `RUN_REGEX=$(bash shard-scripts/scripts/store-test-shard.sh "$SHARD" "$SHARDS" mysql)`
-	want := []string{"-p", "2", "-tags=mysql", "-v", "-timeout", "30m", "-run", "$RUN_REGEX", "./internal/store"}
-	for _, step := range j.Steps {
-		for _, line := range strings.Split(step.Run, "\n") {
-			trimmed := strings.TrimSpace(line)
-			if strings.Contains(trimmed, "store-test-shard.sh") {
-				if trimmed != selectorLine {
-					out = append(out, fmt.Sprintf("store shard selector must be exactly %q, got %q", selectorLine, trimmed))
-				} else {
-					selector = true
-				}
-				continue
-			}
-			tokens := shellWords(trimmed)
-			for i := 0; i+1 < len(tokens); i++ {
-				if tokens[i] != "go" || tokens[i+1] != "test" {
-					continue
-				}
-				goTest = true
-				if !strings.Contains(trimmed, `-run "$RUN_REGEX"`) {
-					out = append(out, `store shard go test must expand $RUN_REGEX in double quotes: -run "$RUN_REGEX"`)
-				}
-				var args []string
-				for j := i + 2; j < len(tokens); {
-					token := tokens[j]
-					if token == "|" || token == "||" || token == "&&" || token == "&" || token == ";" {
-						break
-					}
-					if next := redirectionEnd(tokens, j); next > j {
-						j = next
-						continue
-					}
-					args = append(args, token)
-					j++
-				}
-				if !slices.Equal(args, want) {
-					out = append(out, fmt.Sprintf("store shard go test must use exactly %q, got %q", want, args))
-				}
-			}
-		}
-	}
-	if !selector {
-		out = append(out, "store shards must select their tests with shard-scripts/scripts/store-test-shard.sh")
-	}
-	if !goTest {
-		out = append(out, "store shards must run go test")
-	}
-	return out
-}
+// storeShardRun is the store shard job's whole run script. The check compares
+// the text instead of parsing it: a parse missed a -skip on a continued line
+// and a second assignment to RUN_REGEX (hk 12410), and either silently skips
+// MySQL tests. Change it here together with ci.yml.
+const storeShardRun = `RUN_REGEX=$(bash shard-scripts/scripts/store-test-shard.sh "$SHARD" "$SHARDS" mysql)
+go test -p 2 -tags=mysql -v -timeout 30m -run "$RUN_REGEX" ./internal/store 2>&1 | tee "store-mysql-suite-$SHARD.log"; exit "${PIPESTATUS[0]}"
+`
 
-// shellWords splits one shell command line, keeping quoted words together.
-func shellWords(line string) []string {
-	var words []string
-	var word strings.Builder
-	var quote byte
-	escaped, inWord := false, false
-	for i := 0; i < len(line); i++ {
-		c := line[i]
-		if escaped {
-			word.WriteByte(c)
-			escaped, inWord = false, true
-			continue
-		}
-		switch {
-		case quote == '\'':
-			if c == '\'' {
-				quote = 0
-			} else {
-				word.WriteByte(c)
-			}
-		case quote == '"':
-			switch c {
-			case '"':
-				quote = 0
-			case '\\':
-				if i+1 < len(line) && strings.ContainsRune("\"\\$`\n", rune(line[i+1])) {
-					i++
-					word.WriteByte(line[i])
-				} else {
-					word.WriteByte(c)
-				}
-			default:
-				word.WriteByte(c)
-			}
-		default:
-			switch c {
-			case ' ', '\t':
-				if inWord {
-					words = append(words, word.String())
-					word.Reset()
-					inWord = false
-				}
-			case '\'', '"':
-				quote, inWord = c, true
-			case '\\':
-				escaped, inWord = true, true
-			default:
-				word.WriteByte(c)
-				inWord = true
-			}
+// storeShardCommandProblems allows the store shard job exactly that one run
+// script, so no other step can filter the tests either.
+func storeShardCommandProblems(j tierJob) []string {
+	var runs []string
+	for _, step := range j.Steps {
+		if step.Run != "" {
+			runs = append(runs, step.Run)
 		}
 	}
-	if inWord {
-		words = append(words, word.String())
+	if !slices.Equal(runs, []string{storeShardRun}) {
+		return []string{fmt.Sprintf("store shard run scripts must be exactly %q, got %q", storeShardRun, runs)}
 	}
-	return words
+	return nil
 }
 
 func TestStoreCoverageRejectsExcludedShard(t *testing.T) {
@@ -479,34 +389,6 @@ func TestStoreCoverageRejectsExcludedShard(t *testing.T) {
 	}
 }
 
-// redirectionEnd returns the next token index after a shell redirection at j,
-// or j when tokens[j] is an ordinary argument. A standalone operator consumes
-// its target token; attached forms such as 2>&1 consume only themselves.
-func redirectionEnd(tokens []string, j int) int {
-	token := tokens[j]
-	i := 0
-	for i < len(token) && token[i] >= '0' && token[i] <= '9' {
-		i++
-	}
-	rest := token[i:]
-	switch {
-	case strings.HasPrefix(rest, "&>>"):
-		rest = rest[3:]
-	case strings.HasPrefix(rest, "&>"):
-		rest = rest[2:]
-	case strings.HasPrefix(rest, ">>"):
-		rest = rest[2:]
-	case strings.HasPrefix(rest, ">"), strings.HasPrefix(rest, "<"):
-		rest = rest[1:]
-	default:
-		return j
-	}
-	if rest == "" {
-		return j + 2
-	}
-	return j + 1
-}
-
 func TestStoreCoverageRejectsGoTestFilter(t *testing.T) {
 	src := string(readWorkflow(t, "ci.yml"))
 	needle := `go test -p 2 -tags=mysql -v -timeout 30m -run "$RUN_REGEX" ./internal/store 2>&1`
@@ -517,6 +399,9 @@ func TestStoreCoverageRejectsGoTestFilter(t *testing.T) {
 		{"skip-before-package", `go test -p 2 -tags=mysql -v -timeout 30m -run "$RUN_REGEX" -skip '^TestMySQL' ./internal/store 2>&1`},
 		{"skip-after-redirection", `go test -p 2 -tags=mysql -v -timeout 30m -run "$RUN_REGEX" ./internal/store 2>&1 -skip '^TestMySQL'`},
 		{"single-quoted-run-regex", `go test -p 2 -tags=mysql -v -timeout 30m -run '$RUN_REGEX' ./internal/store 2>&1`},
+		// hk 12410: both passed the check while it parsed the script.
+		{"skip-behind-line-continuation", "go test -p 2 -tags=mysql -v -timeout 30m -run \"$RUN_REGEX\" ./internal/store > \\\n          store.log -skip '^TestMySQL' 2>&1"},
+		{"run-regex-reassigned", "RUN_REGEX='^TestQuota'\n          go test -p 2 -tags=mysql -v -timeout 30m -run \"$RUN_REGEX\" ./internal/store 2>&1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mutated := strings.Replace(src, needle, tc.replacement, 1)

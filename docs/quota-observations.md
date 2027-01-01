@@ -165,6 +165,6 @@ Every other UPDATE, DELETE and TRUNCATE stays blocked. No scheduler or cron
 is registered: cadence needs separate approval, so the function is called
 manually or by a later approved job.
 
-`TestQuotaPostgres`, `TestQuotaPresencePostgres` and
-`TestQuotaPresenceAPIPostgres` use `HANDOFFKEEP_TEST_DB_URL` and the CI
-Postgres service; they skip without that variable. Do not start a database locally for these tests.
+`TestQuotaStore`, `TestQuotaPresence` and
+`TestQuotaPresenceAPIPostgres` use `HANDOFFKEEP_TEST_MYSQL_URL` and the CI
+MySQL service; they skip without that variable. Do not start a database locally for these tests.

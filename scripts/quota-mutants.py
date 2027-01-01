@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Kill quota follow-up mutants with narrow tests and Go source overlays.
 
-Store mutants require CI's PostgreSQL service. --no-db runs only the API
-scope mutants. No source file in the checkout is modified.
+Store mutants require CI's MySQL service, the engine production runs on, so a
+mutant of SQL text aims at the MySQL statement, trigger or migration. --no-db
+runs only the mutants that need no database. No source file in the checkout is
+modified.
 """
 
 import argparse
@@ -26,26 +28,28 @@ MUTANTS = [
         "dedupe-removed", "store/quota.go", True,
         "\tif err == nil {\n\t\tvar existing QuotaObservation\n",
         "\terr = ErrNoRows // mutant: the duplicate lookup always misses\n\tif err == nil {\n\t\tvar existing QuotaObservation\n",
-        "TestQuotaDedupePostgres", "dedupe",
+        "TestQuotaDedupe", "dedupe",
     ),
     (
         "confirmed-at-client-supplied", "store/quota.go", True,
         "\t// confirmed_at is server-owned: never store a client-supplied value.\n"
         "\tx.ConfirmedAt = nil\n",
         "",
-        "TestQuotaDedupePostgres", "confirmed_at",
+        "TestQuotaDedupe", "confirmed_at",
     ),
     (
         "dedupe-includes-measured-at", "store/quota.go", True,
-        "(o.value - 'measured_at') = ($4::jsonb - 'measured_at')",
-        "o.value = $4::jsonb",
-        "TestQuotaDedupePostgres", "dedupe freshness",
+        "JSON_REMOVE(o.value, '$.measured_at') = JSON_REMOVE(CAST(? AS JSON), '$.measured_at')",
+        "o.value = CAST(? AS JSON)",
+        "TestQuotaDedupe", "dedupe freshness",
     ),
     (
         "confirmed-at-legacy-floor-removed", "store/quota.go", True,
-        "GREATEST(confirmed_at,measured_at,$4)",
-        "GREATEST(confirmed_at,$4)",
-        "TestQuotaDedupePostgres", "dedupe legacy floor",
+        "GREATEST(COALESCE(confirmed_at, measured_at), measured_at, ?)",
+        # MySQL's GREATEST answers NULL for a NULL argument, so the mutant
+        # keeps a COALESCE and drops only the measured_at floor.
+        "GREATEST(COALESCE(confirmed_at, CAST('1000-01-01' AS DATETIME(6))), ?)",
+        "TestQuotaDedupe", "dedupe legacy floor",
     ),
     (
         "grant-generic-guard-first", "api/api.go", False,
@@ -60,9 +64,10 @@ MUTANTS = [
     ),
     (
         "prune-flag-not-reset", "store/quota.go", True,
-        " PERFORM set_config('handoffkeep.quota_prune', 'off', true);",
-        "",
-        "TestQuotaRetentionPostgres", "prune flag leaked",
+        "SET @hk_quota_prune = NULL",
+        # The flag is a session variable; the mutant leaves it as the prune set it.
+        "SET @hk_quota_prune = @hk_quota_prune",
+        "TestQuotaRetention", "prune flag leaked",
     ),
     (
         "grant-unknown-client-refuses", "api/api.go", False,
@@ -79,21 +84,23 @@ MUTANTS = [
         "TestQuotaGrantFile", "quota grant refused startup",
     ),
     (
-        "schema-version-not-idempotent", "store/quota.go", True,
-        '`INSERT INTO schema_version(version) VALUES (23) ON CONFLICT DO NOTHING`',
-        '`INSERT INTO schema_version(version) VALUES (23)`',
-        "TestQuotaPostgres", "idempotent migration",
+        # MySQL records a migration by its ID, not in schema_version: its
+        # steps must run again on the objects they already made.
+        "migration-not-restartable", "store/migration_mysql_baseline.go", True,
+        "CREATE TABLE IF NOT EXISTS quota_observations (",
+        "CREATE TABLE quota_observations (",
+        "TestQuotaStore", "idempotent migration",
     ),
     (
         "retention-deletes-referenced", "store/quota.go", True,
-        "interval '90 days' AND id NOT IN (SELECT observation_id FROM quota_latest)", "interval '90 days'",
-        "TestQuotaRetentionPostgres", "retention",
+        "INTERVAL 90 DAY) AND id NOT IN (SELECT observation_id FROM quota_latest)", "INTERVAL 90 DAY)",
+        "TestQuotaRetention", "retention",
     ),
     (
-        "trigger-allows-arbitrary-delete", "store/quota.go", True,
-        "IF TG_OP = 'DELETE' AND current_setting('handoffkeep.quota_prune', true) = 'on' THEN",
-        "IF TG_OP = 'DELETE' THEN",
-        "TestQuotaRetentionPostgres", "retention arbitrary delete allowed",
+        "trigger-allows-arbitrary-delete", "store/migration_mysql_bulk_guards.go", True,
+        "quota_history_bulk_delete BEFORE DELETE ON quota_observations FOR EACH ROW BEGIN IF COALESCE(@hk_bulk_load, 0) <> 1 AND COALESCE(@hk_quota_prune, 0) <> 1 THEN",
+        "quota_history_bulk_delete BEFORE DELETE ON quota_observations FOR EACH ROW BEGIN IF 1 = 0 THEN",
+        "TestQuotaRetention", "retention arbitrary delete allowed",
     ),
     (
         "scope-put-removed", "api/quota.go", False,
@@ -154,8 +161,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-db", action="store_true")
     args = parser.parse_args()
-    if not args.no_db and not os.environ.get("HANDOFFKEEP_TEST_DB_URL"):
-        parser.error("HANDOFFKEEP_TEST_DB_URL is required; use --no-db locally")
+    if not args.no_db and not os.environ.get("HANDOFFKEEP_TEST_MYSQL_URL"):
+        parser.error("HANDOFFKEEP_TEST_MYSQL_URL is required; use --no-db locally")
     selected = [m for m in MUTANTS if not (args.no_db and m[2])]
     with tempfile.TemporaryDirectory(prefix="hk-quota-mutants-") as work:
         for name, relative, _, old, new, test, assertion in selected:

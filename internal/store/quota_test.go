@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 const quotaTestKey = "codex:0123456789abcdef"
@@ -47,12 +49,43 @@ func TestQuotaValidation(t *testing.T) {
 		t.Fatal("invalid percent accepted")
 	}
 }
-func TestQuotaPostgres(t *testing.T) {
-	s, pool := searchTestStore(t)
-	ctx := context.Background()
-	if err := s.migrate(ctx); err != nil {
+
+// quotaRemigrate removes the markers of the two MySQL quota migrations and
+// opens the database again, so their steps run on the objects they already
+// made, as after a run that stopped before it wrote its markers.
+func quotaRemigrate(t *testing.T, s *Store, url string) {
+	t.Helper()
+	result, err := s.mysqlPool.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE id IN (?,?)`, "20261117-quota-bench-baseline", "20261117-mysql-bulk-guards")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 2 {
+		t.Fatalf("quota migration markers removed=%d %v", n, err)
+	}
+	again, err := Open(t.Context(), url)
+	if err != nil {
 		t.Fatal("idempotent migration", err)
 	}
+	again.Close()
+}
+
+// quotaMigrationStore is a Store on a MySQL database of its own, for a test
+// that runs migrations again.
+func quotaMigrationStore(t *testing.T) (*Store, string) {
+	t.Helper()
+	url := testdb.MySQLDatabase(t)
+	s, err := Open(t.Context(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	return s, url
+}
+
+func TestQuotaStore(t *testing.T) {
+	s, url := quotaMigrationStore(t)
+	ctx := context.Background()
+	quotaRemigrate(t, s, url)
 	latest, err := s.LatestQuota(ctx, quotaTestKey)
 	if err != nil || latest.Observation != nil || len(latest.Manual) != 0 {
 		t.Fatalf("empty %+v %v", latest, err)
@@ -115,9 +148,69 @@ func TestQuotaPostgres(t *testing.T) {
 		t.Fatalf("latest %+v %v", latest, err)
 	}
 	var count int
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM quota_observations`).Scan(&count); err != nil || count != 3 {
+	if err = s.db().QueryRow(ctx, `SELECT count(*) FROM quota_observations`).Scan(&count); err != nil || count != 3 {
 		t.Fatalf("history=%d %v", count, err)
 	}
+	if _, err = s.db().Exec(ctx, `UPDATE quota_observations SET window_key=window_key`); err == nil {
+		t.Fatal("history mutable")
+	}
+	renewed, err := s.LeaseQuota(ctx, quotaTestKey, "client", holder, 120)
+	if err != nil || !renewed.Acquired {
+		t.Fatalf("renew %+v %v", renewed, err)
+	}
+	if err = s.ReleaseQuota(ctx, quotaTestKey, "client", other); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := s.LeaseQuota(ctx, quotaTestKey, "client", other, 120)
+	if err != nil || blocked.Acquired || blocked.Holder != holder {
+		t.Fatalf("wrong release %+v %v", blocked, err)
+	}
+	if _, err = s.db().Exec(ctx, `UPDATE quota_leases SET expires_at=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 1 SECOND)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = s.PutQuota(ctx, quotaTestKey, "client", holder, x); !errors.Is(err, ErrQuotaLease) {
+		t.Fatalf("expired publication: %v", err)
+	}
+	takeover, err := s.LeaseQuota(ctx, quotaTestKey, "client", other, 120)
+	if err != nil || !takeover.Acquired {
+		t.Fatalf("takeover %+v %v", takeover, err)
+	}
+	if err = s.ReleaseQuota(ctx, quotaTestKey, "client", holder); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = s.PutQuota(ctx, quotaTestKey, "client", holder, x); !errors.Is(err, ErrQuotaLease) {
+		t.Fatalf("old holder: %v", err)
+	}
+	if _, _, err = s.PutQuota(ctx, quotaTestKey, "client", other, x); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.ReleaseQuota(ctx, quotaTestKey, "client", other); err != nil {
+		t.Fatal(err)
+	}
+	acquired, err := s.LeaseQuota(ctx, quotaTestKey, "client", holder, 120)
+	if err != nil || !acquired.Acquired {
+		t.Fatalf("released %+v %v", acquired, err)
+	}
+}
+
+// PostgreSQL only, removed with slice 8 of hk 12353: it replays a pre-90
+// PostgreSQL schema and reads the schema_version rows, which MySQL does not
+// have.
+func TestQuotaPostgresUpgrade(t *testing.T) {
+	s, pool := searchTestStore(t)
+	ctx := context.Background()
+	if err := s.migrate(ctx); err != nil {
+		t.Fatal("idempotent migration", err)
+	}
+	// The replay below runs over quota rows, as on a server that had published.
+	if _, err := s.LeaseQuota(ctx, quotaTestKey, "client", holderA, 120); err != nil {
+		t.Fatal(err)
+	}
+	x := QuotaObservation{Kind: "auto", MeasuredAt: time.Now().UTC().Truncate(time.Microsecond), Buckets: []QuotaBucket{{Window: "5h", UsedPct: 25, Scope: "account"}}}
+	if _, _, err := s.PutQuota(ctx, quotaTestKey, "client", holderA, x); err != nil {
+		t.Fatal(err)
+	}
+	var err error
 	var v23 bool
 	if err = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_version WHERE version=23)`).Scan(&v23); err != nil || !v23 {
 		t.Fatalf("quota schema_version row missing: %v", err)
@@ -156,54 +249,33 @@ func TestQuotaPostgres(t *testing.T) {
 	if err = pool.QueryRow(ctx, `SELECT count(*) FROM schema_version WHERE version IN (22,23)`).Scan(&rows); err != nil || rows != 2 {
 		t.Fatalf("version rows after re-migrate=%d %v", rows, err)
 	}
-	if _, err = pool.Exec(ctx, `UPDATE quota_observations SET window_key=window_key`); err == nil {
-		t.Fatal("history mutable")
-	}
-	renewed, err := s.LeaseQuota(ctx, quotaTestKey, "client", holder, 120)
-	if err != nil || !renewed.Acquired {
-		t.Fatalf("renew %+v %v", renewed, err)
-	}
-	if err = s.ReleaseQuota(ctx, quotaTestKey, "client", other); err != nil {
-		t.Fatal(err)
-	}
-	blocked, err := s.LeaseQuota(ctx, quotaTestKey, "client", other, 120)
-	if err != nil || blocked.Acquired || blocked.Holder != holder {
-		t.Fatalf("wrong release %+v %v", blocked, err)
-	}
-	if _, err = pool.Exec(ctx, `UPDATE quota_leases SET expires_at=clock_timestamp()-interval '1 second'`); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err = s.PutQuota(ctx, quotaTestKey, "client", holder, x); !errors.Is(err, ErrQuotaLease) {
-		t.Fatalf("expired publication: %v", err)
-	}
-	takeover, err := s.LeaseQuota(ctx, quotaTestKey, "client", other, 120)
-	if err != nil || !takeover.Acquired {
-		t.Fatalf("takeover %+v %v", takeover, err)
-	}
-	if err = s.ReleaseQuota(ctx, quotaTestKey, "client", holder); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err = s.PutQuota(ctx, quotaTestKey, "client", holder, x); !errors.Is(err, ErrQuotaLease) {
-		t.Fatalf("old holder: %v", err)
-	}
-	if _, _, err = s.PutQuota(ctx, quotaTestKey, "client", other, x); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.ReleaseQuota(ctx, quotaTestKey, "client", other); err != nil {
-		t.Fatal(err)
-	}
-	acquired, err := s.LeaseQuota(ctx, quotaTestKey, "client", holder, 120)
-	if err != nil || !acquired.Acquired {
-		t.Fatalf("released %+v %v", acquired, err)
-	}
-}
-func TestQuotaDedupePostgres(t *testing.T) {
-	s, _ := searchTestStore(t)
-	testQuotaDedupe(t, s)
 }
 
-func testQuotaDedupe(t *testing.T, s *Store) {
-	t.Helper()
+// PostgreSQL only, removed with slice 8 of hk 12353: the prune there is the
+// function quota_prune_history(), and its flag must not outlive it inside a
+// larger transaction.
+func TestQuotaPostgresPruneFunction(t *testing.T) {
+	_, pool := searchTestStore(t)
+	ctx := context.Background()
+	var id int64
+	if err := pool.QueryRow(ctx, `INSERT INTO quota_observations(account_key,kind,window_key,measured_at,value) VALUES($1,'auto','',now(),'{}'::jsonb) RETURNING id`, quotaTestKey).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT quota_prune_history()`); err != nil {
+		t.Fatalf("retention prune in tx: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM quota_observations WHERE id=$1`, id); err == nil {
+		t.Fatal("retention prune flag leaked into the enclosing transaction")
+	}
+}
+
+func TestQuotaDedupe(t *testing.T) {
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	const key = "claude:fedcba9876543210"
 	if _, err := s.LeaseQuota(ctx, key, "client", holderA, 120); err != nil {
@@ -242,7 +314,7 @@ func testQuotaDedupe(t *testing.T, s *Store) {
 	}
 	// A legacy pointer (confirmed_at NULL) never confirms below its own
 	// measured_at, even when the identical republish is older.
-	if _, err = s.db().Exec(ctx, s.q(`UPDATE quota_latest SET confirmed_at=NULL WHERE account_key=$1`, `UPDATE quota_latest SET confirmed_at=NULL WHERE account_key=?`), key); err != nil {
+	if _, err = s.db().Exec(ctx, `UPDATE quota_latest SET confirmed_at=NULL WHERE account_key=?`, key); err != nil {
 		t.Fatal(err)
 	}
 	if got, deduped, err := s.PutQuota(ctx, key, "client", holderA, older); err != nil || !deduped || got.ConfirmedAt == nil || !got.ConfirmedAt.Equal(x.MeasuredAt) {
@@ -264,7 +336,7 @@ func testQuotaDedupe(t *testing.T, s *Store) {
 		t.Fatalf("dedupe change: %+v deduped=%v %v", next, deduped, err)
 	}
 	var storedCA *string
-	if err = s.db().QueryRow(ctx, s.q(`SELECT value->>'confirmed_at' FROM quota_observations WHERE id=$1`, `SELECT JSON_UNQUOTE(JSON_EXTRACT(value,'$.confirmed_at')) FROM quota_observations WHERE id=?`), next.ID).Scan(&storedCA); err != nil || storedCA != nil {
+	if err = s.db().QueryRow(ctx, `SELECT JSON_UNQUOTE(JSON_EXTRACT(value,'$.confirmed_at')) FROM quota_observations WHERE id=?`, next.ID).Scan(&storedCA); err != nil || storedCA != nil {
 		t.Fatalf("confirmed_at stored: %v %v", storedCA, err)
 	}
 	latestQ, err = s.LatestQuota(ctx, key)
@@ -303,13 +375,8 @@ func testQuotaDedupe(t *testing.T, s *Store) {
 	}
 }
 
-func TestQuotaObservationHistoryPostgres(t *testing.T) {
-	s, _ := searchTestStore(t)
-	testQuotaObservationHistory(t, s)
-}
-
-func testQuotaObservationHistory(t *testing.T, s *Store) {
-	t.Helper()
+func TestQuotaObservationHistory(t *testing.T) {
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	key := quotaTestKey
 	base := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
@@ -319,7 +386,7 @@ func testQuotaObservationHistory(t *testing.T, s *Store) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.db().Exec(ctx, s.q(`INSERT INTO quota_observations(account_key,kind,window_key,measured_at,value) VALUES($1,'auto','',$2,$3)`, `INSERT INTO quota_observations(account_key,kind,window_key,measured_at,value) VALUES(?,'auto','',?,?)`), key, at, value); err != nil {
+		if _, err := s.db().Exec(ctx, `INSERT INTO quota_observations(account_key,kind,window_key,measured_at,value) VALUES(?,'auto','',?,?)`, key, at, value); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -344,17 +411,22 @@ func testQuotaObservationHistory(t *testing.T, s *Store) {
 	}
 }
 
-func TestQuotaRetentionPostgres(t *testing.T) {
-	s, pool := searchTestStore(t)
+func TestQuotaRetention(t *testing.T) {
+	s := mysqlSchemaStore(t)
+	// One connection, so a prune flag left on its session meets the later DELETE.
+	s.mysqlPool.SetMaxOpenConns(1)
 	ctx := context.Background()
 	const key = "claude:fedcba9876543210"
 	insert := func(measured time.Time, old bool) int64 {
-		var id int64
-		received := `clock_timestamp()`
+		received := `UTC_TIMESTAMP(6)`
 		if old {
-			received = `clock_timestamp()-interval '100 days'`
+			received = `DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 100 DAY)`
 		}
-		err := pool.QueryRow(ctx, `INSERT INTO quota_observations(account_key,kind,window_key,measured_at,value,received_at) VALUES($1,'auto','',$2,'{}'::jsonb,`+received+`) RETURNING id`, key, measured).Scan(&id)
+		result, err := s.mysqlPool.ExecContext(ctx, `INSERT INTO quota_observations(account_key,kind,window_key,measured_at,value,received_at) VALUES(?,'auto','',?,'{}',`+received+`)`, key, measured.UTC())
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := result.LastInsertId()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -363,18 +435,19 @@ func TestQuotaRetentionPostgres(t *testing.T) {
 	oldReferenced := insert(time.Now(), true)
 	oldFree := insert(time.Now(), true)
 	freshFree := insert(time.Now(), false)
-	if _, err := pool.Exec(ctx, `INSERT INTO quota_latest(account_key,kind,window_key,observation_id,measured_at) VALUES($1,'auto','',$2,$3)`, key, oldReferenced, time.Now()); err != nil {
+	if _, err := s.db().Exec(ctx, `INSERT INTO quota_latest(account_key,kind,window_key,observation_id,measured_at) VALUES(?,'auto','',?,?)`, key, oldReferenced, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
-	// No delete outside the retention function: an arbitrary DELETE, every
-	// UPDATE and TRUNCATE all stay blocked.
-	if _, err := pool.Exec(ctx, `DELETE FROM quota_observations WHERE id=$1`, oldFree); err == nil {
+	// No delete outside the retention prune: an arbitrary DELETE, every
+	// UPDATE and TRUNCATE all stay blocked. MySQL has no TRUNCATE trigger: the
+	// quota_latest foreign key refuses this one (hk 12509).
+	if _, err := s.db().Exec(ctx, `DELETE FROM quota_observations WHERE id=?`, oldFree); err == nil {
 		t.Fatal("retention arbitrary delete allowed")
 	}
-	if _, err := pool.Exec(ctx, `UPDATE quota_observations SET value='{}'`); err == nil {
+	if _, err := s.db().Exec(ctx, `UPDATE quota_observations SET value='{}'`); err == nil {
 		t.Fatal("retention update allowed")
 	}
-	if _, err := pool.Exec(ctx, `TRUNCATE quota_observations`); err == nil {
+	if _, err := s.db().Exec(ctx, `TRUNCATE quota_observations`); err == nil {
 		t.Fatal("retention truncate allowed")
 	}
 	n, err := s.PruneQuotaHistory(ctx)
@@ -386,7 +459,7 @@ func TestQuotaRetentionPostgres(t *testing.T) {
 	}
 	for id, want := range map[int64]bool{oldReferenced: true, oldFree: false, freshFree: true} {
 		var exists bool
-		if err := pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM quota_observations WHERE id=$1)`, id).Scan(&exists); err != nil || exists != want {
+		if err := s.db().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM quota_observations WHERE id=?)`, id).Scan(&exists); err != nil || exists != want {
 			t.Fatalf("retention referenced guard id=%d exists=%v want=%v %v", id, exists, want, err)
 		}
 	}
@@ -394,18 +467,10 @@ func TestQuotaRetentionPostgres(t *testing.T) {
 	if n, err = s.PruneQuotaHistory(ctx); err != nil || n != 0 {
 		t.Fatalf("retention second prune=%d %v", n, err)
 	}
-	// The prune flag must not outlive the function inside a larger
-	// transaction: a later arbitrary DELETE in the same transaction stays blocked.
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `SELECT quota_prune_history()`); err != nil {
-		t.Fatalf("retention prune in tx: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM quota_observations WHERE id=$1`, freshFree); err == nil {
-		t.Fatal("retention prune flag leaked into the enclosing transaction")
+	// The prune flag must not outlive the prune on its session: a later
+	// arbitrary DELETE on the same connection stays blocked.
+	if _, err := s.db().Exec(ctx, `DELETE FROM quota_observations WHERE id=?`, freshFree); err == nil {
+		t.Fatal("retention prune flag leaked into the pool")
 	}
 }
 func TestQuotaPresenceValidation(t *testing.T) {
@@ -438,46 +503,10 @@ func TestQuotaPresenceValidation(t *testing.T) {
 		}
 	}
 }
-func TestQuotaPresencePostgres(t *testing.T) {
-	s, pool := searchTestStore(t)
+func TestQuotaPresence(t *testing.T) {
+	s, url := quotaMigrationStore(t)
 	ctx := context.Background()
-	if err := s.migrate(ctx); err != nil {
-		t.Fatal("idempotent migration", err)
-	}
-	a := testQuotaPresence(t, s)
-	var count int
-	var err error
-	var v24 bool
-	if err = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_version WHERE version=24)`).Scan(&v24); err != nil || !v24 {
-		t.Fatalf("presence schema_version row missing: %v", err)
-	}
-	// Replay a v23 database: no presence table, no v24 row. Restart restores
-	// both, and a second restart over existing rows keeps them.
-	for _, q := range []string{`DROP TABLE quota_presence`, `DELETE FROM schema_version WHERE version=24`} {
-		if _, err = pool.Exec(ctx, q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err = s.migrate(ctx); err != nil {
-		t.Fatal("migrate on v23 state", err)
-	}
-	if _, err = s.PutQuotaPresence(ctx, a); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.migrate(ctx); err != nil {
-		t.Fatal("re-migrate with presence rows", err)
-	}
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM quota_presence`).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("presence rows after re-migrate=%d %v", count, err)
-	}
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM schema_version WHERE version=24`).Scan(&count); err != nil || count != 1 {
-		t.Fatalf("v24 rows after re-migrate=%d %v", count, err)
-	}
-}
-
-func testQuotaPresence(t *testing.T, s *Store) QuotaPresence {
-	t.Helper()
-	ctx := context.Background()
+	quotaRemigrate(t, s, url)
 	empty, truncated, err := s.QuotaPresence(ctx, "", "", 10)
 	if err != nil || empty == nil || len(empty) != 0 || truncated {
 		t.Fatalf("empty presence=%v truncated=%v %v", empty, truncated, err)
@@ -557,18 +586,57 @@ func testQuotaPresence(t *testing.T, s *Store) QuotaPresence {
 	if err != nil || len(byKey) != 1 || !byKey[0].LastSeen.Equal(newer.LastSeen.Add(8*time.Second)) {
 		t.Fatalf("concurrent newest=%+v %v", byKey, err)
 	}
-	return a
+	// A restart that runs the quota migrations again keeps the rows.
+	quotaRemigrate(t, s, url)
+	if err = s.db().QueryRow(ctx, `SELECT count(*) FROM quota_presence`).Scan(&count); err != nil || count != 3 {
+		t.Fatalf("presence rows after re-migrate=%d %v", count, err)
+	}
+}
+
+// PostgreSQL only, removed with slice 8 of hk 12353: it replays a v23
+// PostgreSQL schema and reads the schema_version rows, which MySQL does not
+// have.
+func TestQuotaPresencePostgresUpgrade(t *testing.T) {
+	s, pool := searchTestStore(t)
+	ctx := context.Background()
+	if err := s.migrate(ctx); err != nil {
+		t.Fatal("idempotent migration", err)
+	}
+	a := QuotaPresence{HostID: "host-a", AccountKey: quotaTestKey, LastSeen: time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Microsecond)}
+	var count int
+	var err error
+	var v24 bool
+	if err = pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_version WHERE version=24)`).Scan(&v24); err != nil || !v24 {
+		t.Fatalf("presence schema_version row missing: %v", err)
+	}
+	// Replay a v23 database: no presence table, no v24 row. Restart restores
+	// both, and a second restart over existing rows keeps them.
+	for _, q := range []string{`DROP TABLE quota_presence`, `DELETE FROM schema_version WHERE version=24`} {
+		if _, err = pool.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = s.migrate(ctx); err != nil {
+		t.Fatal("migrate on v23 state", err)
+	}
+	if _, err = s.PutQuotaPresence(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.migrate(ctx); err != nil {
+		t.Fatal("re-migrate with presence rows", err)
+	}
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM quota_presence`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("presence rows after re-migrate=%d %v", count, err)
+	}
+	if err = pool.QueryRow(ctx, `SELECT count(*) FROM schema_version WHERE version=24`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("v24 rows after re-migrate=%d %v", count, err)
+	}
 }
 
 // A granted client inventing host ids cannot grow an account past the cap or
 // evict hosts already present; rows past retention are hidden and pruned.
-func TestQuotaPresenceBoundsPostgres(t *testing.T) {
-	s, _ := searchTestStore(t)
-	testQuotaPresenceBounds(t, s)
-}
-
-func testQuotaPresenceBounds(t *testing.T, s *Store) {
-	t.Helper()
+func TestQuotaPresenceBounds(t *testing.T) {
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	seen := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 	for i := 0; i < QuotaPresenceHosts; i++ {
@@ -602,12 +670,12 @@ func testQuotaPresenceBounds(t *testing.T, s *Store) {
 	}
 	wg.Wait()
 	var count int
-	if err := s.db().QueryRow(ctx, s.q(`SELECT count(*) FROM quota_presence WHERE account_key=$1`, `SELECT count(*) FROM quota_presence WHERE account_key=?`), quotaTestKey).Scan(&count); err != nil || count != QuotaPresenceHosts {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM quota_presence WHERE account_key=?`, quotaTestKey).Scan(&count); err != nil || count != QuotaPresenceHosts {
 		t.Fatalf("rows at cap=%d %v", count, err)
 	}
 	// Age one row past retention: listings hide it at once, and the next
 	// write for the account prunes it, freeing the slot for a new host.
-	if _, err := s.db().Exec(ctx, s.q(`UPDATE quota_presence SET last_seen=clock_timestamp()-interval '31 days' WHERE host_id='host-63' AND account_key=$1`, `UPDATE quota_presence SET last_seen=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 31 DAY) WHERE host_id='host-63' AND account_key=?`), quotaTestKey); err != nil {
+	if _, err := s.db().Exec(ctx, `UPDATE quota_presence SET last_seen=DATE_SUB(UTC_TIMESTAMP(6), INTERVAL 31 DAY) WHERE host_id='host-63' AND account_key=?`, quotaTestKey); err != nil {
 		t.Fatal(err)
 	}
 	rows, _, err := s.QuotaPresence(ctx, "host-63", "", 10)
@@ -621,7 +689,7 @@ func testQuotaPresenceBounds(t *testing.T, s *Store) {
 	if err = s.db().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM quota_presence WHERE host_id='host-63')`).Scan(&stale); err != nil || stale {
 		t.Fatalf("stale row not pruned %v %v", stale, err)
 	}
-	if err = s.db().QueryRow(ctx, s.q(`SELECT count(*) FROM quota_presence WHERE account_key=$1`, `SELECT count(*) FROM quota_presence WHERE account_key=?`), quotaTestKey).Scan(&count); err != nil || count != QuotaPresenceHosts {
+	if err = s.db().QueryRow(ctx, `SELECT count(*) FROM quota_presence WHERE account_key=?`, quotaTestKey).Scan(&count); err != nil || count != QuotaPresenceHosts {
 		t.Fatalf("rows after prune=%d %v", count, err)
 	}
 }
@@ -717,7 +785,7 @@ func TestQuotaFreeContributionsJSONOmitZero(t *testing.T) {
 }
 
 func TestQuotaFreeBucketWithoutContributionsPersistsAndDedupes(t *testing.T) {
-	s := schemaStore(t, "quota_free_contributions")
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	const key = "devin:0123456789abcdef"
 	if _, err := s.LeaseQuota(ctx, key, "writer", holderA, 120); err != nil {
@@ -730,7 +798,7 @@ func TestQuotaFreeBucketWithoutContributionsPersistsAndDedupes(t *testing.T) {
 		t.Fatalf("initial put deduped=%v err=%v", deduped, err)
 	}
 	var hasContributions bool
-	if err = s.db().QueryRow(ctx, `SELECT value->'free_bucket' ? 'contributions' FROM quota_observations WHERE id=$1`, created.ID).Scan(&hasContributions); err != nil || hasContributions {
+	if err = s.db().QueryRow(ctx, `SELECT JSON_CONTAINS_PATH(value,'one','$.free_bucket.contributions') FROM quota_observations WHERE id=?`, created.ID).Scan(&hasContributions); err != nil || hasContributions {
 		t.Fatalf("stored free_bucket has contributions key=%v err=%v", hasContributions, err)
 	}
 	observation.MeasuredAt = measuredAt.Add(time.Minute)
@@ -745,7 +813,7 @@ func TestQuotaFreeBucketWithoutContributionsPersistsAndDedupes(t *testing.T) {
 		t.Fatalf("explicit empty contribution put id=%d deduped=%v err=%v", got.ID, deduped, err)
 	}
 	var contributionCount int
-	if err = s.db().QueryRow(ctx, `SELECT value->'free_bucket' ? 'contributions', jsonb_array_length(value->'free_bucket'->'contributions') FROM quota_observations WHERE id=$1`, got.ID).Scan(&hasContributions, &contributionCount); err != nil || !hasContributions || contributionCount != 0 {
+	if err = s.db().QueryRow(ctx, `SELECT JSON_CONTAINS_PATH(value,'one','$.free_bucket.contributions'), JSON_LENGTH(value,'$.free_bucket.contributions') FROM quota_observations WHERE id=?`, got.ID).Scan(&hasContributions, &contributionCount); err != nil || !hasContributions || contributionCount != 0 {
 		t.Fatalf("stored explicit empty contributions present=%v count=%d err=%v", hasContributions, contributionCount, err)
 	}
 }
@@ -785,8 +853,8 @@ func TestQuotaBalanceValidation(t *testing.T) {
 	}
 }
 
-func testQuotaBalance(t *testing.T, s *Store) {
-	t.Helper()
+func TestQuotaBalance(t *testing.T) {
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	const key = "codex:cccccccccccccccc"
 	if _, err := s.LeaseQuota(ctx, key, "client", holderA, 120); err != nil {
@@ -853,16 +921,11 @@ func testQuotaBalance(t *testing.T, s *Store) {
 	}
 }
 
-func TestQuotaBalancePostgres(t *testing.T) {
-	s, _ := searchTestStore(t)
-	testQuotaBalance(t, s)
-}
-
 // quota_latest.observation_id is a foreign key into quota_observations: the
-// PostgreSQL schema must refuse a latest row that names no observation.
-func TestQuotaLatestForeignKeyPostgres(t *testing.T) {
-	_, pool := searchTestStore(t)
-	_, err := pool.Exec(context.Background(), `INSERT INTO quota_latest(account_key,kind,window_key,observation_id,measured_at) VALUES($1,'manual','day',999999,now())`, quotaTestKey)
+// schema must refuse a latest row that names no observation.
+func TestQuotaLatestForeignKey(t *testing.T) {
+	s := mysqlSchemaStore(t)
+	_, err := s.db().Exec(context.Background(), `INSERT INTO quota_latest(account_key,kind,window_key,observation_id,measured_at) VALUES(?,'manual','day',999999,UTC_TIMESTAMP(6))`, quotaTestKey)
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "foreign key") {
 		t.Fatalf("quota_latest accepted an observation that does not exist: %v", err)
 	}

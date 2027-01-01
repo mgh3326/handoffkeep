@@ -2,6 +2,7 @@ package ciworkflow_test
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -396,7 +397,11 @@ func mainTierProblems(wf tierWorkflow) []string {
 		if !strings.Contains(ro, "("+mainPush+" && vars.HANDOFFKEEP_POST_LINUX_RUNNER)") || !strings.Contains(ro, ") || '") {
 			add("job %s runs-on %q must read HANDOFFKEEP_POST_LINUX_RUNNER on a main push only, with a hosted fallback", name, ro)
 		}
-		if name != "main-release-dryrun" {
+		// The mutants break the code MySQL runs, so their jobs take MySQL and
+		// no PostgreSQL (hk 12507).
+		if name == "main-reopen-mutants" || name == "main-quota-mutants" {
+			out = append(out, mutantJobProblems(wf, name)...)
+		} else if name != "main-release-dryrun" {
 			engine := "postgres"
 			if name == "main-migration-mysql" {
 				engine = "mysql"
@@ -409,15 +414,6 @@ func mainTierProblems(wf tierWorkflow) []string {
 			}
 		} else if len(j.Services) > 0 {
 			add("job %s must not declare services (release build needs no database)", name)
-		}
-		// The reopen mutants run internal/api tests, which need MySQL.
-		if name == "main-reopen-mutants" {
-			if !reflect.DeepEqual(j.Services["mysql"], any(mysqlService(wf))) {
-				add("job %s needs mysql-store-shard's mysql service", name)
-			}
-			if !strings.HasPrefix(fmt.Sprint(j.Env["HANDOFFKEEP_TEST_MYSQL_URL"]), "mysql://") {
-				add("job %s must set HANDOFFKEEP_TEST_MYSQL_URL", name)
-			}
 		}
 	}
 
@@ -439,6 +435,30 @@ func mainTierProblems(wf tierWorkflow) []string {
 		}
 	}
 	return append(out, mysqlSmokeProblems(wf)...)
+}
+
+// mutantJobProblems checks a mutant job: mysql-store-shard's MySQL service is
+// its only service, and it names that database and no PostgreSQL one.
+func mutantJobProblems(wf tierWorkflow, name string) []string {
+	var out []string
+	add := func(f string, a ...any) { out = append(out, fmt.Sprintf(name+": "+f, a...)) }
+	j := wf.Jobs[name]
+	if len(j.Services) != 1 || !reflect.DeepEqual(j.Services["mysql"], any(mysqlService(wf))) {
+		add("the only service must be mysql-store-shard's mysql service, got %v", j.Services)
+	}
+	if url := fmt.Sprint(j.Env["HANDOFFKEEP_TEST_MYSQL_URL"]); !strings.HasPrefix(url, "mysql://") {
+		add("HANDOFFKEEP_TEST_MYSQL_URL is %q, want a mysql:// address", url)
+	}
+	envs := []map[string]any{j.Env}
+	for _, s := range j.Steps {
+		envs = append(envs, s.Env)
+	}
+	for _, env := range envs {
+		if _, ok := env["HANDOFFKEEP_TEST_DB_URL"]; ok {
+			add("must not set HANDOFFKEEP_TEST_DB_URL: the mutants run on MySQL only")
+		}
+	}
+	return out
 }
 
 // mysqlService is the MySQL service every job shares: mysql-store-shard's.
@@ -1287,6 +1307,46 @@ func TestPullRequestsStayOnHostedRunners(t *testing.T) {
 		}
 		for _, p := range append(prRunnerProblems(name, wf), selfHostedProblems(name, wf)...) {
 			t.Error(p)
+		}
+	}
+}
+
+// Each mutant job passes as it is and fails with any PostgreSQL added or its
+// MySQL service or address taken away.
+func TestCIMutantJobsTakeMySQLOnly(t *testing.T) {
+	for _, name := range []string{"main-quota-mutants", "main-reopen-mutants"} {
+		for _, m := range []struct {
+			name  string
+			alter func(j *tierJob)
+		}{
+			{"postgres-service-added", func(j *tierJob) { j.Services["postgres"] = map[string]any{"image": "postgres:17"} }},
+			{"mysql-service-dropped", func(j *tierJob) { delete(j.Services, "mysql") }},
+			{"other-mysql-image", func(j *tierJob) {
+				svc := maps.Clone(j.Services["mysql"].(map[string]any))
+				svc["image"] = "mysql:8"
+				j.Services["mysql"] = svc
+			}},
+			{"mysql-url-dropped", func(j *tierJob) { delete(j.Env, "HANDOFFKEEP_TEST_MYSQL_URL") }},
+			{"postgres-url-on-job", func(j *tierJob) { j.Env["HANDOFFKEEP_TEST_DB_URL"] = "postgres://localhost/hk" }},
+			{"postgres-url-on-step", func(j *tierJob) {
+				j.Steps[len(j.Steps)-1].Env = map[string]any{"HANDOFFKEEP_TEST_DB_URL": "postgres://localhost/hk"}
+			}},
+		} {
+			t.Run(name+"/"+m.name, func(t *testing.T) {
+				var wf tierWorkflow
+				if err := yaml.Unmarshal(allWorkflows(t), &wf); err != nil {
+					t.Fatal(err)
+				}
+				if problems := mutantJobProblems(wf, name); len(problems) != 0 {
+					t.Fatalf("the workflow as it is: %v", problems)
+				}
+				j := wf.Jobs[name]
+				m.alter(&j)
+				wf.Jobs[name] = j
+				if len(mainTierProblems(wf)) == 0 {
+					t.Fatal("the main tier checks accepted it")
+				}
+			})
 		}
 	}
 }

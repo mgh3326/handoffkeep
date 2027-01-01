@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Kill reopen regression mutants with narrow tests and Go source overlays.
 
-Every mutant needs CI's PostgreSQL service. No source file in the checkout is
-modified.
+Every mutant needs CI's MySQL service, the engine production runs on. No
+source file in the checkout is modified.
 """
 
 import argparse
@@ -58,8 +58,8 @@ def run_test(package, test, overlay=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args()
-    if not os.environ.get("HANDOFFKEEP_TEST_DB_URL"):
-        parser.error("HANDOFFKEEP_TEST_DB_URL is required")
+    if not os.environ.get("HANDOFFKEEP_TEST_MYSQL_URL"):
+        parser.error("HANDOFFKEEP_TEST_MYSQL_URL is required")
     selected = MUTANTS
     with tempfile.TemporaryDirectory(prefix="hk-reopen-mutants-") as work:
         for name, relative, old, new, test, assertion in selected:
