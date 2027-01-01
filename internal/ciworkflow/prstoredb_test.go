@@ -326,7 +326,7 @@ func TestPRStoreCoverage(t *testing.T) {
 	for _, p := range storeShardCommandProblems(shard) {
 		t.Error(p)
 	}
-	for _, name := range []string{"main-packages", "deploy-linux"} {
+	for _, name := range []string{"main-store-1", "main-store-2", "main-packages", "deploy-linux"} {
 		j := wf.Jobs[name]
 		if j.Env[mysql] != shard.Env[mysql] || !reflect.DeepEqual(j.Services["mysql"], shard.Services["mysql"]) || j.Services["postgres"] == nil {
 			t.Errorf("%s must run both engines with the shard's MySQL settings", name)
