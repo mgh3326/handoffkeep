@@ -857,3 +857,13 @@ func TestQuotaBalancePostgres(t *testing.T) {
 	s, _ := searchTestStore(t)
 	testQuotaBalance(t, s)
 }
+
+// quota_latest.observation_id is a foreign key into quota_observations: the
+// PostgreSQL schema must refuse a latest row that names no observation.
+func TestQuotaLatestForeignKeyPostgres(t *testing.T) {
+	_, pool := searchTestStore(t)
+	_, err := pool.Exec(context.Background(), `INSERT INTO quota_latest(account_key,kind,window_key,observation_id,measured_at) VALUES($1,'manual','day',999999,now())`, quotaTestKey)
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "foreign key") {
+		t.Fatalf("quota_latest accepted an observation that does not exist: %v", err)
+	}
+}

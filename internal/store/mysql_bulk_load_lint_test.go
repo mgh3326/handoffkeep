@@ -38,9 +38,9 @@ func TestMySQLBulkLoadSetterSpellings(t *testing.T) {
 	}
 }
 
-// Only the copy tool may set the bypass in production code. Tests are
-// excluded because they deliberately exercise both sides of the guard.
-func TestMySQLBulkLoadSetterIsCopyToolOnly(t *testing.T) {
+// No production code may set the bypass. Tests are excluded because they
+// deliberately exercise both sides of the guard.
+func TestMySQLBulkLoadSetterIsNotInProduction(t *testing.T) {
 	root := filepath.Join("..", "..")
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -53,12 +53,7 @@ func TestMySQLBulkLoadSetterIsCopyToolOnly(t *testing.T) {
 			}
 			return nil
 		}
-		normalizedPath := filepath.ToSlash(path)
-		// The single binary dispatches store-copy through cmd/handoffkeep;
-		// the store package owns its SQL implementation and session setting.
-		if strings.HasSuffix(path, "_test.go") ||
-			strings.Contains(normalizedPath, "/cmd/store-copy/") ||
-			strings.HasSuffix(normalizedPath, "/internal/store/copy.go") {
+		if strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
 		switch filepath.Ext(path) {
