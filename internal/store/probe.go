@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 
@@ -31,7 +30,7 @@ func probeMySQL(ctx context.Context, dsn string) error {
 	if dsn == "" {
 		return errors.New("store has no mysql dsn")
 	}
-	db, err := sql.Open("mysql", dsn)
+	db, err := openMySQLDB(dsn)
 	if err != nil {
 		return fmt.Errorf("open mysql probe: %w", err)
 	}

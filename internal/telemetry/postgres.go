@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/getsentry/sentry-go"
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,18 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 )
+
+// sqlDialect is what differs between the databases in a statement's span: the
+// db.system value and the lexical rules that name and scrub the statement.
+type sqlDialect struct {
+	system string
+	// relation matches the first table of a statement.
+	relation *regexp.Regexp
+	// mysql selects MySQL's quoting and comment rules in normalizeStatement.
+	mysql bool
+}
+
+var postgresSQL = sqlDialect{system: "postgresql", relation: firstRelation}
 
 // QueryTracer traces Query, QueryRow and Exec, including calls on transactions.
 // A query becomes a Sentry span under a sampled Sentry transaction and an OTLP
@@ -67,46 +80,70 @@ func Label(ctx context.Context, name string) context.Context {
 }
 
 func (QueryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if count, ok := ctx.Value(queryCountKey{}).(*QueryCount); ok {
-		count.n.Add(1)
-	}
-	sentryParent := sentry.SpanFromContext(ctx)
-	otelParent := trace.SpanFromContext(ctx)
-	sentryOn := sentryParent != nil && sentryParent.Sampled == sentry.SampledTrue
-	otelOn := otelParent.IsRecording()
+	countStatement(ctx)
+	sentryOn, otelOn := traced(ctx)
 	if !sentryOn && !otelOn {
 		return ctx
 	}
-	statement := normalizeSQL(data.SQL)
-	label := queryLabel(ctx, data.SQL)
+	ctx, spans := startSpans(ctx, postgresSQL, data.SQL, time.Time{})
+	return context.WithValue(ctx, querySpanKey{}, spans)
+}
+
+// countStatement adds one statement to the count of ctx, when it carries one.
+func countStatement(ctx context.Context) {
+	if count, ok := ctx.Value(queryCountKey{}).(*QueryCount); ok {
+		count.n.Add(1)
+	}
+}
+
+// traced reports which backends record a statement that runs under ctx.
+func traced(ctx context.Context) (sentryOn, otelOn bool) {
+	parent := sentry.SpanFromContext(ctx)
+	return parent != nil && parent.Sampled == sentry.SampledTrue, trace.SpanFromContext(ctx).IsRecording()
+}
+
+// startSpans opens the spans of one statement under ctx, on each backend that
+// records it. A zero start means now.
+func startSpans(ctx context.Context, dialect sqlDialect, sql string, start time.Time) (context.Context, querySpans) {
+	sentryOn, otelOn := traced(ctx)
+	otelParent := trace.SpanFromContext(ctx)
+	statement := normalizeStatement(sql, dialect.mysql)
+	label := queryLabel(ctx, dialect, sql)
 	var spans querySpans
 	if sentryOn {
 		span := sentry.StartSpan(ctx, "db.sql.query", sentry.WithDescription(label))
-		span.SetData("db.system", "postgresql")
+		if !start.IsZero() {
+			span.StartTime = start
+		}
+		span.SetData("db.system", dialect.system)
 		spans.sentry = span
 		ctx = span.Context()
 	}
 	if otelOn {
-		var span trace.Span
-		ctx, span = otelParent.TracerProvider().Tracer(otlpTracerName).Start(ctx, "db.sql.query",
+		options := []trace.SpanStartOption{
 			trace.WithSpanKind(trace.SpanKindClient),
 			trace.WithAttributes(
-				attribute.String("db.system", "postgresql"),
+				attribute.String("db.system", dialect.system),
 				attribute.String("db.query.label", label),
 				attribute.String("db.query.text", statement),
 			),
-		)
+		}
+		if !start.IsZero() {
+			options = append(options, trace.WithTimestamp(start))
+		}
+		var span trace.Span
+		ctx, span = otelParent.TracerProvider().Tracer(otlpTracerName).Start(ctx, "db.sql.query", options...)
 		spans.otel = span
 	}
-	return context.WithValue(ctx, querySpanKey{}, spans)
+	return ctx, spans
 }
 
 // queryLabel is the explicit Label when one is set, else the shape label.
-func queryLabel(ctx context.Context, sql string) string {
+func queryLabel(ctx context.Context, dialect sqlDialect, sql string) string {
 	if name, ok := ctx.Value(queryLabelKey{}).(string); ok {
 		return name
 	}
-	return shapeLabel(sql)
+	return shapeLabel(sql, dialect.relation)
 }
 
 var (
@@ -119,12 +156,12 @@ var (
 // UPDATE or JOIN is kept: a quoted identifier that holds more than that (a
 // hyphen, a space) yields no table, so no part of it reaches a label. A
 // statement without a table yields its verb alone, or "statement".
-func shapeLabel(sql string) string {
+func shapeLabel(sql string, relation *regexp.Regexp) string {
 	verb := "statement"
 	if m := leadingVerb.FindStringSubmatch(sql); m != nil {
 		verb = strings.ToLower(m[1])
 	}
-	if m := firstRelation.FindStringSubmatch(sql); m != nil {
+	if m := relation.FindStringSubmatch(sql); m != nil {
 		return verb + " " + strings.ToLower(m[1])
 	}
 	return verb
@@ -135,17 +172,22 @@ func (QueryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.Trac
 	if !ok {
 		return
 	}
+	spans.end(data.CommandTag.RowsAffected(), data.Err != nil)
+}
+
+// end closes the spans of one statement; on the zero querySpans it does nothing.
+func (spans querySpans) end(rowsAffected int64, failed bool) {
 	if span := spans.sentry; span != nil {
-		span.SetData("db.rows_affected", data.CommandTag.RowsAffected())
+		span.SetData("db.rows_affected", rowsAffected)
 		span.Status = sentry.SpanStatusOK
-		if data.Err != nil {
+		if failed {
 			span.Status = sentry.SpanStatusInternalError
 		}
 		span.Finish()
 	}
 	if span := spans.otel; span != nil {
-		span.SetAttributes(attribute.Int64("db.rows_affected", data.CommandTag.RowsAffected()))
-		if data.Err != nil {
+		span.SetAttributes(attribute.Int64("db.rows_affected", rowsAffected))
+		if failed {
 			// The error text can carry request content, so only the status is kept.
 			span.SetStatus(codes.Error, "")
 		}
@@ -155,17 +197,20 @@ func (QueryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.Trac
 
 var numberLiteral = regexp.MustCompile(`(?i)^(?:0x[0-9a-f_]+|0o[0-7_]+|0b[01_]+|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:e[+-]?[0-9_]+)?)`)
 
-// normalizeSQL removes values even from SQL that didn't use bind parameters.
-// Quoted identifiers are also removed: dynamic identifiers can contain content.
-// Malformed or oversized input is discarded instead of risking partial scrubs.
-func normalizeSQL(sql string) string {
+// normalizeStatement removes values even from SQL that didn't use bind
+// parameters. Quoted identifiers are also removed: dynamic identifiers can
+// contain content. Malformed or oversized input is discarded instead of risking
+// partial scrubs. mysql adds MySQL's rules: backticks quote an identifier, "#"
+// starts a comment, and "--" starts one only before a space or control byte.
+func normalizeStatement(sql string, mysql bool) string {
 	if len(sql) > 16<<10 {
 		return "[filtered statement]"
 	}
 	var out strings.Builder
 	for i := 0; i < len(sql); {
 		switch {
-		case strings.HasPrefix(sql[i:], "--"):
+		case strings.HasPrefix(sql[i:], "--") && (!mysql || i+2 >= len(sql) || sql[i+2] <= ' '),
+			mysql && sql[i] == '#':
 			end := strings.IndexAny(sql[i:], "\r\n")
 			if end < 0 {
 				i = len(sql)
@@ -192,13 +237,13 @@ func normalizeSQL(sql string) string {
 				return "[filtered statement]"
 			}
 			out.WriteByte(' ')
-		case sql[i] == '\'' || sql[i] == '"':
+		case sql[i] == '\'' || sql[i] == '"' || mysql && sql[i] == '`':
 			quote := sql[i]
 			// Backslash escapes a quote only inside E'...' strings. In any other
 			// string its meaning depends on the session's
 			// standard_conforming_strings and on U&'...' escapes, so a backslash
 			// there filters the whole statement rather than guess a boundary.
-			escapes := quote == '\'' && i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i < 2 || !identByte(sql[i-2]))
+			escapes := !mysql && quote == '\'' && i > 0 && (sql[i-1] == 'E' || sql[i-1] == 'e') && (i < 2 || !identByte(sql[i-2]))
 			i++
 			closed := false
 			for i < len(sql) {
