@@ -36,9 +36,9 @@ func reviewJSON(t *testing.T, r ChangeReview) map[string]any {
 var reviewHistoryKeys = []string{"reviewer", "same_family", "delta", "quiet", "outside_diff_blocking", "patch_digest"}
 
 func TestReviewHistoryRoundTrip(t *testing.T) {
-	s := schemaStore(t, "review_history")
+	s := mysqlSchemaStore(t)
 	repo := "example/review-history"
-	x := flowTask(t, s, s.pool, "implement", StateBacklog, false)
+	x := changesFlowTask(t, s, "implement", StateBacklog, false)
 	pr := repoPR(repo, 1)
 	digest := strings.Repeat("ab", 16)
 	full := TaskEventReview{ReviewedHead: testSHA1, PatchID: "abcdef0123", Round: 1, Pass: 1, Lens: "correctness", Verdict: "pass",
@@ -73,7 +73,7 @@ func TestReviewHistoryRoundTrip(t *testing.T) {
 		}
 	}
 	var nulls int
-	if err := s.pool.QueryRow(t.Context(), `SELECT count(*) FROM reviews WHERE pass=2 AND reviewer IS NULL AND same_family IS NULL AND delta IS NULL AND quiet IS NULL AND outside_diff_blocking IS NULL AND patch_digest IS NULL AND change_id=(SELECT id FROM changes WHERE repo=$1)`, repo).Scan(&nulls); err != nil || nulls != 1 {
+	if err := s.db().QueryRow(t.Context(), `SELECT count(*) FROM reviews WHERE pass=2 AND reviewer IS NULL AND same_family IS NULL AND delta IS NULL AND quiet IS NULL AND outside_diff_blocking IS NULL AND patch_digest IS NULL AND change_id=(SELECT id FROM changes WHERE repo=?)`, repo).Scan(&nulls); err != nil || nulls != 1 {
 		t.Fatalf("NULL columns: n=%d err=%v", nulls, err)
 	}
 
@@ -113,7 +113,7 @@ func TestReviewHistoryRoundTrip(t *testing.T) {
 func TestReviewHistoryFillsBareRow(t *testing.T) {
 	f := newStateFixture(t, "rh_bare")
 	digest := strings.Repeat("0a", 20)
-	x := flowTask(t, f.s, f.s.pool, "implement", StateBacklog, false)
+	x := changesFlowTask(t, f.s, "implement", StateBacklog, false)
 	event := func(rv TaskEventReview) {
 		t.Helper()
 		send(t, f.s, TaskSourceEvent{Source: SourceMergewakeReview, SourceRef: repoPR(f.ref.Repo, f.ref.PR), TaskID: x.ID, Reviews: []TaskEventReview{rv}})
@@ -168,7 +168,7 @@ func TestReviewHistoryFillsBareRow(t *testing.T) {
 	if r = review(1); r.Delta != nil || *r.Reviewer != "opus@high" {
 		t.Fatalf("findings write changed a reported row: %+v", r)
 	}
-	if n := f.count(t, `SELECT count(*) FROM reviews WHERE change_id=$1`, f.view(t, ChangeReadOptions{}).Change.ID); n != 3 {
+	if n := f.count(t, `SELECT count(*) FROM reviews WHERE change_id=?`, f.view(t, ChangeReadOptions{}).Change.ID); n != 3 {
 		t.Fatalf("reviews=%d", n)
 	}
 }
@@ -284,17 +284,14 @@ func TestChangeCheckDeliveryID(t *testing.T) {
 }
 
 func TestReviewHistoryMigration(t *testing.T) {
-	s := schemaStore(t, "review_history_mig")
+	s := mysqlSchemaStore(t)
 	var n int
-	if err := s.pool.QueryRow(t.Context(), `SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND ((table_name='reviews' AND column_name IN ('reviewer','same_family','delta','quiet','outside_diff_blocking','patch_digest')) OR (table_name='change_checks' AND column_name='delivery_id'))`).Scan(&n); err != nil || n != 7 {
+	if err := s.db().QueryRow(t.Context(), `SELECT count(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND ((table_name='reviews' AND column_name IN ('reviewer','same_family','delta','quiet','outside_diff_blocking','patch_digest')) OR (table_name='change_checks' AND column_name='delivery_id'))`).Scan(&n); err != nil || n != 7 {
 		t.Fatalf("new columns: n=%d err=%v", n, err)
 	}
-	var id int64
 	now := time.Now().UTC()
-	if err := s.pool.QueryRow(t.Context(), `INSERT INTO changes(repo,pr_number,opened_at,created_at,updated_at) VALUES('example/rhmig',1,$1,$1,$1) RETURNING id`, now).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.pool.Exec(t.Context(), `INSERT INTO reviews(change_id,reviewed_head,round,pass,lens,recorded_at,outside_diff_blocking) VALUES($1,$2,1,1,'x',$3,-1)`, id, testSHA1, now); err == nil {
+	id := mysqlSetupInsert(t, s, `INSERT INTO changes(repo,pr_number,opened_at,created_at,updated_at) VALUES('example/rhmig',1,?,?,?)`, now, now, now)
+	if _, err := s.db().Exec(t.Context(), `INSERT INTO reviews(change_id,reviewed_head,round,pass,lens,recorded_at,outside_diff_blocking) VALUES(?,?,1,1,'x',?,-1)`, id, testSHA1, now); err == nil {
 		t.Fatal("a negative outside_diff_blocking was accepted")
 	}
 }
