@@ -77,12 +77,15 @@ fi
 smoke_db_drop "$db_name"
 smoke_db_create "$db_name"
 start "$tmp/old" "$MIGRATION_TEST_LISTEN"
-stop
 if [[ "$smoke_db_engine" == mysql ]]; then
-  # tasks is a synced table, so an autocommit insert is refused; the bulk-load
-  # variable that store-copy sets skips the sync triggers for this session.
-  smoke_mysql "$db_name" -e "SET @hk_bulk_load = 1; INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at) VALUES('migration-test','legacy','implement','backlog','test',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))"
-else
+  # tasks is a synced table on MySQL, which refuses a bare insert, so the
+  # previous binary writes the legacy task through its own API.
+  curl -fsS --max-time 10 -o /dev/null -H 'Authorization: Bearer test-token' -H 'Content-Type: application/json' \
+    --data-binary '{"lane":"migration-test","title":"legacy","kind":"implement","project":"handoffkeep","new":true}' \
+    "http://$MIGRATION_TEST_LISTEN/v1/tasks"
+fi
+stop
+if [[ "$smoke_db_engine" == postgres ]]; then
   psql "$HANDOFFKEEP_TEST_DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
 INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at)
 VALUES('migration-test','legacy','implement','backlog','test',now(),now());
