@@ -5,7 +5,7 @@ import (
 )
 
 func TestBenchKeysKeepTrailingSpaces(t *testing.T) {
-	testBenchKeysKeepTrailingSpaces(t, schemaStore(t, "bench_spaces"))
+	testBenchKeysKeepTrailingSpaces(t, mysqlSchemaStore(t))
 }
 
 func testBenchKeysKeepTrailingSpaces(t *testing.T, s *Store) {

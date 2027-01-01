@@ -6,7 +6,7 @@ import (
 )
 
 func TestReadActiveJobs(t *testing.T) {
-	st := schemaStore(t, "active_jobs")
+	st := mysqlSchemaStore(t)
 	first := workBoardTask(t, st, TaskRefs{})
 	second := workBoardTask(t, st, TaskRefs{})
 	third := workBoardTask(t, st, TaskRefs{})
@@ -23,18 +23,9 @@ func TestReadActiveJobs(t *testing.T) {
 		}
 	}
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	_, err := st.pool.Exec(ctx, `UPDATE jobs SET created_at=$1, role='worker', model=job_id, profile='high', harness='codex', effort='high'`, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = st.pool.Exec(ctx, `UPDATE jobs SET created_at=$1 WHERE job_id='old'`, at.Add(-time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = st.pool.Exec(ctx, `UPDATE jobs SET state='completed', created_at=$1 WHERE job_id IN ('terminal', 'only-done')`, at.Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
+	restWrite(t, st, `UPDATE jobs SET created_at=?, role='worker', model=job_id, profile='high', harness='codex', effort='high'`, at)
+	restWrite(t, st, `UPDATE jobs SET created_at=? WHERE job_id='old'`, at.Add(-time.Hour))
+	restWrite(t, st, `UPDATE jobs SET state='completed', created_at=? WHERE job_id IN ('terminal', 'only-done')`, at.Add(time.Hour))
 	jobs, err := st.ReadActiveJobs(ctx, []int64{first.ID, second.ID, fourth.ID})
 	if err != nil {
 		t.Fatal(err)

@@ -3,13 +3,11 @@ package store
 import (
 	"errors"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func newTask(t *testing.T, s *Store, pool *pgxpool.Pool, state string) Task {
+func newTask(t *testing.T, s *Store, state string) Task {
 	t.Helper()
-	return flowTask(t, s, pool, "implement", state, true)
+	return restFlowTask(t, s, "implement", state, true)
 }
 
 func setParent(t *testing.T, s *Store, child, parent Task) {
@@ -31,9 +29,9 @@ func eventsOfKind(x Task, kind string) []TaskEvent {
 }
 
 func TestParentLinkIsSingleAndAcyclic(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	a, b, c := newTask(t, s, pool, "backlog"), newTask(t, s, pool, "backlog"), newTask(t, s, pool, "backlog")
+	a, b, c := newTask(t, s, "backlog"), newTask(t, s, "backlog"), newTask(t, s, "backlog")
 	setParent(t, s, b, a)
 	setParent(t, s, c, b)
 	aID := a.ID
@@ -90,9 +88,9 @@ func TestParentLinkIsSingleAndAcyclic(t *testing.T) {
 }
 
 func TestRelationSelfLinksAndCycles(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	a, b, c := newTask(t, s, pool, "backlog"), newTask(t, s, pool, "backlog"), newTask(t, s, pool, "backlog")
+	a, b, c := newTask(t, s, "backlog"), newTask(t, s, "backlog"), newTask(t, s, "backlog")
 	for _, kind := range RelationKinds() {
 		if _, err := s.AddTaskRelation(ctx, a.ID, kind, a.ID, "tester"); err == nil {
 			t.Fatalf("%s self-link must be refused", kind)
@@ -127,7 +125,7 @@ func TestRelationSelfLinksAndCycles(t *testing.T) {
 		t.Fatalf("reverse related: changed=%t err=%v, want the same edge", changed, err)
 	}
 	var rows int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM task_relations WHERE kind='related' AND ((src_id=$1 AND dst_id=$2) OR (src_id=$2 AND dst_id=$1))`, a.ID, c.ID).Scan(&rows); err != nil || rows != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM task_relations WHERE kind='related' AND ((src_id=? AND dst_id=?) OR (src_id=? AND dst_id=?))`, a.ID, c.ID, c.ID, a.ID).Scan(&rows); err != nil || rows != 1 {
 		t.Fatalf("related rows=%d err=%v, want 1", rows, err)
 	}
 	// related has no cycle rule: a, b, c may all be related in a ring.
@@ -138,7 +136,7 @@ func TestRelationSelfLinksAndCycles(t *testing.T) {
 	}
 	// A duplicate_of that would close a cycle is refused whole: the task does
 	// not become a duplicate.
-	x, y := newTask(t, s, pool, "backlog"), newTask(t, s, pool, "backlog")
+	x, y := newTask(t, s, "backlog"), newTask(t, s, "backlog")
 	if changed, err := s.AddTaskRelation(ctx, x.ID, RelationDuplicateOf, y.ID, "tester"); err != nil || !changed {
 		t.Fatalf("x duplicate_of y: changed=%t err=%v", changed, err)
 	}
@@ -151,17 +149,17 @@ func TestRelationSelfLinksAndCycles(t *testing.T) {
 }
 
 func TestRelationSoftDeleteAndReAddConverge(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	a, b := newTask(t, s, pool, "backlog"), newTask(t, s, pool, "backlog")
+	a, b := newTask(t, s, "backlog"), newTask(t, s, "backlog")
 	count := func(live bool) int {
 		t.Helper()
-		q := `SELECT count(*) FROM task_relations WHERE kind='blocks' AND src_id=$1 AND dst_id=$2`
+		q := `SELECT count(*) FROM task_relations WHERE kind='blocks' AND src_id=? AND dst_id=?`
 		if live {
 			q += ` AND archived_at IS NULL`
 		}
 		var n int
-		if err := pool.QueryRow(ctx, q, a.ID, b.ID).Scan(&n); err != nil {
+		if err := s.db().QueryRow(ctx, q, a.ID, b.ID).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -205,11 +203,11 @@ func TestRelationSoftDeleteAndReAddConverge(t *testing.T) {
 }
 
 func TestDuplicateAndDuplicateOfTogether(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	target := newTask(t, s, pool, "backlog")
+	target := newTask(t, s, "backlog")
 	// Without duplicate_of the state is refused and nothing changes.
-	x := newTask(t, s, pool, "backlog")
+	x := newTask(t, s, "backlog")
 	if _, err := s.TransitionTask(ctx, x.ID, "duplicate", "tester", "same as the target", nil, ""); !errors.Is(err, ErrDuplicateOfRequired) {
 		t.Fatalf("duplicate without duplicate_of: err=%v, want ErrDuplicateOfRequired", err)
 	}
@@ -225,7 +223,7 @@ func TestDuplicateAndDuplicateOfTogether(t *testing.T) {
 		t.Fatalf("relations: %+v", detail.Relations)
 	}
 	// A bad target rolls the whole step back: no relation and no state change.
-	y := newTask(t, s, pool, "backlog")
+	y := newTask(t, s, "backlog")
 	if _, err := s.TransitionTaskWith(ctx, y.ID, TransitionInput{To: "duplicate", By: "tester", Note: "x", DuplicateOf: 999999999}); !errors.Is(err, ErrTaskNotFound) {
 		t.Fatalf("duplicate of a missing task: err=%v, want ErrTaskNotFound", err)
 	}
@@ -237,7 +235,7 @@ func TestDuplicateAndDuplicateOfTogether(t *testing.T) {
 		t.Fatal("duplicate_of on a non-duplicate transition must be refused")
 	}
 	// Adding the relation moves the task to duplicate in the same transaction.
-	z := newTask(t, s, pool, "unstarted")
+	z := newTask(t, s, "unstarted")
 	if changed, err := s.AddTaskRelation(ctx, z.ID, RelationDuplicateOf, target.ID, "tester"); err != nil || !changed {
 		t.Fatalf("add duplicate_of: changed=%t err=%v", changed, err)
 	}
@@ -262,7 +260,7 @@ func TestDuplicateAndDuplicateOfTogether(t *testing.T) {
 		t.Fatalf("re-add duplicate_of: changed=%t err=%v", changed, err)
 	}
 	// A task that is already completed cannot become a duplicate by edge.
-	done := newTask(t, s, pool, "merged")
+	done := newTask(t, s, "merged")
 	if _, err := s.AddTaskRelation(ctx, done.ID, RelationDuplicateOf, target.ID, "tester"); !errors.Is(err, ErrTaskConflict) {
 		t.Fatalf("duplicate_of on a merged task: err=%v, want ErrTaskConflict", err)
 	}
@@ -270,12 +268,12 @@ func TestDuplicateAndDuplicateOfTogether(t *testing.T) {
 
 // autoCloseFamily files a parent in parentState with children seeded in the
 // given states.
-func autoCloseFamily(t *testing.T, s *Store, pool *pgxpool.Pool, parentState string, childStates ...string) (Task, []Task) {
+func autoCloseFamily(t *testing.T, s *Store, parentState string, childStates ...string) (Task, []Task) {
 	t.Helper()
-	parent := newTask(t, s, pool, parentState)
+	parent := newTask(t, s, parentState)
 	kids := make([]Task, 0, len(childStates))
 	for _, st := range childStates {
-		kid := newTask(t, s, pool, st)
+		kid := newTask(t, s, st)
 		setParent(t, s, kid, parent)
 		kids = append(kids, kid)
 	}
@@ -291,10 +289,10 @@ func move(t *testing.T, s *Store, id int64, to string) {
 
 // TestAutoCloseTable covers each row of the design's Hierarchy table, Q5 and Q6.
 func TestAutoCloseTable(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 
 	t.Run("a child not settled leaves the parent alone", func(t *testing.T) {
-		parent, kids := autoCloseFamily(t, s, pool, "developing", "reviewing", "developing")
+		parent, kids := autoCloseFamily(t, s, "developing", "reviewing", "developing")
 		move(t, s, kids[0].ID, "merged")
 		if got := stateOf(t, s, parent.ID); got.State != StateDeveloping {
 			t.Fatalf("parent=%s, want developing", got.State)
@@ -304,7 +302,7 @@ func TestAutoCloseTable(t *testing.T) {
 	for _, blocker := range []string{"triage", "backlog", "unstarted", "researching", "developing", "reviewing", "icebox"} {
 		blocker := blocker
 		t.Run("a "+blocker+" child blocks the close", func(t *testing.T) {
-			parent, kids := autoCloseFamily(t, s, pool, "backlog", "reviewing", blocker)
+			parent, kids := autoCloseFamily(t, s, "backlog", "reviewing", blocker)
 			move(t, s, kids[0].ID, "merged")
 			if got := stateOf(t, s, parent.ID); got.State != StateBacklog {
 				t.Fatalf("a %s child must block the close: parent=%s", blocker, got.State)
@@ -313,7 +311,7 @@ func TestAutoCloseTable(t *testing.T) {
 	}
 
 	t.Run("every completed child is deployed -> parent deployed", func(t *testing.T) {
-		parent, kids := autoCloseFamily(t, s, pool, "reviewing", "deployed", "deployed", "reviewing")
+		parent, kids := autoCloseFamily(t, s, "reviewing", "deployed", "deployed", "reviewing")
 		// A dropped child counts as settled and is ignored by the target rule.
 		move(t, s, kids[2].ID, "dropped")
 		got := stateOf(t, s, parent.ID)
@@ -328,7 +326,7 @@ func TestAutoCloseTable(t *testing.T) {
 	})
 
 	t.Run("some completed child only merged -> parent merged", func(t *testing.T) {
-		parent, kids := autoCloseFamily(t, s, pool, "developing", "deployed", "reviewing")
+		parent, kids := autoCloseFamily(t, s, "developing", "deployed", "reviewing")
 		move(t, s, kids[1].ID, "merged")
 		if got := stateOf(t, s, parent.ID); got.State != StateMerged {
 			t.Fatalf("parent=%s, want merged", got.State)
@@ -336,8 +334,8 @@ func TestAutoCloseTable(t *testing.T) {
 	})
 
 	t.Run("Q5: every child dropped or duplicate -> parent stays, skip recorded", func(t *testing.T) {
-		parent, kids := autoCloseFamily(t, s, pool, "developing", "backlog", "backlog")
-		other := newTask(t, s, pool, "backlog")
+		parent, kids := autoCloseFamily(t, s, "developing", "backlog", "backlog")
+		other := newTask(t, s, "backlog")
 		move(t, s, kids[0].ID, "dropped")
 		if _, err := s.TransitionTaskWith(t.Context(), kids[1].ID, TransitionInput{To: "duplicate", By: "tester", Note: "same", DuplicateOf: other.ID}); err != nil {
 			t.Fatal(err)
@@ -353,7 +351,7 @@ func TestAutoCloseTable(t *testing.T) {
 	})
 
 	t.Run("Q6: an icebox child is parked work, not finished work", func(t *testing.T) {
-		parent, kids := autoCloseFamily(t, s, pool, "reviewing", "icebox", "reviewing")
+		parent, kids := autoCloseFamily(t, s, "reviewing", "icebox", "reviewing")
 		move(t, s, kids[1].ID, "merged")
 		if got := stateOf(t, s, parent.ID); got.State != StateReviewing {
 			t.Fatalf("parent=%s, want reviewing", got.State)
@@ -369,7 +367,7 @@ func TestAutoCloseTable(t *testing.T) {
 	})
 
 	t.Run("reopening a child records an event on a completed parent and does not reopen it", func(t *testing.T) {
-		parent, kids := autoCloseFamily(t, s, pool, "reviewing", "reviewing")
+		parent, kids := autoCloseFamily(t, s, "reviewing", "reviewing")
 		move(t, s, kids[0].ID, "merged")
 		if got := stateOf(t, s, parent.ID); got.State != StateMerged {
 			t.Fatalf("parent=%s, want merged", got.State)
@@ -389,7 +387,7 @@ func TestAutoCloseTable(t *testing.T) {
 
 	t.Run("it does not bypass triage or revive parked or canceled parents", func(t *testing.T) {
 		for _, state := range []string{"triage", "icebox", "dropped", "duplicate", "merged"} {
-			parent, kids := autoCloseFamily(t, s, pool, state, "reviewing")
+			parent, kids := autoCloseFamily(t, s, state, "reviewing")
 			move(t, s, kids[0].ID, "merged")
 			if got := stateOf(t, s, parent.ID); got.State != state {
 				t.Fatalf("%s parent moved to %s", state, got.State)
@@ -398,10 +396,10 @@ func TestAutoCloseTable(t *testing.T) {
 	})
 
 	t.Run("a closed parent closes its own parent", func(t *testing.T) {
-		grand := newTask(t, s, pool, "developing")
-		parent := newTask(t, s, pool, "developing")
+		grand := newTask(t, s, "developing")
+		parent := newTask(t, s, "developing")
 		setParent(t, s, parent, grand)
-		kid := newTask(t, s, pool, "reviewing")
+		kid := newTask(t, s, "reviewing")
 		setParent(t, s, kid, parent)
 		move(t, s, kid.ID, "merged")
 		if got := stateOf(t, s, parent.ID); got.State != StateMerged {
@@ -415,7 +413,7 @@ func TestAutoCloseTable(t *testing.T) {
 	t.Run("auto_close_parent off closes nothing", func(t *testing.T) {
 		s.SetAutoCloseParent(false)
 		defer s.SetAutoCloseParent(true)
-		parent, kids := autoCloseFamily(t, s, pool, "developing", "reviewing")
+		parent, kids := autoCloseFamily(t, s, "developing", "reviewing")
 		move(t, s, kids[0].ID, "merged")
 		if got := stateOf(t, s, parent.ID); got.State != StateDeveloping {
 			t.Fatalf("parent=%s, want developing with the setting off", got.State)

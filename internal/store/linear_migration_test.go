@@ -15,6 +15,9 @@ import (
 // later migrations read. With them unrecorded the real v7 and v9 run, and the
 // test no longer reaches those tables through the public schema that other
 // packages' tests fill (hk 3193).
+//
+// PostgreSQL only, removed with slice 8 of hk 12353: it replays the
+// PostgreSQL versions 1 to 10; MySQL has no such history.
 func TestLinearV10AdditiveAndIdempotent(t *testing.T) {
 	ctx := context.Background()
 	pool, _ := testdb.SchemaPool(t, "linear_v10")

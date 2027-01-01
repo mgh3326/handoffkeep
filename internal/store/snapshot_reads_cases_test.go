@@ -12,9 +12,8 @@ import (
 // work boards and the decision tab. Each case starts its read in a goroutine,
 // commits a concurrent write from another connection while the read is parked
 // at its seam, and asserts the read still describes the pre-write snapshot: a
-// concurrent write between two statements of the read is not seen. Cases use
-// only public store methods, so the same list runs on PostgreSQL here and on
-// MySQL in snapshot_reads_mysql_test.go.
+// concurrent write between two statements of the read is not seen. Each case
+// runs on a MySQL database of its own.
 type snapshotReadCase struct {
 	name string
 	run  func(t *testing.T, s *Store)
@@ -28,9 +27,9 @@ func sortedSnapshotReadCases() []snapshotReadCase {
 	return out
 }
 
-func TestSnapshotReadsPostgres(t *testing.T) {
+func TestSnapshotReads(t *testing.T) {
 	for _, c := range sortedSnapshotReadCases() {
-		t.Run(c.name, func(t *testing.T) { c.run(t, schemaStore(t, "snapshot_reads")) })
+		t.Run(c.name, func(t *testing.T) { c.run(t, mysqlSchemaStore(t)) })
 	}
 }
 
