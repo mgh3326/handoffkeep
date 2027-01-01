@@ -135,6 +135,9 @@ func mysqlCountingStore(t *testing.T) (*Store, *mysqlQueryCounter) {
 	}
 	counter := &mysqlQueryCounter{}
 	db := sql.OpenDB(recordingConnector{connector, counter})
+	// The limits of openMySQL's pool, so a hold-and-wait shows here too.
+	db.SetMaxOpenConns(mysqlMaxOpenConns)
+	db.SetMaxIdleConns(mysqlMaxIdleConns)
 	t.Cleanup(func() { _ = db.Close() })
 	return &Store{mysqlPool: db, mysqlDSN: dsn, dialect: mysqlDialect, queries: sqlQuerier{db}}, counter
 }

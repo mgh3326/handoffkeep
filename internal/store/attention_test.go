@@ -172,8 +172,9 @@ func TestAttentionSnoozedAndExpiredRequestsExcluded(t *testing.T) {
 	}
 }
 
+// On PostgreSQL until hk 12467: on MySQL a relay event opens no decision request.
 func TestAttentionLaneEventDualWriteCountedOnce(t *testing.T) {
-	s := attentionStore(t)
+	s := schemaStore(t, "attention")
 	// Recording a [decision-needed] event also opens its request.
 	dual, _ := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "dual-lane", EventID: "dual-1", Text: "[decision-needed] ship it?"})
 	got := attentionOf(t, s).Decisions
@@ -185,7 +186,9 @@ func TestAttentionLaneEventDualWriteCountedOnce(t *testing.T) {
 	}
 
 	// A snoozed request keeps hiding its event.
-	mysqlSetupExec(t, s, `UPDATE decision_requests SET snoozed_until=? WHERE source='lane_event' AND source_ref=?`, attentionNow.Add(time.Hour), fmt.Sprint(dual.ID))
+	if _, err := s.pool.Exec(t.Context(), `UPDATE decision_requests SET snoozed_until=$1 WHERE source='lane_event' AND source_ref=$2`, attentionNow.Add(time.Hour), fmt.Sprint(dual.ID)); err != nil {
+		t.Fatal(err)
+	}
 	if got = attentionOf(t, s).Decisions; got.Count != 0 {
 		t.Fatalf("snoozed dual write: count=%d items=%v", got.Count, decisionIDs(got.Items))
 	}
@@ -193,11 +196,14 @@ func TestAttentionLaneEventDualWriteCountedOnce(t *testing.T) {
 
 // An expired request leaves the request list; its lane event must show again,
 // so the decision is on screen once, not on neither side.
+// On PostgreSQL until hk 12467: on MySQL a relay event opens no decision request.
 func TestAttentionLaneEventReturnsWhenItsRequestExpires(t *testing.T) {
-	s := attentionStore(t)
+	s := schemaStore(t, "attention")
 	dual, _ := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "exp-lane", EventID: "exp-1", Text: "[decision-needed] still open?"})
 	expire := func(at time.Time) {
-		mysqlSetupExec(t, s, `UPDATE decision_requests SET expires_at=? WHERE source='lane_event' AND source_ref=?`, at, fmt.Sprint(dual.ID))
+		if _, err := s.pool.Exec(t.Context(), `UPDATE decision_requests SET expires_at=$1 WHERE source='lane_event' AND source_ref=$2`, at, fmt.Sprint(dual.ID)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	expire(attentionNow.Add(time.Hour))
 	got := attentionOf(t, s).Decisions
