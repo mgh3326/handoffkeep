@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/attachments"
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
@@ -69,7 +70,7 @@ func (l *Links) serve(w http.ResponseWriter, r *http.Request, backend Backend) {
 		return
 	}
 	sha := hit.SHA256
-	shaLog = shortSHA(sha)
+	shaLog = clip.Bytes(sha, 12)
 	if backend == nil {
 		writeLinkJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal_error"})
 		return
@@ -161,11 +162,4 @@ func writeLinkJSON(w http.ResponseWriter, status int, body map[string]any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
-}
-
-func shortSHA(sha string) string {
-	if len(sha) > 12 {
-		return sha[:12]
-	}
-	return sha
 }

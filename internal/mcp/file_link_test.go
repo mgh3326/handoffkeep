@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/api"
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/filelink"
 	"github.com/mgh3326/handoffkeep/internal/store"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -99,7 +100,7 @@ func TestAttachmentGetURLOnReturnsAShortLinkAndLogsNoLink(t *testing.T) {
 		}
 	}
 	logText := logs.String()
-	if !strings.Contains(logText, "mcp.file_link_created agent=none sha256="+sha[:12]) {
+	if !strings.Contains(logText, "mcp.file_link_created agent=none sha256="+clip.Bytes(sha, 12)) {
 		t.Fatalf("creation log missing or mislabeled: %q", logText)
 	}
 	if strings.Contains(logText, url) || strings.Contains(logText, strings.TrimPrefix(url, "https://files.example.com/f/")) {

@@ -18,6 +18,7 @@ import (
 	"github.com/mgh3326/handoffkeep/internal/attachments"
 	"github.com/mgh3326/handoffkeep/internal/buildinfo"
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
+	"github.com/mgh3326/handoffkeep/internal/clip"
 	"github.com/mgh3326/handoffkeep/internal/store"
 	"github.com/mgh3326/handoffkeep/internal/telemetry"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -173,13 +174,6 @@ func toolAgentLabel(ctx context.Context) string {
 	return "none"
 }
 
-func sha256LogPrefix(sha string) string {
-	if len(sha) > 12 {
-		return sha[:12]
-	}
-	return sha
-}
-
 func New(service Backend, client string, discord ...DiscordReadConfig) *gmcp.Server {
 	return newServer(service, client, false, discord...)
 }
@@ -279,7 +273,7 @@ func newServer(service Backend, client string, allowPathUpload bool, discord ...
 			return nil, nil, e
 		}
 		if short {
-			log.Printf("mcp.file_link_created agent=%s sha256=%s", toolAgentLabel(ctx), sha256LogPrefix(x.SHA256))
+			log.Printf("mcp.file_link_created agent=%s sha256=%s", toolAgentLabel(ctx), clip.Bytes(x.SHA256, 12))
 		}
 		answer := map[string]any{"url": v, "expires_in_seconds": 600}
 		if short {
