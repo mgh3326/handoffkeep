@@ -6,35 +6,36 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
+	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestBoardTasksIncludesStalledForHKRows(t *testing.T) {
-	_, url := testdb.Schema(t, "ui_board_stalled")
+	url := databases.Database(t)
 	st, err := store.Open(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	pool, err := pgx.Connect(context.Background(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = pool.Close(context.Background()) })
+	db := openTestDB(t, url)
 	var staleID, freshID int64
 	for _, row := range []struct {
 		name string
-		age  string
+		age  int
 		id   *int64
-	}{{"stale", "30 days", &staleID}, {"fresh", "0 days", &freshID}} {
-		if err := pool.QueryRow(context.Background(), `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at)
-			VALUES('example','`+row.name+`','implement','developing','test',now()-$1::interval,now()-$1::interval) RETURNING id`, row.age).Scan(row.id); err != nil {
+	}{{"stale", 30, &staleID}, {"fresh", 0, &freshID}} {
+		at := time.Now().UTC().Add(-time.Duration(row.age) * 24 * time.Hour)
+		res, err := db.ExecContext(context.Background(), `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at)
+			VALUES('example',?,'implement','developing','test',?,?)`, row.name, at, at)
+		if err != nil {
 			t.Fatal(err)
 		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			t.Fatal(err)
+		}
+		*row.id = id
 	}
 	h := &Handler{store: st}
 	rec := httptest.NewRecorder()

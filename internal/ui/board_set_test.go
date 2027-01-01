@@ -48,9 +48,9 @@ func TestBoardTasksSetHKPath(t *testing.T) {
 	merged := f.task(t, "set merged")
 	awaitingMerged := f.task(t, "set merged awaiting")
 	icebox := f.task(t, "set icebox")
-	f.exec(t, `UPDATE tasks SET state='merged' WHERE id=$1`, merged.ID)
-	f.exec(t, `UPDATE tasks SET state='merged',awaiting_decision=true WHERE id=$1`, awaitingMerged.ID)
-	f.exec(t, `UPDATE tasks SET state='icebox' WHERE id=$1`, icebox.ID)
+	f.exec(t, `UPDATE tasks SET state='merged' WHERE id=?`, merged.ID)
+	f.exec(t, `UPDATE tasks SET state='merged',awaiting_decision=true WHERE id=?`, awaitingMerged.ID)
+	f.exec(t, `UPDATE tasks SET state='icebox' WHERE id=?`, icebox.ID)
 	project := "handoffkeep"
 	hkOpen, err := f.st.CreateTask(t.Context(), store.Task{Lane: "handoffkeep", Title: "set hk open", Kind: "implement", Project: &project, CreatedBy: "test"})
 	if err != nil {
@@ -60,7 +60,7 @@ func TestBoardTasksSetHKPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.exec(t, `UPDATE tasks SET state='completed' WHERE id=$1`, hkClosed.ID)
+	f.exec(t, `UPDATE tasks SET state='completed' WHERE id=?`, hkClosed.ID)
 
 	all := []int64{backlog.ID, merged.ID, awaitingMerged.ID, icebox.ID, hkOpen.ID, hkClosed.ID}
 	open := []int64{backlog.ID, awaitingMerged.ID, icebox.ID, hkOpen.ID}
@@ -129,7 +129,7 @@ func TestBoardTasksSetYouTrackPath(t *testing.T) {
 	done := f.task(t, "yt completed")
 	mergedAwaiting := f.task(t, "yt merged awaiting")
 	awaitingDone := f.task(t, "yt completed awaiting")
-	f.exec(t, `UPDATE tasks SET awaiting_decision=true WHERE id = ANY($1)`, []int64{mergedAwaiting.ID, awaitingDone.ID})
+	f.exec(t, `UPDATE tasks SET awaiting_decision=true WHERE id IN (?,?)`, mergedAwaiting.ID, awaitingDone.ID)
 	f.fake.set(
 		ytIssue("2-1", dev.ID, "yt dev", "developing", "handoffkeep", 0),
 		ytIssue("2-2", done.ID, "yt done", "completed", "handoffkeep", 0),

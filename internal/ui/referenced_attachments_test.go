@@ -9,15 +9,13 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestBoardReferencedAttachmentsRoute(t *testing.T) {
 	ctx := context.Background()
-	_, dbURL := testdb.Schema(t, "ui_referenced")
+	dbURL := databases.Database(t)
 	st, err := store.Open(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)
@@ -43,13 +41,9 @@ func TestBoardReferencedAttachmentsRoute(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	conn, err := pgx.Connect(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	conn := openTestDB(t, dbURL)
 	location := "fleet-artifacts/archive/tasks/1/attachments/shot.png"
-	if _, err := conn.Exec(ctx, `UPDATE attachments SET archived_at=now(), archive_location=$2 WHERE sha256=$1`, strings.Repeat("b", 64), location); err != nil {
+	if _, err := conn.ExecContext(ctx, `UPDATE attachments SET archived_at=now(), archive_location=? WHERE sha256=?`, location, strings.Repeat("b", 64)); err != nil {
 		t.Fatal(err)
 	}
 	request, err := st.CreateDotsRequest(ctx, "requester", store.DotsRequestInput{Title: "검수 hk " + strconv.FormatInt(held.ID, 10), Body: "영상 " + cited})

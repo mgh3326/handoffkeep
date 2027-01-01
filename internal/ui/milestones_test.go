@@ -11,7 +11,6 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestMilestonesRefuseServicePrincipals(t *testing.T) {
@@ -68,7 +67,7 @@ func TestMilestonePagesServeTheShell(t *testing.T) {
 
 // A store that cannot be used answers the shared store failure codes, never 200.
 func TestMilestonesStoreFailureIsServerSide(t *testing.T) {
-	_, dbURL := testdb.Schema(t, "ui_milestone_failure")
+	dbURL := databases.Database(t)
 	st, err := store.Open(context.Background(), dbURL)
 	if err != nil {
 		t.Fatal(err)
