@@ -255,7 +255,7 @@ func TestDecisionSessionMigration(t *testing.T) {
 	}
 	t.Cleanup(s.Close)
 	var recorded bool
-	if err := s.db().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE id=?)`, "20261118-mysql-decisions").Scan(&recorded); err != nil || !recorded {
+	if err := s.db().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE id=?)`, "20261118-mysql-decisions").Scan(&recorded); err != nil || !recorded || SchemaVersion < 47 {
 		t.Fatalf("migration id not recorded: %v %v", recorded, err)
 	}
 	task := decisionTask(t, s, "in_progress")
