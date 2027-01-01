@@ -41,3 +41,16 @@ func TestSearchBodyOmitsMarkersOnCompletePage(t *testing.T) {
 		t.Fatalf("body = %v, want results", body)
 	}
 }
+
+// The hk search marks late rows; /v1/search and the MCP search tool report the
+// page flags.
+func TestStoreSearchPageCarriesRowFlags(t *testing.T) {
+	late := storeSearchPage([]store.SearchResult{{Scope: "tasks", Key: "1", Partial: true, TimedOut: true}})
+	if !late.Partial || !late.TimedOut || len(late.Results) != 1 {
+		t.Fatalf("late page=%+v", late)
+	}
+	whole := storeSearchPage([]store.SearchResult{{Scope: "tasks", Key: "1", Truncated: true}})
+	if whole.Partial || whole.TimedOut {
+		t.Fatalf("complete page=%+v", whole)
+	}
+}
