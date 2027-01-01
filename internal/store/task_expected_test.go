@@ -59,3 +59,25 @@ func TestTaskExpectedMigrationAndRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTaskExpectedRoundTrip(t *testing.T) {
+	s := mysqlSchemaStore(t)
+	ctx := t.Context()
+	legacyID := mysqlSetupInsert(t, s, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES('expected-lane','legacy','implement','backlog','test',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`)
+	legacy, found, err := s.GetTask(ctx, legacyID)
+	if err != nil || !found || legacy.Expected != nil {
+		t.Fatalf("legacy=%+v found=%t err=%v", legacy, found, err)
+	}
+	project, value := "expected-project", "1d"
+	if _, err := s.AddTaskProject(ctx, project, "test"); err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.CreateTask(ctx, Task{Lane: "expected-lane", Title: "new", Kind: "implement", CreatedBy: "test", Project: &project, Expected: &value})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := s.GetTask(ctx, created.ID)
+	if err != nil || !found || got.Expected == nil || *got.Expected != "24h0m0s" {
+		t.Fatalf("round trip=%+v found=%t err=%v", got, found, err)
+	}
+}
