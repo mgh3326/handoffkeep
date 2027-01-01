@@ -8,7 +8,7 @@ import (
 
 // task_intake refuses a NUL byte in its title, body or project as invalid
 // input before any database call. Before the fix the duplicate search sent the
-// raw title to PostgreSQL and the caller got SQLSTATE 22021 as an internal error.
+// raw title to the database and the caller got an encoding error as an internal error.
 func TestTaskIntakeRefusesNULBeforeTheDatabase(t *testing.T) {
 	st := newOperatorStore(t)
 	ctx := context.Background()

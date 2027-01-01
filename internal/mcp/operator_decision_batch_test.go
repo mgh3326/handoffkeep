@@ -32,6 +32,18 @@ type decisionAnswerBatchOut struct {
 	Refused  int                          `json:"refused"`
 }
 
+func taskIDInClause(ids []int64) (string, []any) {
+	if len(ids) == 0 {
+		return "1=0", nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	return "task_id IN (" + marks + ")", args
+}
+
 func batchDecisionRequest(t *testing.T, st *store.Store, title string, humanOnly bool) (store.Task, store.DecisionRequestResult) {
 	t.Helper()
 	task := newOperatorTask(t, st, title)
@@ -101,12 +113,13 @@ func TestDecisionAnswerBatchAnswersOpenRequests(t *testing.T) {
 		}
 		var audits int
 		key := batchKey + "/" + ids[i]
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND task_id=$1 AND idempotency_key=$2`, task.ID, key).Scan(&audits); err != nil || audits != 1 {
+		if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND task_id=? AND idempotency_key=?`, task.ID, key).Scan(&audits); err != nil || audits != 1 {
 			t.Fatalf("audit rows for task %d key %q=%d err=%v, want 1", task.ID, key, audits, err)
 		}
 	}
 	var total int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND task_id = ANY($1::bigint[])`, taskIDs).Scan(&total); err != nil || total != 3 {
+	clause, args := taskIDInClause(taskIDs)
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND `+clause, args...).Scan(&total); err != nil || total != 3 {
 		t.Fatalf("audit rows for batch tasks=%d err=%v, want 3", total, err)
 	}
 }
@@ -190,7 +203,7 @@ func TestDecisionAnswerBatchMixedOutcomesIndependent(t *testing.T) {
 	// tool decision_answer and the per-request key.
 	for _, id := range []string{operatorReq.Request.ID, answeredReq.Request.ID, openReq.Request.ID} {
 		var audits int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND idempotency_key=$1`, mixedKey+"/"+id).Scan(&audits); err != nil || audits != 1 {
+		if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND idempotency_key=?`, mixedKey+"/"+id).Scan(&audits); err != nil || audits != 1 {
 			t.Fatalf("audit rows for key %q=%d err=%v, want 1", mixedKey+"/"+id, audits, err)
 		}
 	}
@@ -216,7 +229,8 @@ func TestDecisionAnswerBatchRetryReplaysWithoutNewAudits(t *testing.T) {
 	countAudits := func() int {
 		t.Helper()
 		var n int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND task_id = ANY($1::bigint[])`, taskIDs).Scan(&n); err != nil {
+		clause, args := taskIDInClause(taskIDs)
+		if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND `+clause, args...).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -269,7 +283,7 @@ func TestDecisionAnswerBatchRefusesInvalidRequestIDs(t *testing.T) {
 				t.Fatalf("attempts after refusal=%+v err=%v", attempts, err)
 			}
 			var audits int
-			if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND task_id=$1`, task.ID).Scan(&audits); err != nil || audits != 0 {
+			if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND task_id=?`, task.ID).Scan(&audits); err != nil || audits != 0 {
 				t.Fatalf("audit rows after refusal=%d err=%v", audits, err)
 			}
 		})
@@ -456,7 +470,8 @@ func TestDecisionAnswerBatchRefusesNULIdPerItem(t *testing.T) {
 		}
 	}
 	var audits int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND task_id = ANY($1::bigint[])`, []int64{task1.ID, task2.ID}).Scan(&audits); err != nil || audits != 2 {
+	clause, args := taskIDInClause([]int64{task1.ID, task2.ID})
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND `+clause, args...).Scan(&audits); err != nil || audits != 2 {
 		t.Fatalf("audit rows=%d err=%v, want 2", audits, err)
 	}
 }
@@ -552,7 +567,8 @@ func TestDecisionAnswerBatchIdempotencyKeyLimit(t *testing.T) {
 			}
 		}
 		var audits int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND task_id = ANY($1::bigint[])`, taskIDs).Scan(&audits); err != nil || audits != len(ids) {
+		clause, args := taskIDInClause(taskIDs)
+		if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND `+clause, args...).Scan(&audits); err != nil || audits != len(ids) {
 			t.Fatalf("audit rows=%d err=%v, want %d", audits, err, len(ids))
 		}
 	})
@@ -592,7 +608,8 @@ func TestDecisionAnswerBatchIdempotencyKeyLimit(t *testing.T) {
 			}
 		}
 		var audits int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND task_id = ANY($1::bigint[])`, taskIDs).Scan(&audits); err != nil || audits != 0 {
+		clause, args := taskIDInClause(taskIDs)
+		if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_answer' AND `+clause, args...).Scan(&audits); err != nil || audits != 0 {
 			t.Fatalf("audit rows=%d err=%v, want 0", audits, err)
 		}
 

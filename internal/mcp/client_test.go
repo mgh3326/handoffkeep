@@ -3,6 +3,7 @@ package mcp
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -11,10 +12,8 @@ import (
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 	gmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -71,22 +70,6 @@ type clientIntakeOut struct {
 	Client  string `json:"client"`
 }
 
-func operatorStoreAndPool(t *testing.T) (*store.Store, *pgxpool.Pool) {
-	t.Helper()
-	_, url := testdb.Schema(t, "mcp_client")
-	st, err := store.Open(context.Background(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
-	pool, err := pgxpool.New(context.Background(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	return st, pool
-}
-
 type auditRow struct {
 	Client  string
 	Author  string
@@ -94,9 +77,9 @@ type auditRow struct {
 	TaskID  *int64
 }
 
-func auditRows(t *testing.T, pool *pgxpool.Pool, tool string) []auditRow {
+func auditRows(t *testing.T, pool *sql.DB, tool string) []auditRow {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `SELECT client, author, channel, task_id FROM mcp_write_audit WHERE tool=$1 ORDER BY id`, tool)
+	rows, err := pool.QueryContext(context.Background(), `SELECT client, author, channel, task_id FROM mcp_write_audit WHERE tool=? ORDER BY id`, tool)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +101,7 @@ func auditRows(t *testing.T, pool *pgxpool.Pool, tool string) []auditRow {
 // Two clients report different User-Agents and get the same attribution: the
 // label is recorded, and only the label differs. Nothing branches on it.
 func TestTaskCommentRecordsSelfReportedClient(t *testing.T) {
-	st, pool := operatorStoreAndPool(t)
+	st, pool := newOperatorStoreWithPool(t)
 	task := newOperatorTask(t, st, "client label comment fixture")
 	fixture := newAccessFixture(t)
 	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, fixture.verifier, fixture.services))
@@ -158,7 +141,7 @@ func TestTaskCommentRecordsSelfReportedClient(t *testing.T) {
 // A dots intake carries the label in its audit row and its note, and a repeat
 // intake adds neither a second row nor a second note.
 func TestTaskIntakeRecordsClientAndNote(t *testing.T) {
-	st, pool := operatorStoreAndPool(t)
+	st, pool := newOperatorStoreWithPool(t)
 	if _, err := st.AddTaskProject(context.Background(), "mcp-project", "tester"); err != nil {
 		t.Fatal(err)
 	}
@@ -181,14 +164,14 @@ func TestTaskIntakeRecordsClientAndNote(t *testing.T) {
 		t.Fatalf("intake audit rows=%+v", rows)
 	}
 	var notes int
-	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM notification_outbox WHERE event_id=$1`, "dots-intake-"+strconv.FormatInt(first.Task.ID, 10)).Scan(&notes); err != nil {
+	if err := pool.QueryRowContext(context.Background(), `SELECT count(*) FROM notification_outbox WHERE event_id=?`, "dots-intake-"+strconv.FormatInt(first.Task.ID, 10)).Scan(&notes); err != nil {
 		t.Fatal(err)
 	}
 	if notes != 1 {
 		t.Fatalf("intake notes=%d want 1", notes)
 	}
 	var text string
-	if err := pool.QueryRow(context.Background(), `SELECT text FROM notification_outbox WHERE event_id=$1`, "dots-intake-"+strconv.FormatInt(first.Task.ID, 10)).Scan(&text); err != nil {
+	if err := pool.QueryRowContext(context.Background(), `SELECT text FROM notification_outbox WHERE event_id=?`, "dots-intake-"+strconv.FormatInt(first.Task.ID, 10)).Scan(&text); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasSuffix(text, " (client Claude-User, self-reported)") {
@@ -197,7 +180,7 @@ func TestTaskIntakeRecordsClientAndNote(t *testing.T) {
 }
 
 func TestDiscussionIntakeAndCommentsSuppressOwnerLaneNotes(t *testing.T) {
-	st, pool := operatorStoreAndPool(t)
+	st, pool := newOperatorStoreWithPool(t)
 	if _, err := st.AddTaskProject(context.Background(), "mcp-project", "tester"); err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +231,7 @@ func TestDiscussionIntakeAndCommentsSuppressOwnerLaneNotes(t *testing.T) {
 		t.Fatalf("discussion comment author=%q want %q", comment.Comment.Author, store.MCPServiceDuet)
 	}
 	var discussionNotes int
-	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM notification_outbox WHERE event_id IN ($1,$2)`,
+	if err := pool.QueryRowContext(context.Background(), `SELECT count(*) FROM notification_outbox WHERE event_id IN (?,?)`,
 		"dots-intake-"+strconv.FormatInt(discussion.Task.ID, 10), "dots-comment-"+strconv.FormatInt(comment.Comment.ID, 10)).Scan(&discussionNotes); err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +246,7 @@ func TestDiscussionIntakeAndCommentsSuppressOwnerLaneNotes(t *testing.T) {
 	}
 	for _, id := range []int64{ordinary.Task.ID, ordinaryFalse.Task.ID} {
 		var count int
-		if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM notification_outbox WHERE event_id=$1`, "dots-intake-"+strconv.FormatInt(id, 10)).Scan(&count); err != nil {
+		if err := pool.QueryRowContext(context.Background(), `SELECT count(*) FROM notification_outbox WHERE event_id=?`, "dots-intake-"+strconv.FormatInt(id, 10)).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		if count != 1 {
@@ -278,7 +261,7 @@ func TestDiscussionIntakeAndCommentsSuppressOwnerLaneNotes(t *testing.T) {
 		t.Fatalf("ordinary comment author=%q want %q", ordinaryComment.Comment.Author, store.MCPServiceDuet)
 	}
 	var ordinaryCommentNotes int
-	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM notification_outbox WHERE event_id=$1 AND target_lane='mcp-design'`,
+	if err := pool.QueryRowContext(context.Background(), `SELECT count(*) FROM notification_outbox WHERE event_id=? AND target_lane='mcp-design'`,
 		"dots-comment-"+strconv.FormatInt(ordinaryComment.Comment.ID, 10)).Scan(&ordinaryCommentNotes); err != nil {
 		t.Fatal(err)
 	}
@@ -292,13 +275,13 @@ func TestDiscussionIntakeAndCommentsSuppressOwnerLaneNotes(t *testing.T) {
 // behind. On the previous head the task committed and the later audit insert
 // was a no-op, so an unaudited task could land.
 func TestTaskIntakeAuditCommitsWithTheTask(t *testing.T) {
-	st, pool := operatorStoreAndPool(t)
+	st, pool := newOperatorStoreWithPool(t)
 	ctx := context.Background()
 	if _, err := st.AddTaskProject(ctx, "mcp-project", "tester"); err != nil {
 		t.Fatal(err)
 	}
 	const actor = "operator:operator@example.com"
-	if _, err := pool.Exec(ctx, `INSERT INTO mcp_write_audit(tool,actor,channel,author,client,task_id,idempotency_key,result,at) VALUES('task_intake',$1,'chatgpt','dots','Claude-User',999,'conflict-intake','{}'::jsonb,now())`, actor); err != nil {
+	if _, err := pool.ExecContext(ctx, `INSERT INTO mcp_write_audit(tool,actor,channel,author,client,task_id,idempotency_key,result,at) VALUES('task_intake',?,'chatgpt','dots','Claude-User',999,'conflict-intake','{}',now())`, actor); err != nil {
 		t.Fatal(err)
 	}
 	session := writesSessionWithUserAgent(t, st, "openai-mcp")
@@ -309,10 +292,10 @@ func TestTaskIntakeAuditCommitsWithTheTask(t *testing.T) {
 		t.Fatalf("conflicting intake: isError=%v text=%q", isError, text)
 	}
 	var tasks, notes int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE source_ref=$1`, intakeSourceRef(actor, "conflict-intake")).Scan(&tasks); err != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM tasks WHERE source_ref=?`, intakeSourceRef(actor, "conflict-intake")).Scan(&tasks); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id LIKE 'dots-intake-%' AND text LIKE '%audit conflict intake%'`).Scan(&notes); err != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM notification_outbox WHERE event_id LIKE 'dots-intake-%' AND text LIKE '%audit conflict intake%'`).Scan(&notes); err != nil {
 		t.Fatal(err)
 	}
 	if tasks != 0 || notes != 0 {
