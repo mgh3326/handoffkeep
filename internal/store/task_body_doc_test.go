@@ -49,7 +49,7 @@ func TestValidBodyDoc(t *testing.T) {
 }
 
 func TestCreateTaskBodyDoc(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	// The document does not exist: shape alone decides, creation is not blocked.
 	x, err := s.CreateTask(ctx, Task{Lane: "lane-a", Title: "one line", Kind: "implement", CreatedBy: "t", BodyDoc: "design/not-written-yet#3", Project: projectPtr(testProjectName)})

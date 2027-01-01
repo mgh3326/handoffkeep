@@ -27,6 +27,7 @@ func TestExpectedDurationNormalization(t *testing.T) {
 	}
 }
 
+// PostgreSQL only, removed with slice 8 of hk 12353.
 func TestTaskExpectedMigrationAndRoundTrip(t *testing.T) {
 	s, pool := searchTestStore(t)
 	ctx := context.Background()

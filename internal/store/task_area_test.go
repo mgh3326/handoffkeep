@@ -114,7 +114,7 @@ func TestTaskJSONAlwaysCarriesArea(t *testing.T) {
 // A create with an unknown area is refused before a row exists; a known one
 // round-trips, and an absent one stays null.
 func TestCreateTaskAreaValidation(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	lane := taskAreaLane(t)
 	for _, bad := range []string{"", "Blender", "go", " docs"} {
@@ -124,7 +124,7 @@ func TestCreateTaskAreaValidation(t *testing.T) {
 		}
 	}
 	var rows int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE lane=$1`, lane).Scan(&rows); err != nil || rows != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM tasks WHERE lane=?`, lane).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("refused creates left %d rows err=%v", rows, err)
 	}
 	x, err := s.CreateTask(ctx, Task{Lane: lane, Title: "tagged", Kind: "implement", CreatedBy: "area-test", Project: projectPtr(testProjectName), Area: areaPtr("go-backend")})
@@ -138,7 +138,7 @@ func TestCreateTaskAreaValidation(t *testing.T) {
 	// Creating with an area writes no area event: the event records changes
 	// to an existing task, and the create row itself is the history.
 	var events int
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id=$1 AND kind='area'`, x.ID).Scan(&events); err != nil || events != 0 {
+	if err = s.db().QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id=? AND kind='area'`, x.ID).Scan(&events); err != nil || events != 0 {
 		t.Fatalf("create wrote %d area events err=%v", events, err)
 	}
 }
@@ -147,7 +147,7 @@ func TestCreateTaskAreaValidation(t *testing.T) {
 // nothing when the value is unchanged. Unset renders as the empty string in
 // from/to, the same convention as project.
 func TestSetTaskAreaEvent(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	lane := taskAreaLane(t)
 	x, err := s.CreateTask(ctx, Task{Lane: lane, Title: "tag me", Kind: "implement", CreatedBy: "area-test", Project: projectPtr(testProjectName)})
@@ -159,7 +159,7 @@ func TestSetTaskAreaEvent(t *testing.T) {
 	}
 	events := func() int {
 		var n int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id=$1 AND kind='area'`, x.ID).Scan(&n); err != nil {
+		if err := s.db().QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id=? AND kind='area'`, x.ID).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -172,7 +172,7 @@ func TestSetTaskAreaEvent(t *testing.T) {
 		t.Fatalf("SetTaskArea=%+v changed=%t err=%v", x, changed, err)
 	}
 	var kind, from, to, by, note, field, fromValue, toValue string
-	if err = pool.QueryRow(ctx, `SELECT kind,"from","to","by",note,field,from_value,to_value FROM task_events WHERE task_id=$1 AND kind='area'`, x.ID).Scan(&kind, &from, &to, &by, &note, &field, &fromValue, &toValue); err != nil {
+	if err = s.db().QueryRow(ctx, "SELECT kind,`from`,`to`,`by`,note,field,from_value,to_value FROM task_events WHERE task_id=? AND kind='area'", x.ID).Scan(&kind, &from, &to, &by, &note, &field, &fromValue, &toValue); err != nil {
 		t.Fatalf("area event missing: %v", err)
 	}
 	if kind != "area" || from != "" || to != "blender" || by != "area-test" || note != "modelling work" || field != "area" || fromValue != from || toValue != to {
@@ -188,7 +188,7 @@ func TestSetTaskAreaEvent(t *testing.T) {
 	if err != nil || !changed || *x.Area != "unity" || events() != 2 {
 		t.Fatalf("change changed=%t events=%d err=%v", changed, events(), err)
 	}
-	if err = pool.QueryRow(ctx, `SELECT "from","to" FROM task_events WHERE task_id=$1 AND kind='area' ORDER BY id DESC LIMIT 1`, x.ID).Scan(&from, &to); err != nil || from != "blender" || to != "unity" {
+	if err = s.db().QueryRow(ctx, "SELECT `from`,`to` FROM task_events WHERE task_id=? AND kind='area' ORDER BY id DESC LIMIT 1", x.ID).Scan(&from, &to); err != nil || from != "blender" || to != "unity" {
 		t.Fatalf("change event from=%q to=%q err=%v", from, to, err)
 	}
 	// Clear, then clear again (no-op), then re-set.
@@ -196,7 +196,7 @@ func TestSetTaskAreaEvent(t *testing.T) {
 	if err != nil || !changed || x.Area != nil || events() != 3 {
 		t.Fatalf("clear=%+v changed=%t events=%d err=%v", x, changed, events(), err)
 	}
-	if err = pool.QueryRow(ctx, `SELECT "from","to" FROM task_events WHERE task_id=$1 AND kind='area' ORDER BY id DESC LIMIT 1`, x.ID).Scan(&from, &to); err != nil || from != "unity" || to != "" {
+	if err = s.db().QueryRow(ctx, "SELECT `from`,`to` FROM task_events WHERE task_id=? AND kind='area' ORDER BY id DESC LIMIT 1", x.ID).Scan(&from, &to); err != nil || from != "unity" || to != "" {
 		t.Fatalf("clear event from=%q to=%q err=%v", from, to, err)
 	}
 	if _, changed, err = s.SetTaskArea(ctx, x.ID, nil, "area-test", "clear again"); err != nil || changed || events() != 3 {
@@ -237,7 +237,7 @@ func TestSetTaskAreaEvent(t *testing.T) {
 // The set-area validation is store-side too, so a caller that bypasses the
 // API cannot write a value outside the vocabulary.
 func TestSetTaskAreaRejectsBadActor(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	x, err := s.CreateTask(ctx, Task{Lane: taskAreaLane(t), Title: "actor", Kind: "implement", CreatedBy: "area-test", Project: projectPtr(testProjectName)})
 	if err != nil {
@@ -252,7 +252,7 @@ func TestSetTaskAreaRejectsBadActor(t *testing.T) {
 // that changed the value wrote exactly one event, no event was lost, and the
 // final column equals the last event's "to".
 func TestSetTaskAreaConcurrent(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	x, err := s.CreateTask(ctx, Task{Lane: taskAreaLane(t), Title: "race", Kind: "implement", CreatedBy: "area-test", Project: projectPtr(testProjectName)})
 	if err != nil {
@@ -280,7 +280,7 @@ func TestSetTaskAreaConcurrent(t *testing.T) {
 	}
 	wg.Wait()
 	var events int
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id=$1 AND kind='area'`, x.ID).Scan(&events); err != nil {
+	if err = s.db().QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id=? AND kind='area'`, x.ID).Scan(&events); err != nil {
 		t.Fatal(err)
 	}
 	if changedCount != 1 || events != 1 {
@@ -307,7 +307,7 @@ func TestSetTaskAreaConcurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	rows, err := pool.Query(ctx, `SELECT "from","to" FROM task_events WHERE task_id=$1 AND kind='area' ORDER BY id`, x.ID)
+	rows, err := s.db().Query(ctx, "SELECT `from`,`to` FROM task_events WHERE task_id=? AND kind='area' ORDER BY id", x.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func TestSetTaskAreaConcurrent(t *testing.T) {
 // ListTasks and ListTasksPage filter by area; the empty string selects rows
 // with no area; an unknown value is refused rather than matching nothing.
 func TestListTasksAreaFilter(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	lane := taskAreaLane(t)
 	a, err := s.CreateTask(ctx, Task{Lane: lane, Title: "alpha", Kind: "implement", CreatedBy: "area-test", Project: projectPtr(testProjectName), Area: areaPtr("blender")})
@@ -347,10 +347,7 @@ func TestListTasksAreaFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var legacy int64
-	if err = pool.QueryRow(ctx, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES($1,'legacy','implement','backlog','area-test',now(),now(),now()) RETURNING id`, lane).Scan(&legacy); err != nil {
-		t.Fatal(err)
-	}
+	legacy := mysqlSetupInsert(t, s, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES(?,'legacy','implement','backlog','area-test',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`, lane)
 	all, err := s.ListTasks(ctx, lane, "", "", nil, nil, 10)
 	if err != nil || len(all) != 3 {
 		t.Fatalf("unfiltered=%d err=%v", len(all), err)
@@ -388,6 +385,7 @@ func TestListTasksAreaFilter(t *testing.T) {
 // v18 against a schema holding rows created before the column: the column
 // arrives nullable, the legacy row keeps NULL, the event CHECK admits 'area',
 // and a second migrate is a no-op.
+// PostgreSQL only, removed with slice 8 of hk 12353.
 func TestTaskAreaMigrationIsAdditive(t *testing.T) {
 	s, pool := searchTestStore(t)
 	ctx := context.Background()

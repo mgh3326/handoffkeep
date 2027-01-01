@@ -8,13 +8,46 @@ import (
 	"time"
 )
 
+// tasksChange is mustChange on MySQL, reading the columns this area checks.
+func tasksChange(t *testing.T, s *Store, repo string, n int) changeRow {
+	t.Helper()
+	var c changeRow
+	if err := s.db().QueryRow(t.Context(), `SELECT id,state FROM changes WHERE repo=? AND pr_number=?`, repo, n).Scan(&c.ID, &c.State); err != nil {
+		t.Fatalf("no change for %s#%d: %v", repo, n, err)
+	}
+	return c
+}
+
+// tasksChangeLinks is changeLinks on MySQL.
+func tasksChangeLinks(t *testing.T, s *Store, changeID int64) map[int64]string {
+	t.Helper()
+	rows, err := s.db().Query(t.Context(), `SELECT task_id,relation FROM change_tasks WHERE change_id=?`, changeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var rel string
+		if err = rows.Scan(&id, &rel); err != nil {
+			t.Fatal(err)
+		}
+		out[id] = rel
+	}
+	if err = rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 // TestExplicitMergeLeavesProgrammeTaskOpen is the hk 4896 shape through the
 // public event path: an explicit task whose only linked PR merges. The change
 // is merged and linked to the task, and the task keeps its state. An auto task
 // with the same PR closes, as it always has.
 func TestExplicitMergeLeavesProgrammeTaskOpen(t *testing.T) {
-	s, pool := searchTestStore(t)
-	x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	s := mysqlSchemaStore(t)
+	x := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	if _, _, err := s.SetTaskCloseRule(t.Context(), x.ID, CloseRuleExplicit, "tester", "programme task"); err != nil {
 		t.Fatal(err)
 	}
@@ -28,15 +61,15 @@ func TestExplicitMergeLeavesProgrammeTaskOpen(t *testing.T) {
 	if got := stateOf(t, s, x.ID); got.State != StateReviewing || got.Refs.PR != pr {
 		t.Fatalf("explicit task state=%s refs.pr=%q, want %s", got.State, got.Refs.PR, pr)
 	}
-	c := mustChange(t, s, "example/app", 5112101)
+	c := tasksChange(t, s, "example/app", 5112101)
 	if c.State != ChangeMerged {
 		t.Fatalf("the change did not record its merge: %+v", c)
 	}
-	if links := changeLinks(t, s, c.ID); links[x.ID] != ChangeImplements {
+	if links := tasksChangeLinks(t, s, c.ID); links[x.ID] != ChangeImplements {
 		t.Fatalf("the change is not linked to the explicit task: %v", links)
 	}
 
-	y := flowTask(t, s, pool, "implement", StateDeveloping, true)
+	y := flowTask(t, s, nil, "implement", StateDeveloping, true)
 	autoPR := testPR(5112102)
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: autoPR, TaskID: y.ID})
 	if res := send(t, s, mergeEvent(y.ID, autoPR)); !res.Applied || res.State != StateMerged {
@@ -49,11 +82,11 @@ func TestExplicitMergeLeavesProgrammeTaskOpen(t *testing.T) {
 // an auto task and as explicit_all_settled for an explicit one. Neither class
 // lists the other's task.
 func TestDriftSeparatesExplicitFromMergedPRNotMerged(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	explicit := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	auto := flowTask(t, s, pool, "implement", StateDeveloping, true)
-	parked := flowTask(t, s, pool, "implement", StateIcebox, true)
+	explicit := flowTask(t, s, nil, "implement", StateDeveloping, true)
+	auto := flowTask(t, s, nil, "implement", StateDeveloping, true)
+	parked := flowTask(t, s, nil, "implement", StateIcebox, true)
 	for _, x := range []Task{explicit, parked} {
 		if _, _, err := s.SetTaskCloseRule(ctx, x.ID, CloseRuleExplicit, "tester", "programme task"); err != nil {
 			t.Fatal(err)
@@ -62,12 +95,10 @@ func TestDriftSeparatesExplicitFromMergedPRNotMerged(t *testing.T) {
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: testPR(5112201), TaskID: explicit.ID})
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: testPR(5112202), TaskID: auto.ID})
 	send(t, s, TaskSourceEvent{Source: SourceMergewakePR, SourceRef: testPR(5112203), TaskID: parked.ID})
-	if _, err := pool.Exec(ctx, `UPDATE changes SET state='merged' WHERE repo='example/app' AND pr_number IN (5112201,5112202,5112203)`); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE changes SET state='merged' WHERE repo='example/app' AND pr_number IN (5112201,5112202,5112203)`)
 	// The icebox task must really implement its merged change, or the check
 	// below would pass without testing the state filter.
-	if links := changeLinks(t, s, mustChange(t, s, "example/app", 5112203).ID); links[parked.ID] != ChangeImplements {
+	if links := tasksChangeLinks(t, s, tasksChange(t, s, "example/app", 5112203).ID); links[parked.ID] != ChangeImplements {
 		t.Fatalf("setup: the icebox task is not linked to its change: %v", links)
 	}
 
@@ -87,9 +118,9 @@ func TestDriftSeparatesExplicitFromMergedPRNotMerged(t *testing.T) {
 // TestTaskUpdateSetsCloseRule: the MCP task_update path takes close_rule with
 // the same revision check and idempotency as its other fields.
 func TestTaskUpdateSetsCloseRule(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	seeded := flowTask(t, s, pool, "implement", StateBacklog, false)
+	seeded := flowTask(t, s, nil, "implement", StateBacklog, false)
 	w := MCPWrite{Tool: mcpTaskUpdateTool, Actor: "tester", Channel: "mcp", Author: "tester", Key: "ctr-update-1"}
 	in := TaskUpdateInput{ExpectedUpdatedAt: stateOf(t, s, seeded.ID).UpdatedAt, CloseRule: CloseRuleExplicit, Note: "programme task"}
 	res, err := s.UpdateTask(ctx, seeded.ID, in, w)
@@ -111,13 +142,13 @@ func TestTaskUpdateSetsCloseRule(t *testing.T) {
 // merge is recorded as a held merge, and a deploy record that lists the PR does
 // not move the task to deployed. An auto parent in the same shape adopts the PR.
 func TestExplicitAdoptionDoesNotDeploy(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	parent := flowTask(t, s, pool, "implement", StateMerged, false)
+	parent := flowTask(t, s, nil, "implement", StateMerged, false)
 	if _, _, err := s.SetTaskCloseRule(ctx, parent.ID, CloseRuleExplicit, "tester", "programme parent"); err != nil {
 		t.Fatal(err)
 	}
-	child := flowTask(t, s, pool, "implement", StateBacklog, false)
+	child := flowTask(t, s, nil, "implement", StateBacklog, false)
 	setParent(t, s, child, parent)
 	pr := testPR(5112301)
 	putDeploy(t, s, "deploy/svc/20261118T010000Z", "svc", "success", []string{pr})
@@ -135,8 +166,8 @@ func TestExplicitAdoptionDoesNotDeploy(t *testing.T) {
 		t.Fatalf("merge rows %+v, want one held, not-applied row", rows)
 	}
 
-	auto := flowTask(t, s, pool, "implement", StateMerged, false)
-	autoChild := flowTask(t, s, pool, "implement", StateBacklog, false)
+	auto := flowTask(t, s, nil, "implement", StateMerged, false)
+	autoChild := flowTask(t, s, nil, "implement", StateBacklog, false)
 	setParent(t, s, autoChild, auto)
 	autoPR := testPR(5112302)
 	putDeploy(t, s, "deploy/svc/20261118T020000Z", "svc", "success", []string{autoPR})

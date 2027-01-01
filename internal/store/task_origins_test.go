@@ -85,10 +85,10 @@ func TestTaskOriginValidate(t *testing.T) {
 }
 
 func TestTaskOriginUUIDIsTheKey(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	a := seedTaskRow(t, pool, "origin-test", "task a", "backlog")
-	b := seedTaskRow(t, pool, "origin-test", "task b", "backlog")
+	a := tasksSeedTaskRow(t, s, "origin-test", "task a", "backlog")
+	b := tasksSeedTaskRow(t, s, "origin-test", "task b", "backlog")
 
 	first, created, err := s.AddTaskOrigin(ctx, a, "tester", validOrigin())
 	if err != nil || !created || first.DisplayRef != "MGH-151" || first.TaskID != a {
@@ -114,7 +114,7 @@ func TestTaskOriginUUIDIsTheKey(t *testing.T) {
 		t.Fatalf("sparse re-add: %+v created=%t err=%v", sparse, created, err)
 	}
 	var rows int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM task_origins WHERE task_id=$1`, a).Scan(&rows); err != nil || rows != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM task_origins WHERE task_id=?`, a).Scan(&rows); err != nil || rows != 1 {
 		t.Fatalf("rows=%d err=%v, want one", rows, err)
 	}
 

@@ -14,7 +14,7 @@ const lifecycleEvidence = "https://github.com/example/repo/pull/7"
 // one event, developing and researching record the intermediate reviewing
 // step and then merged in the same call.
 func TestCloseTaskMergedPaths(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	for _, tc := range []struct {
 		state  string
@@ -26,7 +26,7 @@ func TestCloseTaskMergedPaths(t *testing.T) {
 		{"reviewing", []string{StateReviewing, StateMerged}, 1},
 	} {
 		t.Run(tc.state, func(t *testing.T) {
-			x := flowTask(t, s, pool, "implement", tc.state, true)
+			x := flowTask(t, s, nil, "implement", tc.state, true)
 			before := len(x.Events)
 			got, path, err := s.CloseTaskMerged(ctx, x.ID, lifecycleEvidence, "tester", "closed by operator", "close-"+tc.state)
 			if err != nil {
@@ -60,13 +60,11 @@ func TestCloseTaskMergedPaths(t *testing.T) {
 }
 
 func TestCloseTaskMergedEvidenceDefaultsAndRefusals(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 
-	withPR := flowTask(t, s, pool, "implement", "developing", true)
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET refs=refs||'{"pr":"https://github.com/example/repo/pull/9"}'::jsonb WHERE id=$1`, withPR.ID); err != nil {
-		t.Fatal(err)
-	}
+	withPR := flowTask(t, s, nil, "implement", "developing", true)
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(refs,'$.pr','https://github.com/example/repo/pull/9') WHERE id=?`, withPR.ID)
 	got, _, err := s.CloseTaskMerged(ctx, withPR.ID, "", "tester", "", "close-default")
 	if err != nil {
 		t.Fatalf("default evidence: %v", err)
@@ -75,12 +73,12 @@ func TestCloseTaskMergedEvidenceDefaultsAndRefusals(t *testing.T) {
 		t.Fatalf("evidence defaulted to %+v, want the task's PR", got.Refs.Closure)
 	}
 
-	noEvidence := flowTask(t, s, pool, "implement", "developing", true)
+	noEvidence := flowTask(t, s, nil, "implement", "developing", true)
 	if _, _, err := s.CloseTaskMerged(ctx, noEvidence.ID, "", "tester", "", "close-empty"); !errors.Is(err, ErrClosureInvalid) {
 		t.Fatalf("empty evidence err=%v, want ErrClosureInvalid", err)
 	}
 
-	notStarted := flowTask(t, s, pool, "implement", "backlog", false)
+	notStarted := flowTask(t, s, nil, "implement", "backlog", false)
 	if _, _, err := s.CloseTaskMerged(ctx, notStarted.ID, lifecycleEvidence, "tester", "nope", "close-backlog"); !errors.Is(err, ErrTaskMergePath) {
 		t.Fatalf("backlog err=%v, want ErrTaskMergePath", err)
 	}
@@ -90,9 +88,9 @@ func TestCloseTaskMergedEvidenceDefaultsAndRefusals(t *testing.T) {
 }
 
 func TestCloseTaskMergedReplay(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
-	x := flowTask(t, s, pool, "implement", "developing", true)
+	x := flowTask(t, s, nil, "implement", "developing", true)
 	first, firstPath, err := s.CloseTaskMerged(ctx, x.ID, lifecycleEvidence, "tester", "first", "replay-close")
 	if err != nil {
 		t.Fatal(err)
@@ -114,9 +112,9 @@ func TestCloseTaskMergedReplay(t *testing.T) {
 }
 
 func TestCloseTaskCompleted(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
-	x := flowTask(t, s, pool, "ops", "reviewing", true)
+	x := flowTask(t, s, nil, "ops", "reviewing", true)
 	got, err := s.CloseTaskCompleted(ctx, x.ID, "https://example.com/run/1", "tester", "done", "complete-1")
 	if err != nil {
 		t.Fatalf("completed: %v", err)
@@ -125,12 +123,12 @@ func TestCloseTaskCompleted(t *testing.T) {
 		t.Fatalf("completed=%+v", got)
 	}
 
-	implement := flowTask(t, s, pool, "implement", "reviewing", true)
+	implement := flowTask(t, s, nil, "implement", "reviewing", true)
 	if got, err = s.CloseTaskCompleted(ctx, implement.ID, "https://example.com/run/2", "tester", "done", "complete-2"); err != nil || got.State != StateCompleted {
 		t.Fatalf("implement close state=%s err=%v, want completed", got.State, err)
 	}
 
-	writtenReason := flowTask(t, s, pool, "decide", "reviewing", true)
+	writtenReason := flowTask(t, s, nil, "decide", "reviewing", true)
 	got, err = s.CloseTaskCompleted(ctx, writtenReason.ID, "verified in operator review", "tester", "done", "complete-3")
 	if err != nil || got.State != StateCompleted || got.Refs.Closure == nil || got.Refs.Closure.Evidence != "verified in operator review" {
 		t.Fatalf("completed with written reason=%+v err=%v", got, err)
@@ -138,9 +136,9 @@ func TestCloseTaskCompleted(t *testing.T) {
 }
 
 func TestDropAndDuplicateTask(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
-	dropped := flowTask(t, s, pool, "implement", "developing", true)
+	dropped := flowTask(t, s, nil, "implement", "developing", true)
 	got, err := s.DropTask(ctx, dropped.ID, "obsolete", "no longer needed", "tester", "drop-1")
 	if err != nil {
 		t.Fatalf("drop: %v", err)
@@ -152,8 +150,8 @@ func TestDropAndDuplicateTask(t *testing.T) {
 		t.Fatalf("bad closure err=%v, want ErrClosureInvalid", err)
 	}
 
-	target := flowTask(t, s, pool, "implement", "backlog", false)
-	dup := flowTask(t, s, pool, "implement", "developing", true)
+	target := flowTask(t, s, nil, "implement", "backlog", false)
+	dup := flowTask(t, s, nil, "implement", "developing", true)
 	duplicate, err := s.DuplicateTask(ctx, dup.ID, target.ID, "same as the target", "tester", "duplicate-1")
 	if err != nil {
 		t.Fatalf("duplicate: %v", err)
@@ -164,7 +162,7 @@ func TestDropAndDuplicateTask(t *testing.T) {
 	if duplicate.Refs.Closure.Evidence != "duplicate of #"+strconv.FormatInt(target.ID, 10) {
 		t.Fatalf("evidence=%q", duplicate.Refs.Closure.Evidence)
 	}
-	if live, err := hasLiveRelationTx(ctx, pgQuerier{pool}, dup.ID, RelationDuplicateOf); err != nil || !live {
+	if live, err := hasLiveRelationTx(ctx, s.db(), dup.ID, RelationDuplicateOf); err != nil || !live {
 		t.Fatalf("duplicate_of live=%t err=%v", live, err)
 	}
 	if _, err := s.DuplicateTask(ctx, dup.ID+999, target.ID, "missing", "tester", "duplicate-missing"); !errors.Is(err, ErrTaskNotFound) {
@@ -173,9 +171,9 @@ func TestDropAndDuplicateTask(t *testing.T) {
 }
 
 func TestHoldTaskAndRelease(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
-	x := flowTask(t, s, pool, "implement", "backlog", false)
+	x := flowTask(t, s, nil, "implement", "backlog", false)
 	held, err := s.HoldTask(ctx, x.ID, true, "", "tester", "보류", "hold-1")
 	if err != nil {
 		t.Fatalf("hold: %v", err)
@@ -194,16 +192,16 @@ func TestHoldTaskAndRelease(t *testing.T) {
 	if released.Previous != StateIcebox || released.State != StateUnstarted {
 		t.Fatalf("released=%+v", released)
 	}
-	notHeld := flowTask(t, s, pool, "implement", "backlog", false)
+	notHeld := flowTask(t, s, nil, "implement", "backlog", false)
 	if _, err := s.HoldTask(ctx, notHeld.ID, false, "", "tester", "", "hold-3"); !errors.Is(err, ErrTaskConflict) {
 		t.Fatalf("release backlog err=%v, want ErrTaskConflict", err)
 	}
 }
 
 func TestReopenTaskByReplay(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
-	x := flowTask(t, s, pool, "implement", "merged", true)
+	x := flowTask(t, s, nil, "implement", "merged", true)
 	got, err := s.ReopenTaskBy(ctx, x.ID, "tester", "reverted", "reopen-1")
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
@@ -220,18 +218,18 @@ func TestReopenTaskByReplay(t *testing.T) {
 		t.Fatalf("replay recorded %d extra events", after-events)
 	}
 
-	backlog := flowTask(t, s, pool, "implement", "backlog", false)
+	backlog := flowTask(t, s, nil, "implement", "backlog", false)
 	if _, err := s.ReopenTaskBy(ctx, backlog.ID, "tester", "not closed", "reopen-2"); !errors.Is(err, ErrTaskConflict) {
 		t.Fatalf("reopen backlog err=%v, want ErrTaskConflict", err)
 	}
 }
 
 func TestOperatorRelaneTaskReplay(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	to := relaneLane(t, "lifecycle-to")
 	relaneTask(t, s, to, "lane anchor")
-	x := flowTask(t, s, pool, "implement", "backlog", false)
+	x := flowTask(t, s, nil, "implement", "backlog", false)
 	moved, err := s.OperatorRelaneTask(ctx, x.ID, to, "tester", "운영자 이동", "relane-1", "")
 	if err != nil {
 		t.Fatalf("relane: %v", err)
@@ -252,7 +250,7 @@ func TestOperatorRelaneTaskReplay(t *testing.T) {
 		t.Fatalf("relane event=%+v", last)
 	}
 
-	other := flowTask(t, s, pool, "implement", "backlog", false)
+	other := flowTask(t, s, nil, "implement", "backlog", false)
 	if _, err := s.OperatorRelaneTask(ctx, other.ID, "no-such-lane-xyz", "tester", "typo", "relane-2", ""); !errors.Is(err, ErrTaskLaneUnknown) {
 		t.Fatalf("unknown lane err=%v, want ErrTaskLaneUnknown", err)
 	}
@@ -262,7 +260,7 @@ func TestOperatorRelaneTaskReplay(t *testing.T) {
 // its source lane: the lane no longer has a tasks/parent_lane/relay/chat row,
 // so only the recorded from-lane of the relane being undone may restore it.
 func TestRelaneUndoRestoresEmptiedLane(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	from, to, elsewhere := relaneLane(t, "undo-from"), relaneLane(t, "undo-to"), relaneLane(t, "undo-elsewhere")
 	relaneTask(t, s, to, "lane anchor")

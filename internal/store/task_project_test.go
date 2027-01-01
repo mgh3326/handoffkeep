@@ -25,7 +25,7 @@ func taskProjectLane(t *testing.T) string {
 // gate: a create without a project, with an empty one, and with a
 // shape-invalid one are all refused before a row exists.
 func TestCreateTaskRequiresProject(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	lane := taskProjectLane(t)
 	for _, tc := range []struct {
@@ -46,7 +46,7 @@ func TestCreateTaskRequiresProject(t *testing.T) {
 		})
 	}
 	var rows int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE lane=$1`, lane).Scan(&rows); err != nil || rows != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM tasks WHERE lane=?`, lane).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("refused creates left %d rows err=%v", rows, err)
 	}
 	x, err := s.CreateTask(ctx, Task{Lane: lane, Title: "classified", Kind: "implement", CreatedBy: "proj-test", Project: projectPtr(testProjectName)})
@@ -60,7 +60,7 @@ func TestCreateTaskRequiresProject(t *testing.T) {
 // and terminal rows may still be reclassified (project is metadata, not
 // lifecycle).
 func TestSetTaskProjectEvent(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	lane := taskProjectLane(t)
 	x, err := s.CreateTask(ctx, Task{Lane: lane, Title: "reclassify me", Kind: "implement", CreatedBy: "proj-test", Project: projectPtr("handoffkeep")})
@@ -75,7 +75,7 @@ func TestSetTaskProjectEvent(t *testing.T) {
 		t.Fatalf("SetTaskProject=%+v changed=%t err=%v", x, changed, err)
 	}
 	var kind, from, to, note, field, fromValue, toValue string
-	if err = pool.QueryRow(ctx, `SELECT kind,"from","to",note,field,from_value,to_value FROM task_events WHERE task_id=$1 AND kind='project'`, x.ID).Scan(&kind, &from, &to, &note, &field, &fromValue, &toValue); err != nil {
+	if err = s.db().QueryRow(ctx, "SELECT kind,`from`,`to`,note,field,from_value,to_value FROM task_events WHERE task_id=? AND kind='project'", x.ID).Scan(&kind, &from, &to, &note, &field, &fromValue, &toValue); err != nil {
 		t.Fatalf("project event missing: %v", err)
 	}
 	if kind != "project" || from != "handoffkeep" || to != "wrk" || !strings.Contains(note, "wrk") || field != "project" || fromValue != from || toValue != to {
@@ -86,7 +86,7 @@ func TestSetTaskProjectEvent(t *testing.T) {
 		t.Fatalf("no-op changed=%t err=%v", changed, err)
 	}
 	var events int
-	if err = pool.QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id=$1 AND kind='project'`, x.ID).Scan(&events); err != nil || events != 1 {
+	if err = s.db().QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id=? AND kind='project'`, x.ID).Scan(&events); err != nil || events != 1 {
 		t.Fatalf("no-op wrote an event: %d", events)
 	}
 	if _, _, err = s.SetTaskProject(ctx, 999999, "wrk", "proj-test", "ghost"); !errors.Is(err, ErrTaskNotFound) {
@@ -101,14 +101,14 @@ func TestSetTaskProjectEvent(t *testing.T) {
 		t.Fatalf("terminal SetTaskProject=%+v changed=%t err=%v", x, changed, err)
 	}
 	var lastTo string
-	if err = pool.QueryRow(ctx, `SELECT "to" FROM task_events WHERE task_id=$1 AND kind='project' ORDER BY id DESC LIMIT 1`, x.ID).Scan(&lastTo); err != nil || lastTo != "fleet-ops" {
+	if err = s.db().QueryRow(ctx, "SELECT `to` FROM task_events WHERE task_id=? AND kind='project' ORDER BY id DESC LIMIT 1", x.ID).Scan(&lastTo); err != nil || lastTo != "fleet-ops" {
 		t.Fatalf("terminal project event to=%q err=%v", lastTo, err)
 	}
 }
 
 // TestTaskProjectVocabulary covers seeding, listing, and extension.
 func TestTaskProjectVocabulary(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	names, err := s.ListTaskProjects(ctx)
 	if err != nil {
@@ -146,7 +146,7 @@ func TestTaskProjectVocabulary(t *testing.T) {
 // TestListTasksProjectFilter covers the tri-state filter: unset lists all,
 // a name selects its rows, and "" selects only NULL-project legacy rows.
 func TestListTasksProjectFilter(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	lane := taskProjectLane(t)
 	a, err := s.CreateTask(ctx, Task{Lane: lane, Title: "alpha", Kind: "implement", CreatedBy: "proj-test", Project: projectPtr("herdr")})
@@ -158,10 +158,7 @@ func TestListTasksProjectFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A legacy row predating the field: inserted directly, no project.
-	var legacy int64
-	if err = pool.QueryRow(ctx, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES($1,'legacy','implement','backlog','proj-test',now(),now(),now()) RETURNING id`, lane).Scan(&legacy); err != nil {
-		t.Fatal(err)
-	}
+	legacy := mysqlSetupInsert(t, s, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES(?,'legacy','implement','backlog','proj-test',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`, lane)
 	all, err := s.ListTasks(ctx, lane, "", "", nil, nil, 10)
 	if err != nil || len(all) != 3 {
 		t.Fatalf("unfiltered=%d err=%v", len(all), err)
@@ -194,7 +191,7 @@ func TestListTasksProjectFilter(t *testing.T) {
 // same requireTaskProject gate — absent and unknown projects are refused
 // before the row exists, and a valid project lands on the created row.
 func TestCreateDispositionRequiresProject(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	lane := taskProjectLane(t)
 	merged := time.Now().UTC().Add(-time.Hour)
@@ -220,7 +217,7 @@ func TestCreateDispositionRequiresProject(t *testing.T) {
 		})
 	}
 	var rows int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE lane=$1`, lane).Scan(&rows); err != nil || rows != 0 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM tasks WHERE lane=?`, lane).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("refused dispositions left %d rows err=%v", rows, err)
 	}
 	in := base
@@ -234,6 +231,7 @@ func TestCreateDispositionRequiresProject(t *testing.T) {
 // TestTaskProjectMigrationIsAdditive runs v15 against a schema holding rows
 // created before the column existed and proves the column arrives nullable,
 // the legacy row keeps NULL, the seed lands, and a second migrate is a no-op.
+// PostgreSQL only, removed with slice 8 of hk 12353.
 func TestTaskProjectMigrationIsAdditive(t *testing.T) {
 	s, pool := searchTestStore(t)
 	ctx := context.Background()

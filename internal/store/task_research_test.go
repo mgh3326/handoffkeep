@@ -6,7 +6,7 @@ import (
 )
 
 func TestResearchTaskKindLifecycle(t *testing.T) {
-	s := schemaStore(t, "research_kind")
+	s := mysqlSchemaStore(t)
 	task, err := s.CreateTask(t.Context(), Task{
 		Lane: relaneLane(t, "research_kind"), Title: "Research request", Kind: "research",
 		CreatedBy: "tester", Project: projectPtr(testProjectName),
@@ -34,8 +34,8 @@ func TestTaskKindsIncludesResearch(t *testing.T) {
 }
 
 func TestMergewakeMergeCompletesResearchTask(t *testing.T) {
-	s := schemaStore(t, "research_merge")
-	task := flowTask(t, s, s.pool, "research", StateReviewing, true)
+	s := mysqlSchemaStore(t)
+	task := flowTask(t, s, nil, "research", StateReviewing, true)
 	merged := send(t, s, mergeEvent(task.ID, "https://github.com/example/repo/pull/42"))
 	if !merged.Applied || merged.Task.State != StateCompleted || merged.Task.Refs.Closure == nil || merged.Task.Refs.Closure.Type != "resolved" {
 		t.Fatalf("merge result=%+v, want completed research task with resolved closure", merged)
