@@ -73,11 +73,17 @@ func TestMySQLDatabaseRestoresMigration(t *testing.T) {
 		}
 		writeTask(t, first)
 		db := mysqlConn(t, first)
-		execSQL(t, db, "DELETE FROM schema_migrations")
-		execSQL(t, db, "UPDATE yt_binding_cursor SET last_comment_id=99")
-		execSQL(t, db, "UPDATE deploy_services SET active=0")
+
 		execSQL(t, db, "INSERT INTO project_milestones(project,name) VALUES ('handoffkeep','extra')")
 		execSQL(t, db, "DELETE FROM project_milestones")
+		// Remove every migration seed, including binary keys, timestamps,
+		// JSON and the registry itself, while retaining the store-written rows.
+		execSQL(t, db, "SET FOREIGN_KEY_CHECKS=0, @hk_bulk_load=1")
+		for name, table := range baseline.base {
+			if len(table.rows) > 0 {
+				execSQL(t, db, "DELETE FROM "+quoteName(name))
+			}
+		}
 	})
 	t.Run("read", func(t *testing.T) {
 		if first == "" {
@@ -210,7 +216,7 @@ func TestMySQLDatabaseTiming(t *testing.T) {
 			} else if url != first {
 				t.Fatal("expected reuse")
 			}
-			execSQL(t, mysqlConn(t, url), "UPDATE sync_state SET max_sync_id=1")
+			writeTask(t, url)
 		})
 		if i == 0 {
 			t.Logf("MySQL first database including cleanup: %s", time.Since(start))

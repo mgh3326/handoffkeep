@@ -7,6 +7,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -58,10 +59,13 @@ func (p *MySQLPool) Database(t testing.TB) string {
 	raw := mysqlAddress(t)
 	p.mu.Lock()
 	var f *fixture
-	for i, candidate := range p.idle {
+	// Prefer the most recently returned database, including after a
+	// previous test held several leases at once.
+	for i := len(p.idle) - 1; i >= 0; i-- {
+		candidate := p.idle[i]
 		if candidate.server == raw {
 			f = candidate
-			p.idle = append(p.idle[:i], p.idle[i+1:]...)
+			p.idle = slices.Delete(p.idle, i, i+1)
 			break
 		}
 	}
