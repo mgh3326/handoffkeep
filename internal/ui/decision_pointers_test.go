@@ -12,7 +12,6 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestParseDecisionPointer(t *testing.T) {
@@ -102,7 +101,7 @@ func TestParseDecisionPointer(t *testing.T) {
 // that is not there says so, and refs is returned as stored.
 func TestDecisionDetailPointers(t *testing.T) {
 	ctx := context.Background()
-	_, dbURL := testdb.Schema(t, "decision_pointers")
+	dbURL := databases.Database(t)
 	st, err := store.Open(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)

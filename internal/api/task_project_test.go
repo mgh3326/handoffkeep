@@ -142,7 +142,7 @@ func TestTaskProjectsVocabularyAPI(t *testing.T) {
 // POST /v1/tasks/projects answers youtrack mapped|unmapped from the exact
 // youtrack_projects row, including on created=false, without the OTHER fallback.
 func TestTaskProjectsCreateYouTrackMappingAPI(t *testing.T) {
-	h, st := relaneAPIServer(t)
+	h, st := pgAPIServer(t, "youtrack_project_api")
 	ctx := context.Background()
 	code, out := projectRequest(t, h.URL, http.MethodPost, "/v1/tasks/projects", "tok", map[string]any{"name": "map-vocab"})
 	if code != 201 || out["created"] != true || out["youtrack"] != store.TaskProjectYouTrackUnmapped {

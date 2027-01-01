@@ -8,11 +8,10 @@ import (
 	"testing"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestDotsRequestAPI(t *testing.T) {
-	_, url := testdb.Schema(t, "dots_request_api")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
@@ -35,7 +34,7 @@ func TestDotsRequestAPI(t *testing.T) {
 // Invariant (hk 9458): a bearer client id carrying the agent: creator prefix
 // is refused by the ordinary dots request route with 400 invalid_context.
 func TestDotsRequestReservedAgentClientID(t *testing.T) {
-	_, url := testdb.Schema(t, "dots_request_agent_client")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +52,7 @@ func TestDotsRequestReservedAgentClientID(t *testing.T) {
 // 400 invalid_context with a store-authored reason that names the failed rule,
 // never echoing the refused input, and a store failure stays 500.
 func TestDotsRequestRefusalCarriesReason(t *testing.T) {
-	_, url := testdb.Schema(t, "dots_request_refusal")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)

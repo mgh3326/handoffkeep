@@ -10,11 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func fleetStatusGolden(t *testing.T) string {
@@ -140,7 +137,7 @@ func TestFleetStatusSnapshotRejectsMalformed(t *testing.T) {
 
 func fleetStatusHandler(t *testing.T) (*Handler, *store.Store) {
 	t.Helper()
-	_, url := testdb.Schema(t, "ui_fleet_status")
+	url := databases.Database(t)
 	st, err := store.Open(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)
@@ -306,18 +303,14 @@ func TestFleetStatusAPIActiveJobsWithSnapshot(t *testing.T) {
 }
 
 func TestFleetStatusAPIActiveJobsUnavailable(t *testing.T) {
-	_, url := testdb.Schema(t, "ui_fleet_jobs_unavailable")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	pool, err := pgxpool.New(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	if _, err := pool.Exec(t.Context(), `DROP TABLE jobs`); err != nil {
+	db := openTestDB(t, url)
+	if _, err := db.ExecContext(t.Context(), `DROP TABLE jobs`); err != nil {
 		t.Fatal(err)
 	}
 	h := &Handler{store: st, csrfKey: []byte("fleet-status-test")}

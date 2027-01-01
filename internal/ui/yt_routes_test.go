@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,11 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 	"github.com/mgh3326/handoffkeep/internal/youtrack"
 )
 
@@ -97,17 +95,18 @@ type ytRouteFixture struct {
 	st     *store.Store
 	fake   *ytServer
 	tenant string
-	dbURL  string
+	db     *sql.DB
 }
 
 func newYTRouteFixture(t *testing.T) ytRouteFixture {
 	t.Helper()
-	_, dbURL := testdb.Schema(t, "ui_yt_routes")
+	dbURL := databases.Database(t)
 	st, err := store.Open(context.Background(), dbURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
+	db := openTestDB(t, dbURL)
 	fake := &ytServer{}
 	srv := httptest.NewServer(fake)
 	t.Cleanup(srv.Close)
@@ -117,7 +116,7 @@ func newYTRouteFixture(t *testing.T) ytRouteFixture {
 		t.Fatal(err)
 	}
 	h := &Handler{store: st, csrfKey: []byte("test-key"), ytTasks: newYTTaskSource(client, st, client.Tenant(), time.Nanosecond)}
-	return ytRouteFixture{h: h, st: st, fake: fake, tenant: client.Tenant(), dbURL: dbURL}
+	return ytRouteFixture{h: h, st: st, fake: fake, tenant: client.Tenant(), db: db}
 }
 
 func (f ytRouteFixture) task(t *testing.T, title string) store.Task {
@@ -132,26 +131,22 @@ func (f ytRouteFixture) task(t *testing.T, title string) store.Task {
 
 func (f ytRouteFixture) exec(t *testing.T, sql string, args ...any) {
 	t.Helper()
-	conn, err := pgx.Connect(context.Background(), f.dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(context.Background())
-	if _, err := conn.Exec(context.Background(), sql, args...); err != nil {
+	if _, err := f.db.ExecContext(context.Background(), sql, args...); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func (f ytRouteFixture) queryRow(t *testing.T, sql string, dest ...any) {
+func (f ytRouteFixture) insert(t *testing.T, sql string, args ...any) int64 {
 	t.Helper()
-	conn, err := pgx.Connect(context.Background(), f.dbURL)
+	res, err := f.db.ExecContext(context.Background(), sql, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close(context.Background())
-	if err := conn.QueryRow(context.Background(), sql).Scan(dest...); err != nil {
+	id, err := res.LastInsertId()
+	if err != nil {
 		t.Fatal(err)
 	}
+	return id
 }
 
 var operator = cfaccess.Identity{Email: "operator@example.com"}
@@ -207,7 +202,7 @@ func TestYouTrackBoardIncludesStalledAfterJoiningIssueFields(t *testing.T) {
 	f := newYTRouteFixture(t)
 	stale := f.task(t, "old task")
 	fresh := f.task(t, "new task")
-	f.exec(t, `UPDATE tasks SET created_at=now()-interval '30 days' WHERE id=$1`, stale.ID)
+	f.exec(t, `UPDATE tasks SET created_at=DATE_SUB(NOW(), INTERVAL 30 DAY) WHERE id=?`, stale.ID)
 	f.fake.set(
 		ytIssue("2-1", stale.ID, "old task", "reviewing", "handoffkeep", 2),
 		ytIssue("2-2", fresh.ID, "new task", "reviewing", "handoffkeep", 2),
@@ -294,10 +289,9 @@ func TestYouTrackHomeTaskCounts(t *testing.T) {
 	// has had no activity for a month: a stall by YouTrack's state.
 	// task_events is append-only, so the task is inserted a month old with
 	// no events: its activity is its creation time.
-	var stalled store.Task
-	f.queryRow(t, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at)
-		VALUES('handoffkeep','hk stalled','implement','backlog','test',now()-interval '30 days',now()-interval '30 days',now()-interval '30 days') RETURNING id`, &stalled.ID)
-	f.exec(t, `UPDATE tasks SET awaiting_decision=true WHERE id = ANY($1)`, []int64{open.ID, closed.ID})
+	stalled := store.Task{ID: f.insert(t, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at)
+		VALUES('handoffkeep','hk stalled','implement','backlog','test',DATE_SUB(NOW(), INTERVAL 30 DAY),DATE_SUB(NOW(), INTERVAL 30 DAY),DATE_SUB(NOW(), INTERVAL 30 DAY))`)}
+	f.exec(t, `UPDATE tasks SET awaiting_decision=true WHERE id IN (?,?)`, open.ID, closed.ID)
 	f.fake.set(
 		ytIssue("2-1", open.ID, "yt open", "backlog", "rstack", 4),
 		ytIssue("2-2", closed.ID, "yt closed", "completed", "handoffkeep", 0),

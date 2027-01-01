@@ -6,11 +6,10 @@ import (
 	"testing"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestDotsAnswerAPI(t *testing.T) {
-	_, url := testdb.Schema(t, "dots_answer_api")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
@@ -78,7 +77,7 @@ func TestDotsAnswerAPI(t *testing.T) {
 // answered over the same route by the request's requester lane; the answer
 // closes it once, and another lane is refused with the rule.
 func TestDotsAnswerPlainQuestionAPI(t *testing.T) {
-	_, url := testdb.Schema(t, "dots_answer_plain_api")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)

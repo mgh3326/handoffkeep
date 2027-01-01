@@ -30,7 +30,11 @@ func TestTranslationsMissingAPI(t *testing.T) {
 	ctx := t.Context()
 	ids := make([]int64, 3)
 	for i := range ids {
-		if err := pool.QueryRow(ctx, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES('translation-test',$1,'implement','backlog','test',now(),now(),now()) RETURNING id`, "title "+strconv.Itoa(i)).Scan(&ids[i]); err != nil {
+		result, err := pool.ExecContext(ctx, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES('translation-test',?,'implement','backlog','test',now(),now(),now())`, "title "+strconv.Itoa(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ids[i], err = result.LastInsertId(); err != nil {
 			t.Fatal(err)
 		}
 	}

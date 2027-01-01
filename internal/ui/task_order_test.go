@@ -11,7 +11,6 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // TestTaskOrderRoute: the console action 진행시키기 records a verified order
@@ -19,7 +18,7 @@ import (
 // that has started, and writes the order's notice in the same call.
 func TestTaskOrderRoute(t *testing.T) {
 	ctx := context.Background()
-	_, url := testdb.Schema(t, "ui_order")
+	url := databases.Database(t)
 	st, err := store.Open(ctx, url)
 	if err != nil {
 		t.Fatal(err)

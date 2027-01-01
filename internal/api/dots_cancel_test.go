@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // Invariant (operator decision 359, hk 4987): the request's requester lane
@@ -18,7 +17,7 @@ import (
 // settled task, the request leaves dots_inbox, and another lane is refused
 // with the store's rule, never with its own input echoed.
 func TestDotsCancelAPI(t *testing.T) {
-	_, url := testdb.Schema(t, "dots_cancel_api")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)

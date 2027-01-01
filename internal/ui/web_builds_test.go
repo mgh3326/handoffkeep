@@ -15,7 +15,6 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // The made-up address every web build test uses. No answer, page or log line
@@ -143,11 +142,11 @@ func TestWebBuildRoutePatternsHoldNoID(t *testing.T) {
 	}
 }
 
-// webBuildFixture is a register in a throwaway schema. Tests that read or write
-// it need PostgreSQL (CI); without a database they skip.
+// webBuildFixture is a register in a database leased from the package pool.
+// Tests that read or write it need MySQL (CI); without a database they skip.
 func webBuildFixture(t *testing.T) (*Handler, *store.Store) {
 	t.Helper()
-	_, dbURL := testdb.Schema(t, "ui_web_builds")
+	dbURL := databases.Database(t)
 	st, err := store.Open(context.Background(), dbURL)
 	if err != nil {
 		t.Fatal(err)

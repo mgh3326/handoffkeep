@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestSyncAuthAndQueryGuards(t *testing.T) {
@@ -38,7 +37,7 @@ func TestSyncAuthAndQueryGuards(t *testing.T) {
 }
 
 func TestSyncHTTPPagesAndReset(t *testing.T) {
-	_, dbURL := testdb.Schema(t, "sync_http")
+	dbURL := databases.Database(t)
 	st, err := store.Open(t.Context(), dbURL)
 	if err != nil {
 		t.Fatal(err)

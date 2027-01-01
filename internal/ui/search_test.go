@@ -12,7 +12,6 @@ import (
 
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 var searchOperator = cfaccess.Identity{Email: "operator@example.com"}
@@ -110,7 +109,7 @@ func TestSearchAPIResponseFlags(t *testing.T) {
 
 func TestSearchAPIFindsTaskAndDocumentAcrossProjects(t *testing.T) {
 	ctx := context.Background()
-	_, dbURL := testdb.Schema(t, "ui_search")
+	dbURL := databases.Database(t)
 	st, err := store.Open(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)

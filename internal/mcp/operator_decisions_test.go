@@ -42,9 +42,10 @@ func TestDecisionsPendingSplitsCleanupAndOperatorOnly(t *testing.T) {
 	// Direct SQL, not a transition: a settling transition withdraws the open
 	// request (hk 6339), and this fixture needs the open request that a settled
 	// task keeps from before that change or from another writer.
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET state='dropped' WHERE id=$1`, dropped.ID); err != nil {
+	if _, err := pool.ExecContext(ctx, `UPDATE tasks SET state='dropped' WHERE id=?`, dropped.ID); err != nil {
 		t.Fatal(err)
 	}
+	clearPendingSync(t, pool)
 
 	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{"tester": "bearer-secret"}, nil, nil))
 	defer srv.Close()
@@ -261,10 +262,10 @@ func TestDecisionRecordAndOperatorAttentionTools(t *testing.T) {
 		t.Fatalf("unverified bearer record: isError=%t text=%q", isError, text)
 	}
 	var refusedRecords, refusedAudits int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM decision_requests WHERE source='session_chat' AND source_ref='mcp-lane:a27'`).Scan(&refusedRecords); err != nil {
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM decision_requests WHERE source='session_chat' AND source_ref='mcp-lane:a27'`).Scan(&refusedRecords); err != nil {
 		t.Fatal(err)
 	}
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_record' AND idempotency_key='a27'`).Scan(&refusedAudits); err != nil || refusedRecords != 0 || refusedAudits != 0 {
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_record' AND idempotency_key='a27'`).Scan(&refusedAudits); err != nil || refusedRecords != 0 || refusedAudits != 0 {
 		t.Fatalf("unverified bearer wrote records=%d audits=%d err=%v", refusedRecords, refusedAudits, err)
 	}
 	recorded := callTool[store.SessionDecisionResult](t, session, "decision_record", args)
@@ -272,7 +273,7 @@ func TestDecisionRecordAndOperatorAttentionTools(t *testing.T) {
 		t.Fatalf("record=%+v", recorded)
 	}
 	var auditCount int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_record' AND actor='operator:operator@example.com' AND channel='chatgpt' AND idempotency_key='a27'`).Scan(&auditCount); err != nil || auditCount != 1 {
+	if err := pool.QueryRowContext(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool='decision_record' AND actor='operator:operator@example.com' AND channel='chatgpt' AND idempotency_key='a27'`).Scan(&auditCount); err != nil || auditCount != 1 {
 		t.Fatalf("decision record audit count=%d err=%v", auditCount, err)
 	}
 	replay := callTool[store.SessionDecisionResult](t, session, "decision_record", args)

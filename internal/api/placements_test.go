@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func TestPlacementNodeCredentialAndDecode(t *testing.T) {
@@ -31,7 +30,7 @@ func TestPlacementNodeCredentialAndDecode(t *testing.T) {
 }
 
 func TestPlacementEndpointPersistsNodeIdentityAndRetry(t *testing.T) {
-	_, url := testdb.Schema(t, "placement_api")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +115,7 @@ func TestPlacementScoreV2StatusAndReason(t *testing.T) {
 // TestPlacementEndpointStoresScoreV2Candidate sends panewire's candidate
 // through decode, checkPlacement and the store, then reads it back from GET.
 func TestPlacementEndpointStoresScoreV2Candidate(t *testing.T) {
-	_, url := testdb.Schema(t, "placement_v2_api")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)

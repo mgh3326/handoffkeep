@@ -172,7 +172,7 @@ func TestTaskUpdateRevisionReplayAndAuthor(t *testing.T) {
 // mirror row alone does not carry it; with every mode off the answer is the
 // one a task without an issue gets.
 func TestTaskUpdateYouTrackSyncFollowsFieldsMode(t *testing.T) {
-	st, pool := newOperatorStoreWithPool(t)
+	st, pool := newPostgresOperatorStoreWithPool(t)
 	ctx := context.Background()
 	task := newOperatorTask(t, st, "task update sync fixture")
 	if _, err := st.UpsertYouTrackMirror(ctx, store.YouTrackMirrorInput{
@@ -445,7 +445,7 @@ func TestTaskUpdateRecordsEveryFieldEvent(t *testing.T) {
 
 // An idempotency key carrying a NUL byte can never be stored in a text column.
 // Every keyed write refuses it as invalid input that names the key, before it
-// writes anything, rather than failing in PostgreSQL with an encoding error.
+// writes anything, rather than failing in the database with an encoding error.
 func TestMCPWritesRefuseNULIdempotencyKey(t *testing.T) {
 	st := newOperatorStore(t)
 	ctx := context.Background()
@@ -574,7 +574,7 @@ func TestTaskOrderMCP(t *testing.T) {
 
 func TestServiceCommentAndIntakeNotes(t *testing.T) {
 	bearer := t.Name()
-	st, pool := operatorStoreAndPool(t)
+	st, pool := newOperatorStoreWithPool(t)
 	task := newOperatorTask(t, st, "service note fixture")
 	fixture := newAccessFixtureForServices(t, "operator", map[string]string{testDuetAUD: store.MCPServiceDuet, testGeminiAUD: store.MCPServiceGemini})
 	srv := httptest.NewServer(HTTPHandler(api.Service{Store: st}, api.Tokens{store.MCPServiceDots: bearer}, fixture.verifier, fixture.services))
@@ -611,7 +611,7 @@ func TestServiceCommentAndIntakeNotes(t *testing.T) {
 				t.Helper()
 				var count int
 				var note string
-				if err := pool.QueryRow(t.Context(), `SELECT count(*), COALESCE(min(text), '') FROM notification_outbox WHERE kind=$1 AND event_id=$2`,
+				if err := pool.QueryRowContext(t.Context(), `SELECT count(*), COALESCE(min(text), '') FROM notification_outbox WHERE kind=? AND event_id=?`,
 					store.OutboxKindDotsNote, fmt.Sprintf("dots-comment-%d", first.Comment.ID)).Scan(&count, &note); err != nil {
 					t.Fatal(err)
 				}
@@ -640,7 +640,7 @@ func TestServiceCommentAndIntakeNotes(t *testing.T) {
 			}
 			var count int
 			var note string
-			if err := pool.QueryRow(t.Context(), `SELECT count(*), COALESCE(min(text), '') FROM notification_outbox WHERE kind=$1 AND event_id=$2`,
+			if err := pool.QueryRowContext(t.Context(), `SELECT count(*), COALESCE(min(text), '') FROM notification_outbox WHERE kind=? AND event_id=?`,
 				store.OutboxKindDotsNote, fmt.Sprintf("dots-intake-%d", intake.Task.ID)).Scan(&count, &note); err != nil {
 				t.Fatal(err)
 			}

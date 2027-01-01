@@ -10,10 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/mgh3326/handoffkeep/internal/attachments"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 type fileRouteObjects struct {
@@ -127,7 +125,7 @@ func TestArchivedFilePage(t *testing.T) {
 
 func TestUIFileDownload(t *testing.T) {
 	ctx := context.Background()
-	_, dbURL := testdb.Schema(t, "ui_file_download")
+	dbURL := databases.Database(t)
 	st, err := store.Open(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)
@@ -158,12 +156,8 @@ func TestUIFileDownload(t *testing.T) {
 	}
 	// The archive record is written by the archive route, not by a put; seed
 	// it here so the page is exercised against the recorded columns.
-	conn, err := pgx.Connect(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
-	if _, err := conn.Exec(ctx, `UPDATE attachments SET archived_at=now(), archive_location=$2 WHERE sha256=$1`, shaArchiveNew, "fleet-artifacts/archive/tasks/9/attachments/moved.txt"); err != nil {
+	conn := openTestDB(t, dbURL)
+	if _, err := conn.ExecContext(ctx, `UPDATE attachments SET archived_at=now(), archive_location=? WHERE sha256=?`, "fleet-artifacts/archive/tasks/9/attachments/moved.txt", shaArchiveNew); err != nil {
 		t.Fatal(err)
 	}
 	objects := &fileRouteObjects{location: "http://objects.example/file?signature=fresh"}
@@ -208,7 +202,7 @@ func TestUIFileDownload(t *testing.T) {
 		t.Fatalf("recorded archive response: %d %s", w.Code, w.Body.String())
 	}
 	const driveID = "1AbCdEfGhIjKlMnOpQrStUv"
-	if _, err := conn.Exec(ctx, `UPDATE attachments SET archive_file_id=$2 WHERE sha256=$1`, shaArchiveNew, driveID); err != nil {
+	if _, err := conn.ExecContext(ctx, `UPDATE attachments SET archive_file_id=? WHERE sha256=?`, driveID, shaArchiveNew); err != nil {
 		t.Fatal(err)
 	}
 	if w := call(shaArchiveNew, ""); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `<a href="https://drive.google.com/file/d/`+driveID+`/view" rel="noopener noreferrer">구글 드라이브에서 열기</a>`) || strings.Contains(w.Body.String(), "hk 3680") {

@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // taskPageOut is task_list's paged answer: the page, whether it was cut, and
@@ -20,7 +19,7 @@ type milestonesOut struct {
 }
 
 func TestMilestonesListAndTaskListMilestoneFilter(t *testing.T) {
-	_, url := testdb.Schema(t, "mcp_milestones")
+	url := databases.Database(t)
 	ctx := t.Context()
 	st, err := store.Open(ctx, url)
 	if err != nil {

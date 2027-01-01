@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 // The job-owner grant (hk 7169) is parsed beside the host grants: a bad line is
@@ -96,7 +95,7 @@ func TestJobUpdateAllowed(t *testing.T) {
 // line for, and every other write from it, or from a client with neither grant,
 // is refused. The fence rules still hold for the owner write.
 func TestJobsOwnerGrantWrites(t *testing.T) {
-	_, dbURL := testdb.Schema(t, "job_owner")
+	dbURL := databases.Database(t)
 	st, err := store.Open(t.Context(), dbURL)
 	if err != nil {
 		t.Fatal(err)
