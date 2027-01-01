@@ -243,7 +243,7 @@ func referencedOrdinaryAndArchiveCase(t *testing.T, s *Store) {
 
 // The read's statement count does not grow with the tasks or addresses named.
 func TestReferencedAttachmentsStatementCountIsFixed(t *testing.T) {
-	s, counter := countingStore(t, "referenced_statements")
+	s, counter := mysqlCountingStore(t)
 	var ids []int64
 	var shas []string
 	for i := range 5 {

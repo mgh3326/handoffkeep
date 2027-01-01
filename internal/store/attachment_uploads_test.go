@@ -10,7 +10,7 @@ import (
 // Direct-upload rows: create, read, and a transition that only one caller can
 // win. Runs in its own schema because it counts rows.
 func TestAttachmentUploadRowsTransitionOnce(t *testing.T) {
-	s := schemaStore(t, "attachment_uploads")
+	s := mysqlSchemaStore(t)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	const id = "0123456789abcdef0123456789abcdef"
 	row := AttachmentUpload{ID: id, StagingKey: "incoming/" + id, Name: "a.txt", MIME: "text/plain", SizeBytes: 3, SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", RefKind: "task", RefID: "12", CreatedBy: "node", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
@@ -44,7 +44,7 @@ func TestAttachmentUploadRowsTransitionOnce(t *testing.T) {
 // the nonce holder can move or heartbeat the row, the nonce is consumed by the
 // final transition, and a reclaimed claim's stale nonce matches nothing.
 func TestAttachmentUploadClaimNonceScopesTransitions(t *testing.T) {
-	s := schemaStore(t, "attachment_upload_claim")
+	s := mysqlSchemaStore(t)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	const id = "0123456789abcdef0123456789abcdef"
 	row := AttachmentUpload{ID: id, StagingKey: "incoming/" + id, Name: "a.txt", MIME: "text/plain", SizeBytes: 3, SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", RefKind: "none", CreatedBy: "node", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
@@ -94,7 +94,7 @@ func TestAttachmentUploadClaimNonceScopesTransitions(t *testing.T) {
 // upload stays charged until its staging object is marked deleted, and the
 // per-client cap applies on top of the global one.
 func TestReserveAttachmentUploadEnforcesTheStagingBudget(t *testing.T) {
-	s := schemaStore(t, "attachment_budget")
+	s := mysqlSchemaStore(t)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	mk := func(id, client string, size int64) AttachmentUpload {
 		return AttachmentUpload{ID: id, StagingKey: "incoming/" + id, Name: "a.txt", MIME: "text/plain", SizeBytes: size, SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", RefKind: "none", CreatedBy: client, CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
@@ -139,7 +139,7 @@ func TestReserveAttachmentUploadEnforcesTheStagingBudget(t *testing.T) {
 // bytes plus still-charged upload bytes plus the new declaration may not
 // exceed it, even when every staging cap would allow the upload.
 func TestReserveAttachmentUploadCountsPendingAgainstStorageCap(t *testing.T) {
-	s := schemaStore(t, "attachment_pending_storage")
+	s := mysqlSchemaStore(t)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	mk := func(id string, size int64) AttachmentUpload {
 		return AttachmentUpload{ID: id, StagingKey: "incoming/" + id, Name: "a.txt", MIME: "text/plain", SizeBytes: size, SHA256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", RefKind: "none", CreatedBy: "node", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}
@@ -171,7 +171,7 @@ func TestReserveAttachmentUploadCountsPendingAgainstStorageCap(t *testing.T) {
 // own row so the reservation is consumed exactly once, atomically with the
 // metadata and the done transition.
 func TestPutAttachmentCountsPendingUploadReservations(t *testing.T) {
-	s := schemaStore(t, "attachment_pending_put")
+	s := mysqlSchemaStore(t)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	sha := func(c byte) string { return strings.Repeat(string(c), 64) }
 	att := func(c byte, size int64) Attachment {
@@ -223,7 +223,7 @@ func TestPutAttachmentCountsPendingUploadReservations(t *testing.T) {
 // FinalizeAttachmentUpload refuses a claim that does not own the row: a wrong
 // nonce, a pending row, or bytes that do not match the reservation.
 func TestFinalizeAttachmentUploadFencesClaims(t *testing.T) {
-	s := schemaStore(t, "attachment_finalize_fence")
+	s := mysqlSchemaStore(t)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	sha := strings.Repeat("e", 64)
 	upload := AttachmentUpload{ID: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", StagingKey: "incoming/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", Name: "a.txt", MIME: "text/plain", SizeBytes: 5, SHA256: sha, RefKind: "none", CreatedBy: "node", CreatedAt: now, ExpiresAt: now.Add(time.Hour)}

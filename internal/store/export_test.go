@@ -8,11 +8,24 @@ import (
 	"time"
 )
 
-// testExportStore migrates inside a throwaway schema. The export tests
-// compare whole-table counts, so sharing public with other packages' tests
-// makes them flaky — any concurrent writer fails the comparison, and the
-// migrate ALTERs can wedge behind another suite's open snapshot.
-func testExportStore(t *testing.T) *Store { return schemaStore(t, "export") }
+// testExportStore leases a database of its own. The export tests compare
+// whole-table counts, so sharing one with other tests would make them flaky:
+// any concurrent writer fails the comparison.
+func testExportStore(t *testing.T) *Store { return mysqlSchemaStore(t) }
+
+// docsAgeTask is the tasks area's ageTask on MySQL.
+func docsAgeTask(t *testing.T, s *Store, id int64, at time.Time) {
+	t.Helper()
+	var events, comments int
+	if err := s.db().QueryRow(t.Context(), `SELECT (SELECT count(*) FROM task_events WHERE task_id=?),(SELECT count(*) FROM task_comments WHERE task_id=?)`, id, id).Scan(&events, &comments); err != nil {
+		t.Fatal(err)
+	}
+	if events != 0 || comments != 0 {
+		t.Fatalf("docsAgeTask: task %d already has %d events and %d comments", id, events, comments)
+	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET created_at=? WHERE id=?`, at, id)
+	mysqlSetupExec(t, s, `UPDATE jobs SET updated_at=? WHERE task_id=?`, at, id)
+}
 
 func exportLane(t *testing.T) string {
 	t.Helper()
@@ -35,7 +48,7 @@ type exportTableCount struct {
 func exportTableCounts(t *testing.T, st *Store) exportTableCount {
 	t.Helper()
 	var c exportTableCount
-	err := st.pool.QueryRow(t.Context(), `SELECT (SELECT COUNT(*) FROM tasks),(SELECT COUNT(*) FROM task_events),(SELECT COUNT(*) FROM relay_events),(SELECT COUNT(*) FROM documents)`).Scan(&c.Tasks, &c.TaskEvents, &c.RelayEvents, &c.Documents)
+	err := st.db().QueryRow(t.Context(), `SELECT (SELECT COUNT(*) FROM tasks),(SELECT COUNT(*) FROM task_events),(SELECT COUNT(*) FROM relay_events),(SELECT COUNT(*) FROM documents)`).Scan(&c.Tasks, &c.TaskEvents, &c.RelayEvents, &c.Documents)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +67,7 @@ func TestExportTasksSingleSnapshot(t *testing.T) {
 	lane := exportLane(t)
 	task := exportTask(t, s, lane, "snapshot probe")
 	var baseTaskEventMax int64
-	if err := s.pool.QueryRow(t.Context(), `SELECT COALESCE(MAX(id),0) FROM task_events`).Scan(&baseTaskEventMax); err != nil {
+	if err := s.db().QueryRow(t.Context(), `SELECT COALESCE(MAX(id),0) FROM task_events`).Scan(&baseTaskEventMax); err != nil {
 		t.Fatal(err)
 	}
 
@@ -165,7 +178,7 @@ func TestExportTasksSnapshotFixedBeforeCounts(t *testing.T) {
 	lane := exportLane(t)
 	task := exportTask(t, s, lane, "pre-snapshot row")
 	var baseTaskEventMax, baseRelayEventMax int64
-	if err := s.pool.QueryRow(t.Context(), `SELECT COALESCE((SELECT MAX(id) FROM task_events),0),COALESCE((SELECT MAX(id) FROM relay_events),0)`).Scan(&baseTaskEventMax, &baseRelayEventMax); err != nil {
+	if err := s.db().QueryRow(t.Context(), `SELECT COALESCE((SELECT MAX(id) FROM task_events),0),COALESCE((SELECT MAX(id) FROM relay_events),0)`).Scan(&baseTaskEventMax, &baseRelayEventMax); err != nil {
 		t.Fatal(err)
 	}
 
@@ -244,7 +257,7 @@ func TestExportTasksSnapshotFixedBeforeCounts(t *testing.T) {
 }
 
 // TestExportTasksReadOnly proves the export writes nothing and that the
-// transaction options it uses refuse writes.
+// snapshot transaction it runs in refuses writes.
 func TestExportTasksReadOnly(t *testing.T) {
 	s := testExportStore(t)
 	lane := exportLane(t)
@@ -261,13 +274,13 @@ func TestExportTasksReadOnly(t *testing.T) {
 		t.Fatalf("export changed rows: before=%+v after=%+v", before, after)
 	}
 
-	tx, err := s.pool.BeginTx(t.Context(), exportTxOptions)
+	tx, err := s.beginSnapshotA5(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(t.Context())
-	if _, err := tx.Exec(t.Context(), `UPDATE tasks SET title='mutated' WHERE id=$1`, int64(1)); err == nil {
-		t.Fatal("write inside the export transaction options succeeded")
+	if _, err := tx.Exec(t.Context(), `UPDATE tasks SET title='mutated' WHERE id=?`, int64(1)); err == nil {
+		t.Fatal("write inside the export transaction succeeded")
 	}
 }
 
@@ -310,8 +323,8 @@ func TestExportTasksValidation(t *testing.T) {
 	}
 
 	// hk 3921: tasks export returns the computed stalled flag.
-	stalledTask := flowTask(t, s, s.pool, "implement", StateDeveloping, true)
-	ageTask(t, s, stalledTask.ID, time.Now().UTC().Add(-72*time.Hour))
+	stalledTask := docsFlowTask(t, s, "implement", StateDeveloping, true)
+	docsAgeTask(t, s, stalledTask.ID, time.Now().UTC().Add(-72*time.Hour))
 	exp, err := s.ExportTasks(t.Context(), stalledTask.Lane, "", "", nil, 100)
 	if err != nil {
 		t.Fatal(err)

@@ -37,7 +37,7 @@ func TestKeyPrefixBounds(t *testing.T) {
 // express: a prefix whose last code point is U+10FFFF still reads the keys
 // that extend it, which the previous release can write during a rollout.
 func TestListDocumentsPrefixReachesUnboundableKeys(t *testing.T) {
-	s := schemaStore(t, "documents_prefix_noncharacter")
+	s := mysqlSchemaStore(t)
 	keys := []string{"policy/" + keyPrefixSentinel, "policy/" + keyPrefixSentinel + keyPrefixSentinel, "policy/other"}
 	for _, key := range keys {
 		if _, _, err := s.PutDocument(t.Context(), Document{Key: key, Kind: "note", Session: "s", Body: "b", CreatedBy: "tester"}); err != nil {
@@ -61,7 +61,7 @@ func TestListDocumentsPrefixReachesUnboundableKeys(t *testing.T) {
 // prefix read must return the rows, in the order, that the escaped LIKE filter
 // it replaced returned — including keys holding LIKE metacharacters.
 func TestListDocumentsPrefixMatchesLike(t *testing.T) {
-	s := schemaStore(t, "documents_prefix_like")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	keys := []string{
 		"doc/", "doc/a", "doc/a/b", "doc/a/b/", "doc/a%", "doc/a_b",
@@ -103,8 +103,8 @@ func TestListDocumentsPrefixMatchesLike(t *testing.T) {
 // followed by '%', which is the literal-prefix match ListDocuments made.
 func likePrefixKeys(t *testing.T, s *Store, prefix string) []string {
 	t.Helper()
-	pattern := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(prefix) + "%"
-	rows, err := s.pool.Query(t.Context(), `SELECT key FROM documents WHERE key LIKE $1 ESCAPE '\' ORDER BY key`, pattern)
+	pattern := strings.NewReplacer(`!`, `!!`, `%`, `!%`, `_`, `!_`).Replace(prefix) + "%"
+	rows, err := s.db().Query(t.Context(), "SELECT `key` FROM documents WHERE `key` LIKE ? ESCAPE '!' ORDER BY `key`", pattern)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,10 +148,35 @@ FROM generate_series(1,$2::int) g`, mwr, documentsSeedCount-mwr); err != nil {
 	}
 }
 
+// docsSeedProductionDocuments fills documents with documentsSeedCount keys spread
+// over prefixes production holds, so a prefix read is as selective as it is
+// there.
+func docsSeedProductionDocuments(t *testing.T, s *Store) {
+	t.Helper()
+	mwr := documentsSeedCount / 100
+	mysqlSetupExec(t, s, "INSERT INTO documents(`key`,kind,session,job,body,sha256,created_by,created_at,updated_at)"+`
+WITH d(n) AS (SELECT 0 UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4
+	UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9),
+seq(g) AS (SELECT d1.n+10*d2.n+100*d3.n+1000*d4.n+10000*d5.n+1 FROM d d1, d d2, d d3, d d4, d d5)
+SELECT CONCAT('reports/mwr-',LPAD(g,6,'0')),'report','seed','job',REPEAT('r',64),CONCAT('sha-r-',g),'tester',NOW(6),NOW(6)
+FROM seq WHERE g <= ?
+UNION ALL
+SELECT CONCAT('brief/',LPAD(g,6,'0')),'brief','seed','job',REPEAT('b',64),CONCAT('sha-b-',g),'tester',NOW(6),NOW(6)
+FROM seq WHERE g <= ?`, mwr, documentsSeedCount-mwr)
+	var seeded int
+	if err := s.db().QueryRow(t.Context(), `SELECT COUNT(*) FROM documents WHERE session='seed'`).Scan(&seeded); err != nil || seeded != documentsSeedCount {
+		t.Fatalf("seeded %d documents err=%v, want %d", seeded, err, documentsSeedCount)
+	}
+	mysqlSetupExec(t, s, `ANALYZE TABLE documents`)
+}
+
 // TestConsolePrefixReadsUseIndex is the plan evidence for the fix: at
 // production row counts every statement one console-shaped read issues against
 // documents is an index range on documents_key_c, never a sequential scan of
 // the whole table.
+//
+// On PostgreSQL until hk 12500: MySQL sends one statement per prefix, so the
+// read is not three statements there.
 func TestConsolePrefixReadsUseIndex(t *testing.T) {
 	s, counter := countingStore(t, "documents_prefix_plan")
 	ctx := t.Context()
@@ -203,9 +228,8 @@ func explainPlan(t *testing.T, s *Store, query string, args []any) string {
 	return explainWith(t, s, "EXPLAIN ", query, args)
 }
 
-// explainAnalyzedPlan is explainPlan with the row counts the plan actually
-// touched, which is how a test tells an ordered index scan of one page from a
-// sort of the whole prefix range.
+// explainAnalyzedPlan is the plan with the row counts it actually touched, on
+// PostgreSQL. The console deploys plan test reads it.
 func explainAnalyzedPlan(t *testing.T, s *Store, query string, args []any) string {
 	t.Helper()
 	return explainWith(t, s, "EXPLAIN (ANALYZE, BUFFERS) ", query, args)
@@ -232,56 +256,57 @@ func explainWith(t *testing.T, s *Store, prefix, query string, args []any) strin
 	return strings.Join(lines, "\n")
 }
 
-// maxScanRows is the largest actual row count among the plan's nodes over the
-// named scan ("on documents d2"); the greedy match takes the actual count that
-// follows the estimate on the same line.
-func maxScanRows(t *testing.T, plan, scan string) int {
+// maxScanRows is the largest actual row count among the nodes of an EXPLAIN
+// ANALYZE tree that read the table aliased d.
+func maxScanRows(t *testing.T, plan string) int {
 	t.Helper()
-	re := regexp.MustCompile(regexp.QuoteMeta(scan) + ` .*rows=(\d+)`)
-	max := -1
+	re := regexp.MustCompile(` on d using .*\(actual time=\S+ rows=([0-9.e+]+) loops=`)
+	largest := -1
 	for _, line := range strings.Split(plan, "\n") {
 		m := re.FindStringSubmatch(line)
 		if m == nil {
 			continue
 		}
-		n, err := strconv.Atoi(m[1])
+		n, err := strconv.ParseFloat(m[1], 64)
 		if err != nil {
 			t.Fatalf("plan row count %q: %v", m[1], err)
 		}
-		if n > max {
-			max = n
-		}
+		largest = max(largest, int(n))
 	}
-	if max < 0 {
-		t.Fatalf("no node over %q in the plan:\n%s", scan, plan)
+	if largest < 0 {
+		t.Fatalf("no index node over d in the plan:\n%s", plan)
 	}
-	return max
+	return largest
 }
 
 // TestLastSuccessPageReadsOnePage pins the plan of the paged deploy-record
-// read: the bounds, the cursor and the ORDER BY share the index's collation,
-// so a page is an ordered index scan of one page instead of a sort of the whole
+// read: the bounds, the cursor and the ORDER BY run on the `key` index, so a
+// page is an ordered index scan of one page instead of a sort of the whole
 // prefix range. Six hundred records under one prefix make the two plans differ
-// by the rows they touch, and one prefix per statement keeps EXPLAIN's per-loop
-// counts unambiguous.
+// by the rows they touch.
+//
+// MySQL needs the shape production has to choose between them: with only the
+// prefix's own rows in documents and an empty projection it scans both tables.
 func TestLastSuccessPageReadsOnePage(t *testing.T) {
-	s, counter := countingStore(t, "last_success_page_order")
+	s, counter := mysqlCountingStore(t)
 	ctx := t.Context()
 	for i := range 600 {
 		seedDeployRecord(t, s, "hk", "failed", time.Date(2026, 9, 1, 0, 0, i, 0, time.UTC))
 	}
-	// Statistics for the planner: without them it estimates a handful of rows
-	// and a bitmap path looks as good as the ordered index scan.
-	if _, err := s.pool.Exec(ctx, `ANALYZE documents`); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := s.pool.Begin(ctx)
+	// Every deploy record put also writes its projection row.
+	mysqlSetupExec(t, s, "INSERT INTO deploy_record_projection(`key`,sha256,record,decoded) "+
+		"SELECT `key`,sha256,JSON_OBJECT('schema','deploy-record/v0','service','hk','result','failed'),TRUE FROM documents")
+	// The rest of documents, so the prefix is a small part of the table.
+	docsSeedProductionDocuments(t, s)
+	// Statistics for the planner.
+	mysqlSetupExec(t, s, `ANALYZE TABLE deploy_record_projection`)
+	tx, err := s.db().Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
 	counter.Reset()
-	if _, err := scanPrefixesLastSuccessDeployTx(ctx, tx, []lastSuccessPrefix{{prefix: "deploy/hk/", services: []string{"hk"}}}); err != nil {
+	if _, err := lastSuccessUnderPrefixMySQL(ctx, tx, "deploy/hk/", []string{"hk"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -291,9 +316,12 @@ func TestLastSuccessPageReadsOnePage(t *testing.T) {
 	if len(statements) == 0 {
 		t.Fatal("no documents statement captured")
 	}
-	plan := explainAnalyzedPlan(t, s, statements[0].SQL, statements[0].Args)
+	var plan string
+	if err := s.db().QueryRow(ctx, "EXPLAIN ANALYZE FORMAT=TREE "+statements[0].SQL, statements[0].Args...).Scan(&plan); err != nil {
+		t.Fatalf("explain: %v", err)
+	}
 	t.Logf("last-success page plan:\n%s", plan)
-	if rows := maxScanRows(t, plan, "on documents d2"); rows > 2*lastSuccessPageSize {
+	if rows := maxScanRows(t, plan); rows > 2*lastSuccessPageSize {
 		t.Fatalf("a page read %d rows of documents, want about %d:\n%s", rows, lastSuccessPageSize, plan)
 	}
 }
@@ -301,6 +329,9 @@ func TestLastSuccessPageReadsOnePage(t *testing.T) {
 // TestDeployLagStatusesReadsAreBounded pins the batching: four services cost
 // the same three statements a single service does (the service list, one page
 // per prefix, one count for every boundary).
+//
+// On PostgreSQL until hk 12500: MySQL sends one statement per prefix and per
+// service.
 func TestDeployLagStatusesReadsAreBounded(t *testing.T) {
 	s, counter := countingStore(t, "deploy_lag_statements")
 	ctx := t.Context()
@@ -331,6 +362,8 @@ func TestDeployLagStatusesReadsAreBounded(t *testing.T) {
 // TestListDeployRecordsByPrefixReadsOnce pins the one-statement read and the
 // page it reports: newest key first, and More when the prefix holds more than
 // were asked for.
+//
+// On PostgreSQL until hk 12500: MySQL sends one statement per prefix.
 func TestListDeployRecordsByPrefixReadsOnce(t *testing.T) {
 	s, counter := countingStore(t, "deploy_records_statements")
 	ctx := t.Context()

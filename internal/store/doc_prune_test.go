@@ -17,9 +17,7 @@ func putPruneDoc(t *testing.T, s *Store, key string, age time.Duration) Document
 	if err != nil {
 		t.Fatalf("PutDocument(%s): %v", key, err)
 	}
-	if _, err := s.pool.Exec(t.Context(), `UPDATE documents SET updated_at=$1 WHERE id=$2`, time.Now().UTC().Add(-age), x.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE documents SET updated_at=? WHERE id=?`, time.Now().UTC().Add(-age), x.ID)
 	return x
 }
 
@@ -37,7 +35,7 @@ func docExists(t *testing.T, s *Store, key string) bool {
 // review/<date>/ document of any age is never matched, a bound document is
 // skipped and counted, and a dry run deletes nothing.
 func TestPruneDocumentsDeletesOnlyOldMwrWithApply(t *testing.T) {
-	s := schemaStore(t, "doc_prune")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	const day = 24 * time.Hour
 	old := putPruneDoc(t, s, "review/mwr-old", 40*day)
@@ -45,15 +43,9 @@ func TestPruneDocumentsDeletesOnlyOldMwrWithApply(t *testing.T) {
 	putPruneDoc(t, s, "review/mwr-fresh", 1*day)
 	putPruneDoc(t, s, "review/2026-11-01/design", 400*day)
 	dated := putPruneDoc(t, s, "review/mwr-dated-attach", 40*day)
-	if _, err := s.pool.Exec(ctx, `INSERT INTO yt_article_bindings(document_id,tenant,article_id,project_id,origin,bound_by,bound_at) VALUES($1,'tenant','article-1','PROJ','import_verified','test',now())`, bound.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.pool.Exec(ctx, `INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at) VALUES($1,1,'text/plain','a.txt','operator',now())`, testDocPruneSHA); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.pool.Exec(ctx, `INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES($1,'document',$2)`, testDocPruneSHA, dated.Key); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO yt_article_bindings(document_id,tenant,article_id,project_id,origin,bound_by,bound_at) VALUES(?,'tenant','article-1','PROJ','import_verified','test',NOW(6))`, bound.ID)
+	mysqlSetupExec(t, s, `INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at) VALUES(?,1,'text/plain','a.txt','operator',NOW(6))`, testDocPruneSHA)
+	mysqlSetupExec(t, s, `INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES(?,'document',?)`, testDocPruneSHA, dated.Key)
 	cutoff := time.Now().UTC().Add(-30 * day)
 
 	dry, err := s.PruneDocuments(ctx, DocPrunePrefix, cutoff, 100, false, "test")
@@ -87,7 +79,7 @@ func TestPruneDocumentsDeletesOnlyOldMwrWithApply(t *testing.T) {
 		t.Fatal("apply deleted a document that must never match")
 	}
 	var refs int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM attachment_refs WHERE ref_kind='document' AND ref_id=$1`, dated.Key).Scan(&refs); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM attachment_refs WHERE ref_kind='document' AND ref_id=?`, dated.Key).Scan(&refs); err != nil {
 		t.Fatal(err)
 	}
 	if refs != 0 {
@@ -97,7 +89,7 @@ func TestPruneDocumentsDeletesOnlyOldMwrWithApply(t *testing.T) {
 
 // TestPruneDocumentsRefusesOtherPrefixes keeps the prune to review/mwr-.
 func TestPruneDocumentsRefusesOtherPrefixes(t *testing.T) {
-	s := schemaStore(t, "doc_prune_refuse")
+	s := mysqlSchemaStore(t)
 	for _, prefix := range []string{"", "review/", "review/mwr", "review/2026-11-01/", "review/mwr-x/"} {
 		_, err := s.PruneDocuments(t.Context(), prefix, time.Now().UTC().Add(-time.Hour), 10, true, "test")
 		if !errors.Is(err, ErrDocPruneInvalid) {
@@ -108,7 +100,7 @@ func TestPruneDocumentsRefusesOtherPrefixes(t *testing.T) {
 
 // TestPruneDocumentsRespectsLimit deletes at most limit documents per run.
 func TestPruneDocumentsRespectsLimit(t *testing.T) {
-	s := schemaStore(t, "doc_prune_limit")
+	s := mysqlSchemaStore(t)
 	for _, key := range []string{"review/mwr-l1", "review/mwr-l2", "review/mwr-l3"} {
 		putPruneDoc(t, s, key, 40*24*time.Hour)
 	}

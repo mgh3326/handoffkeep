@@ -8,29 +8,16 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
-
-func archiveTestStore(t *testing.T) (*Store, *pgxpool.Pool) {
-	t.Helper()
-	s := schemaStore(t, "attachment_archive")
-	return s, s.pool
-}
 
 // archiveTask inserts one task, and — when closedAt is set — the event that
 // moved it into state at that time. The close time comes from task_events, so
 // the seed puts it there.
-func archiveTask(t *testing.T, pool *pgxpool.Pool, state string, closedAt *time.Time) int64 {
+func archiveTask(t *testing.T, s *Store, state string, closedAt *time.Time) int64 {
 	t.Helper()
-	var id int64
-	if err := pool.QueryRow(t.Context(), `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES('archive-test',$1,'implement',$2,'tester',now()-interval '40 days',now(),now()) RETURNING id`, "archive "+state, state).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
+	id := mysqlSetupInsert(t, s, "INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES('archive-test',?,'implement',?,'tester',NOW(6) - INTERVAL 40 DAY,NOW(6),NOW(6))", "archive "+state, state)
 	if closedAt != nil {
-		if _, err := pool.Exec(t.Context(), `INSERT INTO task_events(task_id,"from","to","by","at") VALUES($1,'developing',$2,'tester',$3)`, id, state, *closedAt); err != nil {
-			t.Fatal(err)
-		}
+		mysqlSetupExec(t, s, "INSERT INTO task_events(task_id,`from`,`to`,`by`,at) VALUES(?,'developing',?,'tester',?)", id, state, *closedAt)
 	}
 	return id
 }
@@ -51,16 +38,16 @@ func archiveTaskRef(id int64) string { return strconv.FormatInt(id, 10) }
 // task, fresh close, another ref kind, a loose document and an open decision
 // each exclude a blob; the storage task is the lowest referring id.
 func TestAttachmentArchiveCandidateRules(t *testing.T) {
-	s, pool := archiveTestStore(t)
+	s := mysqlSchemaStore(t)
 	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
 	oldClose := now.Add(-30 * 24 * time.Hour)
 	recentClose := now.Add(-3 * 24 * time.Hour)
 	eightDays := now.Add(-8 * 24 * time.Hour)
 
-	openTask := archiveTask(t, pool, StateDeveloping, nil)
-	recentTask := archiveTask(t, pool, StateMerged, &recentClose)
-	oldTask := archiveTask(t, pool, StateMerged, &oldClose)
-	droppedTask := archiveTask(t, pool, StateDropped, &eightDays)
+	openTask := archiveTask(t, s, StateDeveloping, nil)
+	recentTask := archiveTask(t, s, StateMerged, &recentClose)
+	oldTask := archiveTask(t, s, StateMerged, &oldClose)
+	droppedTask := archiveTask(t, s, StateDropped, &eightDays)
 
 	openSha := archiveAttachment(t, s, 1, "task", archiveTaskRef(openTask))
 	recentSha := archiveAttachment(t, s, 2, "task", archiveTaskRef(recentTask))
@@ -74,13 +61,9 @@ func TestAttachmentArchiveCandidateRules(t *testing.T) {
 	docTaskSha := archiveAttachment(t, s, 8, "document", "archive/test-doc")
 	docLooseSha := archiveAttachment(t, s, 9, "document", "archive/loose-doc")
 
-	if _, err := pool.Exec(t.Context(), `INSERT INTO documents(key,kind,session,job,body,sha256,created_by,created_at,updated_at,task_id) VALUES('archive/test-doc','note','','','body','x','tester',now(),now(),$1),('archive/loose-doc','note','','','body','x','tester',now(),now(),NULL)`, oldTask); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, "INSERT INTO documents(`key`,kind,session,job,body,sha256,created_by,created_at,updated_at,task_id) VALUES('archive/test-doc','note','','','body','x','tester',NOW(6),NOW(6),?),('archive/loose-doc','note','','','body','x','tester',NOW(6),NOW(6),NULL)", oldTask)
 	options := fmt.Sprintf(`{"options":[{"key":"A","label":"a","attachments":[{"sha256":%q}]}],"allow_free":true}`, decisionSha)
-	if _, err := pool.Exec(t.Context(), `INSERT INTO decision_requests(source,source_ref,task_id,job_id,lane,question,options,recommended,default_action,status,created_at,updated_at) VALUES('lane_event','archive-open-decision',NULL,'','archive-test','which?',$1::jsonb,'','','open',now(),now())`, options); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO decision_requests(source,source_ref,task_id,job_id,lane,question,options,recommended,default_action,status,created_at,updated_at) VALUES('lane_event','archive-open-decision',NULL,'','archive-test','which?',?,'','','open',NOW(6),NOW(6))`, options)
 
 	xs, next, err := s.ListAttachmentArchiveCandidates(t.Context(), 100, "", now)
 	if err != nil {
@@ -163,12 +146,12 @@ func TestAttachmentArchiveCandidateRules(t *testing.T) {
 // TestAttachmentArchiveRecordChecksAndIdempotency covers the record's refusals
 // and its recorded result.
 func TestAttachmentArchiveRecordChecksAndIdempotency(t *testing.T) {
-	s, pool := archiveTestStore(t)
+	s := mysqlSchemaStore(t)
 	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
 	closed := now.Add(-30 * 24 * time.Hour)
 
-	closedTask := archiveTask(t, pool, StateMerged, &closed)
-	openTask := archiveTask(t, pool, StateDeveloping, nil)
+	closedTask := archiveTask(t, s, StateMerged, &closed)
+	openTask := archiveTask(t, s, StateDeveloping, nil)
 	sha := archiveAttachment(t, s, 1, "task", archiveTaskRef(closedTask))
 	openSha := archiveAttachment(t, s, 2, "task", archiveTaskRef(openTask))
 	location := fmt.Sprintf("fleet-artifacts/archive/tasks/%d/attachments/%s-1.txt", closedTask, sha)

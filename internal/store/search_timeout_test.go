@@ -34,6 +34,9 @@ func TestSearchTimeoutEnv(t *testing.T) {
 // has to leave the lock queue while the lock is still held. A client that
 // merely stopped waiting would leave the statement queued until the lock is
 // released.
+//
+// On PostgreSQL until hk 12501: on MySQL a cancelled search stays queued on the
+// server.
 func TestSearchTimeoutCancelsServerQuery(t *testing.T) {
 	s, pool := searchTestStore(t)
 	ctx := t.Context()

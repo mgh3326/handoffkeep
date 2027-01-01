@@ -25,11 +25,17 @@ func growTo(build func(i int)) func(n int) {
 	}
 }
 
+// docsSetRefsPR is the tasks area's setRefsPR on MySQL.
+func docsSetRefsPR(t *testing.T, s *Store, id int64, pr string) {
+	t.Helper()
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_SET(refs,'$.pr',?) WHERE id=?`, pr, id)
+}
+
 func TestStatementsFlatDriftMergedWithoutDeploy(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	// Merged tasks with no PR are listed by merged_without_deploy and read no
 	// per-task hold: the drift endpoint's batched class.
-	grow := growTo(func(int) { flowTask(t, s, pool, "implement", StateMerged, false) })
+	grow := growTo(func(int) { docsFlowTask(t, s, "implement", StateMerged, false) })
 	now := time.Now().UTC().Add(72 * time.Hour)
 	testdb.AssertStatementsFlat(t, "/v1/tasks/drift", guardRows, 0, grow, func(ctx context.Context) error {
 		_, err := s.TaskDrift(ctx, now, DriftDefaultMergedDays)
@@ -40,10 +46,10 @@ func TestStatementsFlatDriftMergedWithoutDeploy(t *testing.T) {
 // The deploy-record lookup of drift is batched per page: a page of PRs runs
 // one statement, however many PRs it holds.
 func TestStatementsFlatDriftDeployLookup(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	grow := growTo(func(i int) {
-		x := flowTask(t, s, pool, "implement", StateMerged, false)
-		setRefsPR(t, s, x.ID, testPR(9000+i))
+		x := docsFlowTask(t, s, "implement", StateMerged, false)
+		docsSetRefsPR(t, s, x.ID, testPR(9000+i))
 	})
 	now := time.Now().UTC().Add(72 * time.Hour)
 	testdb.AssertStatementsFlat(t, "/v1/tasks/drift (deploy lookup)", guardRows, 0, grow, func(ctx context.Context) error {
@@ -58,8 +64,8 @@ func TestStatementsFlatDriftDeployLookup(t *testing.T) {
 }
 
 func TestStatementsFlatTaskGet(t *testing.T) {
-	s, pool := searchTestStore(t)
-	parent := flowTask(t, s, pool, "implement", StateDeveloping, false)
+	s := mysqlSchemaStore(t)
+	parent := docsFlowTask(t, s, "implement", StateDeveloping, false)
 	grow := growTo(func(i int) {
 		if _, err := s.CreateTask(context.Background(), Task{
 			Lane: relaneLane(t, "child"), Title: fmt.Sprintf("child %d", i), Kind: "fix",
@@ -75,10 +81,10 @@ func TestStatementsFlatTaskGet(t *testing.T) {
 }
 
 func TestStatementsFlatConsoleAttention(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	options := DecisionOptions{Options: []DecisionOption{{Key: "A", Label: "A", Recommended: true}}}
 	grow := growTo(func(i int) {
-		task := flowTask(t, s, pool, "implement", StateDeveloping, false)
+		task := docsFlowTask(t, s, "implement", StateDeveloping, false)
 		if _, err := s.RecordDecisionRequest(context.Background(), task.ID, "tester", DecisionRequestInput{
 			Question: fmt.Sprintf("Choose %d?", i), Options: options, DefaultAction: "hold", Block: true,
 		}); err != nil {
@@ -93,8 +99,8 @@ func TestStatementsFlatConsoleAttention(t *testing.T) {
 }
 
 func TestStatementsFlatConsoleWorkStatus(t *testing.T) {
-	s, pool := searchTestStore(t)
-	grow := growTo(func(int) { flowTask(t, s, pool, "implement", StateDeveloping, true) })
+	s := mysqlSchemaStore(t)
+	grow := growTo(func(int) { docsFlowTask(t, s, "implement", StateDeveloping, true) })
 	now := time.Now().UTC()
 	testdb.AssertStatementsFlat(t, "/ui/api/work-status", guardRows, 0, grow, func(ctx context.Context) error {
 		_, err := s.ReadWorkStatus(ctx, now)

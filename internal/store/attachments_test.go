@@ -7,9 +7,9 @@ import (
 	"time"
 )
 
-// testAttachmentStore runs in its own schema: the attachment tests count
+// testAttachmentStore runs in its own database: the attachment tests count
 // usage rows, and truncating the shared tables raced other packages' tests.
-func testAttachmentStore(t *testing.T) *Store { return schemaStore(t, "attachments") }
+func testAttachmentStore(t *testing.T) *Store { return mysqlSchemaStore(t) }
 func attachmentFor(i int) Attachment {
 	return Attachment{SHA256: fmt.Sprintf("%064x", i+1), SizeBytes: 1, MIME: "text/plain", OriginalName: fmt.Sprintf("%d.txt", i), CreatedBy: "node", RefKind: "none"}
 }
@@ -121,9 +121,7 @@ func TestAttachmentCheckpointRefIsListedButNotStored(t *testing.T) {
 	}
 	// The row the previous release leaves behind: its validator accepted any
 	// decimal checkpoint id, so this is what the List filter must still find.
-	if _, e := s.pool.Exec(t.Context(), `INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES($1,'checkpoint','42')`, x.SHA256); e != nil {
-		t.Fatal(e)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES(?,'checkpoint','42')`, x.SHA256)
 	rows, e := s.ListAttachments(t.Context(), "checkpoint", "42", 10)
 	if e != nil {
 		t.Fatalf("list checkpoint:42: %v", e)
@@ -173,12 +171,8 @@ func TestListTaskAttachmentsByRefsFiltersSortsAndCaps(t *testing.T) {
 	base := time.Date(2026, 11, 15, 1, 0, 0, 0, time.UTC)
 	add := func(n int, refID string, at time.Time) Attachment {
 		x := attachmentFor(n)
-		if _, e := s.pool.Exec(t.Context(), `INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at) VALUES($1,$2,$3,$4,$5,$6)`, x.SHA256, x.SizeBytes, x.MIME, x.OriginalName, x.CreatedBy, at); e != nil {
-			t.Fatal(e)
-		}
-		if _, e := s.pool.Exec(t.Context(), `INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES($1,'task',$2)`, x.SHA256, refID); e != nil {
-			t.Fatal(e)
-		}
+		mysqlSetupExec(t, s, `INSERT INTO attachments(sha256,size_bytes,mime,original_name,created_by,created_at) VALUES(?,?,?,?,?,?)`, x.SHA256, x.SizeBytes, x.MIME, x.OriginalName, x.CreatedBy, at)
+		mysqlSetupExec(t, s, `INSERT INTO attachment_refs(sha256,ref_kind,ref_id) VALUES(?,'task',?)`, x.SHA256, refID)
 		x.RefKind, x.RefID, x.CreatedAt = "task", refID, at
 		return x
 	}

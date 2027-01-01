@@ -8,33 +8,44 @@ import (
 
 func retentionChange(t *testing.T, s *Store, repo string, pr int, state string, mergedAt *time.Time) int64 {
 	t.Helper()
-	ctx := t.Context()
-	var id int64
 	opened := time.Now().UTC()
 	if mergedAt != nil && mergedAt.After(opened) {
 		opened = mergedAt.Add(-time.Hour)
 	}
-	if err := s.pool.QueryRow(ctx, `INSERT INTO changes(repo, pr_number, state, head_sha, base_sha, merge_sha, opened_at, merged_at, created_at, updated_at)
-VALUES($1,$2,$3,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',NULL,$4,$5,now(),now()) RETURNING id`, repo, pr, state, opened, mergedAt).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	return id
+	return mysqlSetupInsert(t, s, `INSERT INTO changes(repo, pr_number, state, head_sha, base_sha, merge_sha, opened_at, merged_at, created_at, updated_at)
+VALUES(?,?,?,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',NULL,?,?,NOW(6),NOW(6))`, repo, pr, state, opened, mergedAt)
 }
 
 func retentionReview(t *testing.T, s *Store, changeID int64, head, job string) {
 	t.Helper()
-	if _, err := s.pool.Exec(t.Context(), `INSERT INTO reviews(change_id, reviewed_head, round, pass, lens, reviewer_job_id, recorded_at)
-VALUES($1,$2,1,1,'correctness',$3,now())`, changeID, head, job); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO reviews(change_id, reviewed_head, round, pass, lens, reviewer_job_id, recorded_at)
+VALUES(?,?,1,1,'correctness',?,NOW(6))`, changeID, head, job)
 }
 
 func retentionJob(t *testing.T, s *Store, jobID, state string, endedAt *time.Time) {
 	t.Helper()
-	if _, err := s.pool.Exec(t.Context(), `INSERT INTO jobs(job_id, task_id, host, state, created_by, created_at, updated_at, ended_at)
-VALUES($1,0,'test-host',$2,'tester',now(),now(),$3)`, jobID, state, endedAt); err != nil {
+	mysqlSetupExec(t, s, `INSERT INTO jobs(job_id, task_id, host, state, created_by, created_at, updated_at, ended_at)
+VALUES(?,0,'test-host',?,'tester',NOW(6),NOW(6),?)`, jobID, state, endedAt)
+}
+
+// docsFlowTask is the tasks area's flowTask on MySQL.
+func docsFlowTask(t *testing.T, s *Store, kind, state string, withLinkage bool) Task {
+	t.Helper()
+	ctx := t.Context()
+	x, err := s.CreateTask(ctx, Task{Lane: relaneLane(t, "flow"), Title: "flow " + state, Kind: kind, Priority: 5, CreatedBy: "tester", Project: projectPtr(testProjectName)})
+	if err != nil {
 		t.Fatal(err)
 	}
+	if withLinkage {
+		mysqlSetupExec(t, s, `UPDATE tasks SET state=?, claimed_by='seed-worker', refs=JSON_SET(refs,'$.job_id','seed-job') WHERE id=?`, state, x.ID)
+	} else {
+		mysqlSetupExec(t, s, `UPDATE tasks SET state=? WHERE id=?`, state, x.ID)
+	}
+	got, found, err := s.GetTask(ctx, x.ID)
+	if err != nil || !found {
+		t.Fatalf("seed found=%t err=%v", found, err)
+	}
+	return got
 }
 
 func retentionDoc(t *testing.T, s *Store, key, kind, job string, taskID *int64) Document {
@@ -51,7 +62,7 @@ func retentionDoc(t *testing.T, s *Store, key, kind, job string, taskID *int64) 
 // ago, other prefixes are never touched, deletions are audited, and a second
 // run deletes nothing.
 func TestPruneRetentionDeletesOnlyMergedEndedOld(t *testing.T) {
-	s := schemaStore(t, "doc_retention")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	const day = 24 * time.Hour
 	now := time.Now().UTC()
@@ -74,18 +85,12 @@ func TestPruneRetentionDeletesOnlyMergedEndedOld(t *testing.T) {
 	retentionDoc(t, s, "review/mwr-103-ccc-p1-3", "brief", "mwr-103-ccc-p1-3", nil)
 	retentionDoc(t, s, "review/mwr-999-zzz-p1-9", "brief", "mwr-999-zzz-p1-9", nil)
 	bound := retentionDoc(t, s, "review/mwr-101-second-p1-5", "brief", "mwr-101-aaa-p1-1", nil)
-	if _, err := s.pool.Exec(ctx, `INSERT INTO yt_article_bindings(document_id,tenant,article_id,project_id,origin,bound_by,bound_at) VALUES($1,'tenant','article-1','PROJ','import_verified','test',now())`, bound.ID); err != nil {
-		t.Fatal(err)
-	}
-	task := flowTask(t, s, s.pool, "implement", "backlog", false)
-	if _, err := s.pool.Exec(ctx, `INSERT INTO change_tasks(change_id, task_id, relation, created_at) VALUES($1,$2,'implements',now())`, mergedOld, task.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO yt_article_bindings(document_id,tenant,article_id,project_id,origin,bound_by,bound_at) VALUES(?,'tenant','article-1','PROJ','import_verified','test',NOW(6))`, bound.ID)
+	task := docsFlowTask(t, s, "implement", "backlog", false)
+	mysqlSetupExec(t, s, `INSERT INTO change_tasks(change_id, task_id, relation, created_at) VALUES(?,?,'implements',NOW(6))`, mergedOld, task.ID)
 	// The same task also implements the still-open change: its open prompt
 	// must survive even though the task has a merged change.
-	if _, err := s.pool.Exec(ctx, `INSERT INTO change_tasks(change_id, task_id, relation, created_at) VALUES($1,$2,'implements',now())`, openOld, task.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO change_tasks(change_id, task_id, relation, created_at) VALUES(?,?,'implements',NOW(6))`, openOld, task.ID)
 	// Its job is the open change's reviewer and its task also has the old
 	// merged change: kept.
 	openTask := retentionDoc(t, s, "review/mwr-103-ontask-p1-6", "brief", "mwr-103-ccc-p1-3", &task.ID)
@@ -139,14 +144,14 @@ func TestPruneRetentionDeletesOnlyMergedEndedOld(t *testing.T) {
 		}
 	}
 	var logs int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM doc_prune_log WHERE pruned_by='tester'`).Scan(&logs); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM doc_prune_log WHERE pruned_by='tester'`).Scan(&logs); err != nil {
 		t.Fatal(err)
 	}
 	if logs != 2 {
 		t.Fatalf("audit log rows = %d, want 2", logs)
 	}
 	var loggedSHA string
-	if err := s.pool.QueryRow(ctx, `SELECT sha256 FROM doc_prune_log WHERE document_key=$1`, screensOld.Key).Scan(&loggedSHA); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT sha256 FROM doc_prune_log WHERE document_key=?`, screensOld.Key).Scan(&loggedSHA); err != nil {
 		t.Fatal(err)
 	}
 	if loggedSHA != screensOld.SHA256 {
@@ -166,7 +171,7 @@ func TestPruneRetentionDeletesOnlyMergedEndedOld(t *testing.T) {
 // identified: no zero or future cutoff, no out-of-range limit, no anonymous
 // run.
 func TestPruneRetentionRefusesBadInput(t *testing.T) {
-	s := schemaStore(t, "doc_retention_refuse")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour)
 	for _, tc := range []struct {
@@ -189,7 +194,7 @@ func TestPruneRetentionRefusesBadInput(t *testing.T) {
 
 // TestPruneRetentionRespectsLimit deletes at most limit documents per run.
 func TestPruneRetentionRespectsLimit(t *testing.T) {
-	s := schemaStore(t, "doc_retention_limit")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	old := time.Now().UTC().Add(-40 * 24 * time.Hour)
 	cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour)
@@ -212,28 +217,26 @@ func TestPruneRetentionRespectsLimit(t *testing.T) {
 // deleted with the merge link off. The two screens/* documents of an ended job
 // pin what stays: the unbound one is deleted, the bound one is counted and kept.
 func TestPruneRetentionKeepsReviewDocWithReviewerJob(t *testing.T) {
-	forRetentionDialects(t, "doc_retention_reviewer_job", func(t *testing.T, s *Store) {
-		w := newMLWorld(t, s)
-		s.setRetentionMergeLinkApply(false)
-		task := w.task("reviewer-job")
-		cid := w.change("example/app", 801, "merged", w.daysAgo(40), sha40('1'), task)
-		job := "mwr-801-1111111-p1-1"
-		w.exec(`INSERT INTO reviews(change_id, reviewed_head, round, pass, lens, recorded_at, reviewer_job_id) VALUES($1,$2,2,1,'correctness',$3,$4)`,
-			`INSERT INTO reviews(change_id, reviewed_head, round, pass, lens, recorded_at, reviewer_job_id) VALUES(?,?,2,1,'correctness',?,?)`, cid, sha40('1'), w.now, job)
-		review := w.doc("review/"+job, job, &task)
-		w.endJob("job-reviewer-job", 40)
-		screen := w.doc("screens/job-reviewer-job/pane.txt", "job-reviewer-job", nil)
-		bound := w.doc("screens/job-reviewer-job/bound.txt", "job-reviewer-job", nil)
-		w.bind(bound)
+	s := mysqlSchemaStore(t)
+	w := newMLWorld(t, s)
+	s.setRetentionMergeLinkApply(false)
+	task := w.task("reviewer-job")
+	cid := w.change("example/app", 801, "merged", w.daysAgo(40), sha40('1'), task)
+	job := "mwr-801-1111111-p1-1"
+	w.exec(`INSERT INTO reviews(change_id, reviewed_head, round, pass, lens, recorded_at, reviewer_job_id) VALUES(?,?,2,1,'correctness',?,?)`, cid, sha40('1'), w.now, job)
+	review := w.doc("review/"+job, job, &task)
+	w.endJob("job-reviewer-job", 40)
+	screen := w.doc("screens/job-reviewer-job/pane.txt", "job-reviewer-job", nil)
+	bound := w.doc("screens/job-reviewer-job/bound.txt", "job-reviewer-job", nil)
+	w.bind(bound)
 
-		dry := w.run(false)
-		if dry.Matched != 2 || dry.SkippedBound != 1 || dry.KeptActive != 1 || dry.Bytes != int64(len("body of "+screen.Key)) {
-			t.Fatalf("dry run = %+v, want matched 2 skipped_bound 1 kept_active 1 and the unbound screen's bytes", dry)
-		}
-		applied := w.run(true)
-		if applied.Deleted != 1 || applied.ScreensDeleted != 1 || applied.ReviewDeleted != 0 || applied.MergeLinkDeleted != 0 {
-			t.Fatalf("apply = %+v, want the unbound screen only", applied)
-		}
-		w.assertKeys([]string{screen.Key}, []string{review.Key, bound.Key})
-	})
+	dry := w.run(false)
+	if dry.Matched != 2 || dry.SkippedBound != 1 || dry.KeptActive != 1 || dry.Bytes != int64(len("body of "+screen.Key)) {
+		t.Fatalf("dry run = %+v, want matched 2 skipped_bound 1 kept_active 1 and the unbound screen's bytes", dry)
+	}
+	applied := w.run(true)
+	if applied.Deleted != 1 || applied.ScreensDeleted != 1 || applied.ReviewDeleted != 0 || applied.MergeLinkDeleted != 0 {
+		t.Fatalf("apply = %+v, want the unbound screen only", applied)
+	}
+	w.assertKeys([]string{screen.Key}, []string{review.Key, bound.Key})
 }

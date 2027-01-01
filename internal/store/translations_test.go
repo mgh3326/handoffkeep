@@ -52,19 +52,21 @@ func TestTranslationEntityIDs(t *testing.T) {
 }
 
 func TestTranslationsMigrationAndRoundTrip(t *testing.T) {
-	s := schemaStore(t, "translations")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
+	// MySQL creates the translations table in its documents migration.
+	const ledgerID = "20261118-mysql-documents"
 	var count int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE id=$1`, translationsMigrationID).Scan(&count); err != nil || count != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE id=?`, ledgerID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("migration rows=%d err=%v", count, err)
 	}
-	if err := s.migrateIfBehind(ctx); err != nil {
+	if err := migrateMySQL(ctx, s.mysqlPool, mysqlMigrations); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE id=$1`, translationsMigrationID).Scan(&count); err != nil || count != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE id=?`, ledgerID).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("migration rows after rerun=%d err=%v", count, err)
 	}
-	id := seedTaskRow(t, s.pool, "translation-lane", "hello", "backlog")
+	id := docsSeedTaskRow(t, s, "translation-lane", "hello", "backlog")
 	x := Translation{Entity: "task", EntityID: strconv.FormatInt(id, 10), Field: "title", Lang: "ko", SourceSHA256: SourceSHA256("hello"), Text: "안녕하세요", Translator: "test"}
 	if err := s.PutTranslation(ctx, x); err != nil {
 		t.Fatal(err)
@@ -112,20 +114,16 @@ func TestTranslationTaskBodyLimit(t *testing.T) {
 }
 
 func TestMissingTaskTranslationsLongBodiesProgress(t *testing.T) {
-	s := schemaStore(t, "translation_long_bodies")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	original := strings.Repeat("x", DocumentMaxBytes)
 	ids := make([]string, 3)
 	for i := range ids {
-		id := seedTaskRow(t, s.pool, "long-body-lane", "short title", "backlog")
+		id := docsSeedTaskRow(t, s, "long-body-lane", "short title", "backlog")
 		ids[i] = strconv.FormatInt(id, 10)
 		key := "translation/long-" + ids[i]
-		if _, err := s.pool.Exec(ctx, `INSERT INTO documents(key,kind,body,sha256,created_by,created_at,updated_at) VALUES($1,'note',$2,$3,'test',now(),now())`, key, original, SourceSHA256(original)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.pool.Exec(ctx, `UPDATE tasks SET body_doc=$1 WHERE id=$2`, key, id); err != nil {
-			t.Fatal(err)
-		}
+		mysqlSetupExec(t, s, "INSERT INTO documents(`key`,kind,body,sha256,created_by,created_at,updated_at) VALUES(?,'note',?,?,'test',NOW(6),NOW(6))", key, original, SourceSHA256(original))
+		mysqlSetupExec(t, s, `UPDATE tasks SET body_doc=? WHERE id=?`, key, id)
 		if err := s.PutTranslation(ctx, Translation{Entity: "task", EntityID: ids[i], Field: "title", Lang: "ko", SourceSHA256: SourceSHA256("short title"), Text: "제목", Translator: "test"}); err != nil {
 			t.Fatal(err)
 		}
