@@ -75,7 +75,7 @@ func (f searchFixture) search(ctx context.Context, q, scope string, limit int) [
 	return hits
 }
 
-// keys is the "scope:key" of each hit, in page order.
+// hitKeys is the "scope:key" of each hit, in page order.
 func hitKeys(hits []SearchResult) []string {
 	out := []string{}
 	for _, h := range hits {
