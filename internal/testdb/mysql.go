@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"net/url"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/mysqlurl"
 )
@@ -17,6 +19,25 @@ const MySQLEnvVar = "HANDOFFKEEP_TEST_MYSQL_URL"
 // MySQLDatabase creates an isolated database and returns its mysql URL. The
 // caller must close its connections before cleanup drops the database.
 func MySQLDatabase(t testing.TB) string {
+	t.Helper()
+	db := newMySQLDatabase(t)
+	t.Cleanup(func() {
+		if err := db.checkSync(); err != nil {
+			t.Error(err)
+		}
+		if err := db.drop(); err != nil {
+			t.Error(err)
+		}
+	})
+	return db.url
+}
+
+type mysqlDatabase struct {
+	admin             *sql.DB
+	name, url, server string
+}
+
+func mysqlAddress(t testing.TB) string {
 	t.Helper()
 	raw := os.Getenv(MySQLEnvVar)
 	if raw == "" {
@@ -28,6 +49,12 @@ func MySQLDatabase(t testing.TB) string {
 		}
 		t.Skipf("%s is not set; skipping MySQL test", MySQLEnvVar)
 	}
+	return raw
+}
+
+func newMySQLDatabase(t testing.TB) *mysqlDatabase {
+	t.Helper()
+	raw := mysqlAddress(t)
 	cfg, err := mysqlurl.Parse(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -46,30 +73,41 @@ func MySQLDatabase(t testing.TB) string {
 		db.Close()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		var exists bool
-		err := db.QueryRowContext(context.Background(), `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=? AND table_name='sync_log')`, name).Scan(&exists)
-		if err != nil {
-			t.Errorf("check sync_log existence: %v", err)
-		} else if exists {
-			var pending int64
-			if err := db.QueryRowContext(context.Background(), "SELECT COUNT(*) FROM `"+name+"`.sync_log WHERE sync_id IS NULL").Scan(&pending); err != nil {
-				t.Errorf("check pending sync rows: %v", err)
-			} else if pending != 0 {
-				t.Errorf("%d sync_log rows have no sync_id", pending)
-			}
-		}
-		if _, err := db.ExecContext(context.Background(), "DROP DATABASE `"+name+"`"); err != nil {
-			t.Errorf("drop test database: %v", err)
-		}
-		if err := db.Close(); err != nil {
-			t.Errorf("close test database connection: %v", err)
-		}
-	})
 	u, err := url.Parse(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
+	u.RawPath = ""
 	u.Path = "/" + name
-	return u.String()
+	return &mysqlDatabase{db, name, u.String(), raw}
+}
+
+func (db *mysqlDatabase) checkSync() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var exists bool
+	if err := db.admin.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=? AND table_name='sync_log')", db.name).Scan(&exists); err != nil {
+		return fmt.Errorf("check sync_log existence: %w", err)
+	}
+	if exists {
+		var pending int64
+		if err := db.admin.QueryRowContext(ctx, "SELECT COUNT(*) FROM `"+db.name+"`.sync_log WHERE sync_id IS NULL").Scan(&pending); err != nil {
+			return fmt.Errorf("check pending sync rows: %w", err)
+		}
+		if pending != 0 {
+			return fmt.Errorf("%d sync_log rows have no sync_id", pending)
+		}
+	}
+	return nil
+}
+
+func (db *mysqlDatabase) drop() error {
+	// Drop only the exact random name created by this process.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := db.admin.ExecContext(ctx, "DROP DATABASE `"+db.name+"`")
+	if closeErr := db.admin.Close(); err == nil {
+		return closeErr
+	}
+	return err
 }

@@ -1,9 +1,11 @@
 package ciworkflow_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -15,11 +17,11 @@ import (
 // repository. A pull request tests every changed Go package that has
 // DB-backed tests (hk 3528): a package is DB-backed when one of its _test.go
 // files imports internal/testdb at the PR head, and a file belongs to the
-// nearest enclosing directory that holds Go files. A change under
-// internal/store or internal/testdb still tests ./internal/store/... (hk 3193).
+// nearest enclosing directory that holds Go files. The store shards cover
+// internal/store. Keep its children when store or testdb changes.
 // When the diff cannot be listed the step tests every DB-backed package, and
-// when the DB-backed set cannot be computed it tests ./... . Events other than
-// pull_request never test here. The DB-backed set itself comes from
+// if discovery fails the test step expands ./... except store. Events other
+// than pull_request never test here. The DB-backed set itself comes from
 // scripts/ci-db-dirs.sh (hk 4342), so the scratch repository gets the real
 // script.
 func TestPRStoreDBDecision(t *testing.T) {
@@ -27,8 +29,11 @@ func TestPRStoreDBDecision(t *testing.T) {
 	if err := yaml.Unmarshal(readWorkflow(t, "ci.yml"), &wf); err != nil {
 		t.Fatal(err)
 	}
-	var script string
+	var script, testScript string
 	for _, s := range wf.Jobs[prStoreDB].Steps {
+		if strings.Contains(s.Run, "go test") {
+			testScript = s.Run
+		}
 		if strings.Contains(s.Run, "GITHUB_OUTPUT") {
 			script = s.Run
 		}
@@ -59,8 +64,9 @@ func TestPRStoreDBDecision(t *testing.T) {
 		"internal/guard/guard.go":          "package guard\n",
 		"internal/guard/guard_test.go":     "package guard\n\n// Not DB-backed: it only names testdb.URL and \"internal/testdb/testdb.go\".\n",
 	}
-	everyDB := []string{"./internal/api", "./internal/mcp", "./internal/store/...", "./internal/testdb", "./internal/ui"}
+	everyDB := []string{"./internal/api", "./internal/mcp", "./internal/store/child", "./internal/testdb", "./internal/ui"}
 
+	base["internal/store/child/child_test.go"] = dbTestGoFile("internal/store/child/child_test.go")
 	for _, c := range []struct {
 		name    string
 		event   string
@@ -74,13 +80,15 @@ func TestPRStoreDBDecision(t *testing.T) {
 		{name: "workflow-only-skips", event: "pull_request", changed: []string{".github/workflows/ci.yml"}},
 		{name: "docs-only-skips", event: "pull_request", changed: []string{"docs/ci.md", "README.md"}},
 		{name: "non-db-package-skips", event: "pull_request", changed: []string{"internal/guard/guard.go", "internal/guard/guard_test.go"}},
-		{name: "store-file-tests", event: "pull_request", changed: []string{"internal/store/task.go"}, want: []string{"./internal/store/..."}},
-		{name: "testdb-file-tests", event: "pull_request", changed: []string{"internal/testdb/testdb.go"}, want: []string{"./internal/store/...", "./internal/testdb"}},
+		{name: "store-file-tests", event: "pull_request", changed: []string{"internal/store/task.go"}, want: []string{"./internal/store/child"}},
+		{name: "store-only-skips", event: "pull_request", changed: []string{"internal/store/task.go"}, removed: []string{"internal/store/child/child_test.go"}},
+		{name: "store-child-tests", event: "pull_request", changed: []string{"internal/store/child/code.go"}, want: []string{"./internal/store/child"}},
+		{name: "testdb-file-tests", event: "pull_request", changed: []string{"internal/testdb/testdb.go"}, want: []string{"./internal/store/child", "./internal/testdb"}},
 		{name: "similar-prefix-skips", event: "pull_request", changed: []string{"internal/storefront/x.go", "internal/store.go"}},
-		{name: "moved-out-of-store-tests", event: "pull_request", removed: []string{"internal/store/old.go"}, changed: []string{"internal/guard/old.go"}, want: []string{"./internal/store/..."}},
-		{name: "path-with-space-tests", event: "pull_request", changed: []string{"internal/store/a b.go"}, want: []string{"./internal/store/..."}},
+		{name: "moved-out-of-store-tests", event: "pull_request", removed: []string{"internal/store/old.go"}, changed: []string{"internal/guard/old.go"}, want: []string{"./internal/store/child"}},
+		{name: "path-with-space-tests", event: "pull_request", changed: []string{"internal/store/a b.go"}, want: []string{"./internal/store/child"}},
 		// #243 (hk 3465): store and mcp changed, only store ran, main went red.
-		{name: "store-and-mcp-test-both", event: "pull_request", changed: []string{"internal/store/x.go", "internal/mcp/y.go"}, want: []string{"./internal/mcp", "./internal/store/..."}},
+		{name: "store-and-mcp-keep-child-and-mcp", event: "pull_request", changed: []string{"internal/store/x.go", "internal/mcp/y.go"}, want: []string{"./internal/mcp", "./internal/store/child"}},
 		{name: "db-package-outside-store-tests", event: "pull_request", changed: []string{"internal/api/y.go"}, want: []string{"./internal/api"}},
 		{name: "removed-file-in-db-package-tests", event: "pull_request", removed: []string{"internal/mcp/old.go"}, want: []string{"./internal/mcp"}},
 		{name: "package-asset-tests-its-package", event: "pull_request", changed: []string{"internal/ui/templates/board.html"}, want: []string{"./internal/ui"}},
@@ -148,6 +156,29 @@ func TestPRStoreDBDecision(t *testing.T) {
 					t.Fatalf("GITHUB_OUTPUT sets %s twice:\n%s", k, raw)
 				}
 				outputs[k] = v
+			}
+			if c.noIndex {
+				// Exercise the fallback after the decision using a canned go list.
+				// Print the arguments at the point where the test step would run.
+				prefix, _, ok := strings.Cut(testScript, "go test -timeout")
+				if !ok {
+					t.Fatal("missing selected test invocation")
+				}
+				cmd := exec.Command("bash", "-eo", "pipefail", "-c", `go() {
+      [ "$1" = list ] || exit 1
+      printf '%s\n' "$PWD/internal/store" "$PWD/internal/store/child" "$PWD/internal/guard"
+    }
+    `+prefix+`printf '%s\n' "${pkgs[@]}"`)
+				cmd.Dir = dir
+				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "PACKAGES=" + outputs["packages"]}
+				root, err := filepath.EvalSymlinks(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := cmd.CombinedOutput()
+				if err != nil || !slices.Equal(strings.Fields(string(result)), []string{filepath.Join(root, "internal/store/child"), filepath.Join(root, "internal/guard")}) {
+					t.Fatalf("fail-safe packages: %s, err=%v", result, err)
+				}
 			}
 			wantRun := "no"
 			if c.want != nil {
@@ -257,5 +288,80 @@ func TestCIDBNeededClassifier(t *testing.T) {
 				t.Fatalf("ci-db-needed.sh %q = %q, want %q", c.packages, got, c.want)
 			}
 		})
+	}
+}
+
+// The decision test exercises discovery and diff failures too. Here prove
+// that the replacement for store's PR coverage actually runs on every PR.
+func TestPRStoreCoverage(t *testing.T) {
+	var wf tierWorkflow
+	if err := yaml.Unmarshal(readWorkflow(t, "ci.yml"), &wf); err != nil {
+		t.Fatal(err)
+	}
+	if !unfilteredPR(wf) {
+		t.Fatal("store coverage requires every pull request")
+	}
+	shard := wf.Jobs["mysql-store-shard"]
+	if shard.If != prStoreDBSuite || shard.Needs != nil || shard.Env["HANDOFFKEEP_TEST_NO_DB"] != nil {
+		t.Fatal("store shards must run regardless of changed paths")
+	}
+	for _, engine := range []string{"mysql", "postgres"} {
+		if shard.Services[engine] == nil {
+			t.Errorf("missing %s", engine)
+		}
+	}
+	const mysql = "HANDOFFKEEP_TEST_MYSQL_URL"
+	const pg = "HANDOFFKEEP_TEST_DB_URL"
+	if !strings.HasPrefix(fmt.Sprint(shard.Env[mysql]), "mysql://") || !strings.HasPrefix(fmt.Sprint(shard.Env[pg]), "postgres://") {
+		t.Fatal("both engines must be addressed")
+	}
+	for _, step := range shard.Steps {
+		if step.If != "" || step.Env[mysql] != nil || step.Env[pg] != nil || step.Env["HANDOFFKEEP_TEST_NO_DB"] != nil {
+			t.Fatal("shard step can suppress database tests")
+		}
+	}
+	run := stepRuns(shard)
+	if !strings.Contains(run, `RUN_REGEX=$(bash shard-scripts/scripts/store-test-shard.sh "$SHARD" "$SHARDS" mysql)`) || !strings.Contains(run, `go test -p 2 -tags=mysql -v -timeout 30m -run "$RUN_REGEX" ./internal/store`) {
+		t.Fatal("store shards must execute the mysql-tagged partition")
+	}
+	for _, name := range []string{"main-packages", "deploy-linux"} {
+		j := wf.Jobs[name]
+		if j.Env[mysql] != shard.Env[mysql] || !reflect.DeepEqual(j.Services["mysql"], shard.Services["mysql"]) || j.Services["postgres"] == nil {
+			t.Errorf("%s must run both engines with the shard's MySQL settings", name)
+		}
+	}
+	j := wf.Jobs[prStoreDB]
+	found := false
+	for _, step := range j.Steps {
+		if strings.Contains(step.Run, "docker run -d --name mysql") {
+			found = true
+			if step.If != "${{ steps.decide.outputs.run == 'yes' }}" || !strings.Contains(step.Run, fmt.Sprint(mysqlService(wf)["image"])) || !strings.Contains(step.Run, "--tmpfs /var/lib/mysql") {
+				t.Error("PR MySQL must match the sharded service and be decision-gated")
+			}
+		}
+		if strings.Contains(step.Run, "go test") && step.Env[mysql] != shard.Env[mysql] {
+			t.Error("PR tests need MySQL")
+		}
+	}
+	if !found {
+		t.Error("PR needs MySQL")
+	}
+}
+
+func unfilteredPR(wf tierWorkflow) bool {
+	trigger, ok := wf.On["pull_request"]
+	return ok && trigger == nil
+}
+
+func TestStoreRejectsPathFilters(t *testing.T) {
+	for _, key := range []string{"paths", "paths-ignore"} {
+		src := strings.Replace(string(readWorkflow(t, "ci.yml")), "  pull_request:\n", "  pull_request:\n    "+key+": ['internal/store/**']\n", 1)
+		var wf tierWorkflow
+		if err := yaml.Unmarshal([]byte(src), &wf); err != nil {
+			t.Fatal(err)
+		}
+		if unfilteredPR(wf) {
+			t.Errorf("%s leaves unrelated PRs uncovered", key)
+		}
 	}
 }

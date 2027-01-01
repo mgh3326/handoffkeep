@@ -17,8 +17,8 @@ import (
 // CI tiers (hk 2935, hk 3440,
 // hk:doc decision/2026-11-07/fleet-ci-three-tiers-r2).
 //
-//	pr      a pull request: light jobs, hosted runners, no -race, PostgreSQL
-//	        only in pr-store-db. The merge gate.
+//	pr      a pull request: light jobs, hosted runners, no -race, both DBs
+//	        in pr-store-db and mysql-store-shard. The merge gate.
 //	main    every other event: the light jobs plus parallel main jobs, the Go
 //	        suite against PostgreSQL WITHOUT -race, the migration smoke, the
 //	        mutant suites and bundle freshness. Target under 10 minutes. Its
@@ -204,7 +204,7 @@ func gitleaksScopeProblems(wf tierWorkflow) []string {
 
 // prStoreDB is the one PR-tier job that starts PostgreSQL (hk 3193): on a pull
 // request it tests every changed Go package with DB-backed tests, and
-// ./internal/store/... when internal/store or internal/testdb changed
+// store subpackages when internal/store or internal/testdb changed
 // (hk 3528). It has no event guard, so it always reports a conclusion
 // and can be a required check; only the suite selector may skip it.
 const (
@@ -302,19 +302,19 @@ func prStoreDBProblems(wf tierWorkflow, policy []byte) []string {
 		if testStep.Env["PACKAGES"] != prStoreDBPackages {
 			add("the go test step must take PACKAGES from %s", prStoreDBPackages)
 		}
-		if !strings.Contains(testStep.Run, "$PACKAGES") || strings.Contains(testStep.Run, "./") {
+		if !strings.Contains(testStep.Run, "$PACKAGES") || !strings.Contains(testStep.Run, `go test -timeout 20m -count=1 -v "${pkgs[@]}"`) || !strings.Contains(testStep.Run, `grep -Fxv "$PWD/internal/store"`) {
 			add("go test must run the selected $PACKAGES and name no package itself")
 		}
 		if strings.Contains(testStep.Run, "-race") {
 			add("go test must not use -race")
 		}
 	}
-	// (d) The decision step matches both directories, keeps the store
-	// pattern and finds DB-backed packages by their internal/testdb import.
+	// (d) The decision step matches both directories, excludes the store
+	// package and finds DB-backed packages by their internal/testdb import.
 	if decideStep == nil {
 		add("needs a decision step that writes to GITHUB_OUTPUT")
 	} else {
-		for _, pat := range []string{"internal/store/*", "internal/testdb/*", "./internal/store/...", "ci-db-dirs.sh", "packages="} {
+		for _, pat := range []string{"internal/store/*", "internal/testdb/*", "internal/store) return", "ci-db-dirs.sh", "packages="} {
 			if !strings.Contains(decideStep.Run, pat) {
 				add("decision step must match %s", pat)
 			}
@@ -1289,7 +1289,7 @@ func TestCITierMutantsTurnRed(t *testing.T) {
 	deploy := readWorkflow(t, "deploy.yml")
 	policy := readPolicy(t)
 	const storeIf = "    if: ${{ contains(fromJSON('[\"all\",\"test\"]'), inputs.suite || 'all') }}\n    name: 'pr: store + postgres'"
-	const storeEnv = "        env:\n          HANDOFFKEEP_TEST_DB_URL: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep?sslmode=disable\n          PACKAGES: ${{ steps.decide.outputs.packages }}\n"
+	const storeEnv = "          HANDOFFKEEP_TEST_DB_URL: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep?sslmode=disable\n          PACKAGES: ${{ steps.decide.outputs.packages }}\n"
 	for _, m := range []struct{ name, old, new string }{
 		{"race-in-pr-test", "run: go test -timeout 10m ./...", "run: go test -race -timeout 10m ./..."},
 		{"race-in-main-store-1", "      - name: go test store shard 1\n        env:\n          HANDOFFKEEP_SEARCH_LATENCY: ${{ inputs.packages == './internal/store' && '1' || '' }}\n        run: |\n          if [ -f scripts/store-test-shard.sh ]; then\n            RUN_REGEX=$(bash scripts/store-test-shard.sh 1 2)\n            go test -v -timeout 20m ./internal/store -run \"$RUN_REGEX\"", "      - name: go test store shard 1\n        env:\n          HANDOFFKEEP_SEARCH_LATENCY: ${{ inputs.packages == './internal/store' && '1' || '' }}\n        run: |\n          if [ -f scripts/store-test-shard.sh ]; then\n            RUN_REGEX=$(bash scripts/store-test-shard.sh 1 2)\n            go test -v -race -timeout 20m ./internal/store -run \"$RUN_REGEX\""},
@@ -1319,7 +1319,7 @@ func TestCITierMutantsTurnRed(t *testing.T) {
 		{"no-ref-pruning", "          git for-each-ref --format='delete %(refname)' | git update-ref --no-deref --stdin\n", "          true\n"},
 		{"prune-on-pull-request-too", "        if: ${{ github.event_name != 'pull_request' }}\n        run: |\n          git checkout --detach", "        run: |\n          git checkout --detach"},
 		{"pr-store-db-pr-only-if", storeIf, "    if: ${{ github.event_name == 'pull_request' && contains(fromJSON('[\"all\",\"test\"]'), inputs.suite || 'all') }}\n    name: 'pr: store + postgres'"},
-		{"pr-store-db-no-db-url", storeEnv, "        env:\n          PACKAGES: ${{ steps.decide.outputs.packages }}\n"},
+		{"pr-store-db-no-db-url", storeEnv, "          PACKAGES: ${{ steps.decide.outputs.packages }}\n"},
 		{"pr-store-db-race", `go test -timeout 20m -count=1 -v "${pkgs[@]}"`, `go test -race -timeout 20m -count=1 -v "${pkgs[@]}"`},
 		{"pr-store-db-drops-testdb-path", "internal/store/*|internal/testdb/*)", "internal/store/*)"},
 		{"pr-store-db-expr-in-run", `go test -timeout 20m -count=1 -v "${pkgs[@]}"`, `go test -timeout 20m -count=1 -v "${pkgs[@]}" -run '${{ github.head_ref }}'`},

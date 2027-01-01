@@ -1,10 +1,13 @@
 package store
 
 import (
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -65,7 +68,24 @@ func TestMySQLBulkLoadSetterIsNotInProduction(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if setsMySQLBulkLoad(data) {
+		// The reset session is the one MySQL exception. Keep it out of
+		// production binaries by rejecting even blank and aliased imports.
+		if filepath.Ext(path) == ".go" {
+			file, err := parser.ParseFile(token.NewFileSet(), path, data, parser.ImportsOnly)
+			if err != nil {
+				return err
+			}
+			for _, imp := range file.Imports {
+				name, err := strconv.Unquote(imp.Path.Value)
+				if err != nil {
+					return err
+				}
+				if name == "github.com/mgh3326/handoffkeep/internal/testdb" {
+					t.Errorf("%s imports internal/testdb outside tests", path)
+				}
+			}
+		}
+		if path != filepath.Join(root, "internal", "testdb", "mysql_pool.go") && setsMySQLBulkLoad(data) {
 			t.Errorf("%s sets @hk_bulk_load outside the copy tool", path)
 		}
 		if pgBulkLoadSet.Match(goStringConcat.ReplaceAll(data, nil)) {

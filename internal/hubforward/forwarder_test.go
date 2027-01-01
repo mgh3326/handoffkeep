@@ -3,18 +3,20 @@ package hubforward
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/mgh3326/handoffkeep/internal/mysqlurl"
 	"github.com/mgh3326/handoffkeep/internal/store"
 	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
@@ -536,9 +538,33 @@ func TestForwardErrorNeverCarriesTheToken(t *testing.T) {
 	}
 }
 
+var databases = testdb.NewMySQLPool(func(ctx context.Context, url string) error {
+	st, err := store.Open(ctx, url)
+	if err == nil {
+		st.Close()
+	}
+	return err
+})
+
+func TestMain(m *testing.M) { os.Exit(databases.Run(m)) }
+
+func outboxDB(t *testing.T, url string) *sql.DB {
+	t.Helper()
+	cfg, err := mysqlurl.Parse(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("mysql", cfg.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
 // The same flow against a real outbox: a row goes out once and leaves the list.
 func TestForwardAgainstStore(t *testing.T) {
-	_, url := testdb.Schema(t, "hkforward")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
@@ -573,7 +599,7 @@ func TestForwardAgainstStore(t *testing.T) {
 // reaches the hub, the newer row goes out, and a second run posts nothing more
 // (hk 4986).
 func TestForwardSkipsBacklogAgainstStore(t *testing.T) {
-	_, url := testdb.Schema(t, "hkforwardskip")
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
@@ -590,21 +616,17 @@ func TestForwardSkipsBacklogAgainstStore(t *testing.T) {
 	if len(hub.posts) != 1 || hub.posts[0]["event"] != "forward-skip-new" {
 		t.Fatalf("posts=%v, want only the row after the cutoff", hub.posts)
 	}
-	conn, err := pgx.Connect(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(t.Context())
+	conn := outboxDB(t, url)
 	var skipped *time.Time
 	var reason *string
-	if err := conn.QueryRow(t.Context(), `SELECT skipped_at,skip_reason FROM notification_outbox WHERE event_id='forward-skip-old'`).Scan(&skipped, &reason); err != nil {
+	if err := conn.QueryRowContext(t.Context(), `SELECT skipped_at,skip_reason FROM notification_outbox WHERE event_id='forward-skip-old'`).Scan(&skipped, &reason); err != nil {
 		t.Fatal(err)
 	}
 	if skipped == nil || reason == nil || *reason != store.OutboxSkipBeforeForwarder {
 		t.Fatalf("skipped=%v reason=%v", skipped, reason)
 	}
 	var sentAt *time.Time
-	if err := conn.QueryRow(t.Context(), `SELECT sent_at FROM notification_outbox WHERE event_id='forward-skip-old'`).Scan(&sentAt); err != nil {
+	if err := conn.QueryRowContext(t.Context(), `SELECT sent_at FROM notification_outbox WHERE event_id='forward-skip-old'`).Scan(&sentAt); err != nil {
 		t.Fatal(err)
 	}
 	if sentAt != nil {
@@ -629,12 +651,8 @@ func seedOutboxRow(t *testing.T, url string) {
 // so a test can place it on either side of the forwarder's cutoff.
 func seedOutboxRowAt(t *testing.T, url, eventID string, at time.Time) {
 	t.Helper()
-	conn, err := pgx.Connect(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(t.Context())
-	if _, err := conn.Exec(t.Context(), `INSERT INTO notification_outbox(kind,target_lane,event_id,text,created_at) VALUES('dots_followup','operator-desk',$1,'[dots-watch] test',$2)`, eventID, at); err != nil {
+	conn := outboxDB(t, url)
+	if _, err := conn.ExecContext(t.Context(), `INSERT INTO notification_outbox(kind,target_lane,event_id,text,created_at) VALUES('dots_followup','operator-desk',?,'[dots-watch] test',?)`, eventID, at); err != nil {
 		t.Fatal(err)
 	}
 }

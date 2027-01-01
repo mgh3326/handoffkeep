@@ -26,11 +26,9 @@ on:
 #   T-PR   pull_request, and every other event too: test, pr-store-db, vitest,
 #          build and auto-tag-test. Light: no -race, no macOS, hosted runners
 #          only (this repo is public, so PR code never runs on our machines).
-#          PostgreSQL runs only in pr-store-db, for every Go package the PR
-#          changes whose tests import internal/testdb at the PR head, plus
-#          ./internal/store/... when it changes internal/store or
-#          internal/testdb: PRs that broke store tests merged and left main
-#          red twice in one day (hk 3193), and an internal/mcp change first
+#          mysql-store-shard covers store on both engines for every PR.
+#          pr-store-db runs changed DB-backed packages on both services,
+#          excluding the store package itself. An internal/mcp change first
 #          ran its DB tests on main (hk 3528). The mergewake required checks
 #          name these jobs.
 #   T-MAIN every event except pull_request: T-PR plus main-linux, which runs the
@@ -308,17 +306,14 @@ jobs:
 
   pr-store-db:
     # Runs on every event, so it always reports a conclusion and can be a
-    # required check. On a pull request it runs PostgreSQL tests for every
+    # required check. On a pull request it runs DB tests for every
     # changed Go package that has DB-backed tests (hk 3528): a package is
     # DB-backed when one of its _test.go files imports internal/testdb at the
     # PR head (internal/testdb's own tests count too), and a changed or
     # removed file belongs to the nearest enclosing directory that holds Go
-    # files. A change under internal/store or internal/testdb also tests
-    # ./internal/store/... (hk 3193). If the changed files cannot be listed it
-    # tests every DB-backed package; if that set cannot be computed (or comes
-    # out empty) it tests ./... . Anywhere else it succeeds without testing,
-    # because main-linux covers main pushes and dispatches. PostgreSQL is a
-    # docker container started only when the decision selects packages
+    # files. Store shards already cover internal/store on both engines.
+    # Keep every store subpackage on a store or testdb change. Both
+    # databases start in docker only when the decision selects packages
     # (hk 4342): a job-level service would boot for every run, including the
     # ones with nothing to test.
     if: ${{ contains(fromJSON('["all","test"]'), inputs.suite || 'all') }}
@@ -355,12 +350,10 @@ jobs:
             echo "run=no" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # go test argument for a package directory; internal/store keeps its
-          # ./internal/store/... pattern.
           pkgarg() {
             case "$1" in
               .) echo . ;;
-              internal/store|internal/store/*) echo ./internal/store/... ;;
+              internal/store) return ;;
               *) echo "./$1" ;;
             esac
           }
@@ -374,7 +367,7 @@ jobs:
             pkgdirs=$(dirs <<< "$gofiles")
           fi
           if [ -z "$dbdirs" ] || [ -z "$pkgdirs" ]; then
-            echo "cannot compute the DB-backed packages; testing ./... (fail safe)"
+            echo "cannot compute the DB-backed packages; testing all except internal/store (fail safe)"
             echo "run=yes" >> "$GITHUB_OUTPUT"
             echo "packages=./..." >> "$GITHUB_OUTPUT"
             exit 0
@@ -389,7 +382,11 @@ jobs:
             while IFS= read -r path; do
               [ -n "$path" ] || continue
               case "$path" in
-                internal/store/*|internal/testdb/*) selected="$selected./internal/store/..."$'\n' ;;
+                internal/store/*|internal/testdb/*)
+                  while IFS= read -r sub; do
+                    selected="$selected./$sub"$'\n'
+                  done < <(grep '^internal/store/' <<< "$pkgdirs")
+                  ;;
               esac
               # The owning package: the nearest enclosing directory with Go files.
               d=$path
@@ -407,7 +404,7 @@ jobs:
           fi
           packages=$(printf '%s' "$selected" | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')
           if [ -n "$packages" ]; then
-            echo "testing with PostgreSQL: $packages"
+            echo "testing with PostgreSQL and MySQL: $packages"
             echo "run=yes" >> "$GITHUB_OUTPUT"
             echo "packages=$packages" >> "$GITHUB_OUTPUT"
           else
@@ -431,6 +428,21 @@ jobs:
           done
           docker logs postgres >&2 || true
           exit 1
+      - name: start MySQL
+        if: ${{ steps.decide.outputs.run == 'yes' }}
+        run: |
+          docker run -d --name mysql \
+            -e MYSQL_ROOT_PASSWORD=handoffkeep -e MYSQL_ROOT_HOST='%' -e MYSQL_DATABASE=handoffkeep \
+            -p 127.0.0.1:3306:3306 --tmpfs /var/lib/mysql \
+            mysql:26.10.0@sha256:3819b2b23835c4a73c8b022fafc33c8095c0f81c929a8b7a84613d2fba6c52f5
+          for i in $(seq 1 60); do
+            if docker exec mysql mysqladmin ping -h 127.0.0.1 -u root -phandoffkeep >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs mysql >&2 || true
+          exit 1
       # The local action comes from the workflow revision, not the ref under
       # test: ci-any-ref and dispatches can name a commit that predates
       # .github/actions/setup-go-cached (hk 3629). Sparse keeps the side
@@ -451,13 +463,22 @@ jobs:
         working-directory: web/console
       - if: ${{ steps.decide.outputs.run == 'yes' }}
         uses: ./workflow/.github/actions/setup-go-cached
-      - name: go test the selected DB-backed packages (PostgreSQL, no race)
+      - name: go test the selected DB-backed packages (PostgreSQL and MySQL, no race)
         if: ${{ steps.decide.outputs.run == 'yes' }}
         env:
+          HANDOFFKEEP_TEST_MYSQL_URL: mysql://root:handoffkeep@localhost:3306/handoffkeep
           HANDOFFKEEP_TEST_DB_URL: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep?sslmode=disable
           PACKAGES: ${{ steps.decide.outputs.packages }}
         run: |
-          read -ra pkgs <<< "$PACKAGES"
+          if [ "$PACKAGES" = "./..." ]; then
+            # Fail safe even with an unreadable git index. Exclude exactly
+            # the store package, including subpackages in the test list.
+            all=$(go list -buildvcs=false -f '{{.Dir}}' ./...)
+            pkgs=()
+            while IFS= read -r pkg; do pkgs+=("$pkg"); done < <(printf '%s\n' "$all" | grep -Fxv "$PWD/internal/store")
+          else
+            read -ra pkgs <<< "$PACKAGES"
+          fi
           if [ "${#pkgs[@]}" -eq 0 ]; then
             echo "the decision step said run=yes but selected no packages"
             exit 1
@@ -548,6 +569,7 @@ jobs:
     runs-on: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.HANDOFFKEEP_POST_LINUX_RUNNER) || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
+      HANDOFFKEEP_TEST_MYSQL_URL: mysql://root:handoffkeep@localhost:3306/handoffkeep
       HANDOFFKEEP_TEST_DB_URL: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep?sslmode=disable
     services:
       postgres:
@@ -559,6 +581,16 @@ jobs:
         ports: ["127.0.0.1:5432:5432"]
         options: >-
           --health-cmd "pg_isready -U handoffkeep" --health-interval 10s --health-timeout 5s --health-retries 5
+      mysql:
+        image: mysql:26.10.0@sha256:3819b2b23835c4a73c8b022fafc33c8095c0f81c929a8b7a84613d2fba6c52f5
+        env:
+          MYSQL_ROOT_PASSWORD: handoffkeep
+          MYSQL_ROOT_HOST: "%"
+          MYSQL_DATABASE: handoffkeep
+        ports: ["127.0.0.1:3306:3306"]
+        options: >-
+          --tmpfs /var/lib/mysql
+          --health-cmd "mysqladmin ping -h localhost -u root -phandoffkeep" --health-interval 10s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -578,7 +610,7 @@ jobs:
         working-directory: web/console
       - run: git diff --exit-code -- internal/ui/static/console
       - run: test -z "$(git status --porcelain --untracked-files=all -- internal/ui/static/console)"
-      - name: go test (PostgreSQL, non-store DB packages)
+      - name: go test (PostgreSQL and MySQL, non-store DB packages)
         run: |
           if [ -f scripts/ci-db-non-store.sh ]; then
             pkgs=($(bash scripts/ci-db-non-store.sh))
@@ -785,6 +817,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     env:
+      HANDOFFKEEP_TEST_MYSQL_URL: mysql://root:handoffkeep@localhost:3306/handoffkeep
       HANDOFFKEEP_TEST_DB_URL: postgres://handoffkeep:handoffkeep@localhost:5432/handoffkeep?sslmode=disable
       SHARDS: "4"
     services:
@@ -797,6 +830,16 @@ jobs:
         ports: ["127.0.0.1:5432:5432"]
         options: >-
           --health-cmd "pg_isready -U handoffkeep" --health-interval 10s --health-timeout 5s --health-retries 5
+      mysql:
+        image: mysql:26.10.0@sha256:3819b2b23835c4a73c8b022fafc33c8095c0f81c929a8b7a84613d2fba6c52f5
+        env:
+          MYSQL_ROOT_PASSWORD: handoffkeep
+          MYSQL_ROOT_HOST: "%"
+          MYSQL_DATABASE: handoffkeep
+        ports: ["127.0.0.1:3306:3306"]
+        options: >-
+          --tmpfs /var/lib/mysql
+          --health-cmd "mysqladmin ping -h localhost -u root -phandoffkeep" --health-interval 10s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
