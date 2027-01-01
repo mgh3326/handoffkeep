@@ -215,6 +215,19 @@ func restWaitBlockedBy(t *testing.T, ctx context.Context, probe *Store, a *lockA
 	}
 }
 
+// restWaitsForTaskLock reports whether the actor's pending row lock is on
+// hk_locks, where MySQL keeps the task-mutation lock.
+func restWaitsForTaskLock(t *testing.T, ctx context.Context, probe *Store, a *lockActor) bool {
+	t.Helper()
+	var waits bool
+	if err := probe.db().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM performance_schema.data_locks l `+
+		`JOIN performance_schema.user_variables_by_thread v ON v.THREAD_ID=l.THREAD_ID AND v.VARIABLE_NAME='hk_lock_actor' `+
+		`WHERE CAST(v.VARIABLE_VALUE AS CHAR)=? AND l.LOCK_STATUS='WAITING' AND l.OBJECT_NAME='hk_locks')`, a.app).Scan(&waits); err != nil {
+		t.Fatal(err)
+	}
+	return waits
+}
+
 // restDeadlocks is the server's deadlock count.
 func restDeadlocks(t *testing.T, s *Store) int64 {
 	t.Helper()
@@ -436,7 +449,9 @@ func TestLockOrderJobUpdateVersusTaskWrite(t *testing.T) {
 // its src row and then the other endpoint (bumpRelationEndpointsTx). Two
 // writes on one pair in opposite directions would each hold one row and wait
 // for the other; the task-mutation lock, taken first by every relation
-// writer, makes the second wait before it locks anything.
+// writer, makes the second wait before it locks anything. MySQL gives the
+// released row to the first writer, so no cycle forms here even without that
+// lock; the test therefore also checks which lock the second writer waits for.
 func TestLockOrderRelationEndpointsVersusRelationWrite(t *testing.T) {
 	probe, dbURL, app := restLockOrderDatabase(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
@@ -464,7 +479,9 @@ func TestLockOrderRelationEndpointsVersusRelationWrite(t *testing.T) {
 		_, err := blocks.AddTaskRelation(ctx, hi.ID, RelationBlocks, lo.ID, "lock-order-test")
 		return err
 	})
-	restWaitBlockedBy(t, ctx, probe, reverse, app("related"), app("blocker"))
+	if !restWaitBlockedBy(t, ctx, probe, reverse, app("related"), app("blocker")) || !restWaitsForTaskLock(t, ctx, probe, reverse) {
+		t.Error("the reverse write did not wait for the task-mutation lock before it locked a task")
+	}
 	if err := blocker.Rollback(); err != nil {
 		t.Fatal(err)
 	}
