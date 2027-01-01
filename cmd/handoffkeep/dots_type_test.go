@@ -14,7 +14,10 @@ func TestDotsRequestTypeAndAdoptionCanvaAreSent(t *testing.T) {
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		x := intakeRequest{Method: r.Method, Path: r.URL.RequestURI()}
 		_ = json.NewDecoder(r.Body).Decode(&x.Body)
-		seen = append(seen, x)
+		// A filed request is also followed by a read, which this test ignores.
+		if r.Method == http.MethodPost {
+			seen = append(seen, x)
+		}
 		_, _ = io.WriteString(w, `{"task":{"id":5},"result":{"id":7},"changed":true}`)
 	}))
 	t.Cleanup(h.Close)

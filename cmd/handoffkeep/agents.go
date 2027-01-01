@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mgh3326/handoffkeep/internal/remote"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
 
@@ -27,9 +28,9 @@ const (
 
 const dotsNotice = "handoffkeep dots is replaced by handoffkeep agents (request takes --agent)"
 
-const dotsUsage = "usage: dots request --title TITLE --body BODY [--type CREATE_MOCKUP|CREATE_ASSET|REVIEW_IMPLEMENTATION] [--target-service <s>] [--requester-lane L] [--project P] [--idempotency-key KEY] [--option 'A|label' ...] [--option-attachment 'A|sha256[|caption]' ...] [--doc KEY ...]\n       dots results [--task N] [--issue ID]\n       dots reads [--since RFC3339] [--limit N]\n       dots adopt <id> --state accepted|partially_used|rejected|superseded [--ref R] [--superseded-by ID] [--canva-url U --canva-page P --canva-version V]\n       dots answer <task> --text <answer> [--requester-lane L] [--question-id N]\n       dots cancel <task> --reason REASON [--requester-lane L]\n\nNote: dots answer answers an open decision request, or a plain dots QUESTION with the request's requester lane (--requester-lane defaults to PANEWIRE_LANE); a question is answered once. With several questions open, --question-id names the reply (its id in dots_inbox).\nNote: A requester-lane comment alone does NOT resolve an open dots question (explicit beats implicit); use dots answer.\nNote: A requester-lane comment alone does NOT cancel a request; use dots cancel, which only the request's requester lane may run.\nNote: --option declares that the request ends in the operator's choice; its RESULT opens the decision."
+const dotsUsage = "usage: dots request --title TITLE --body BODY [--type CREATE_MOCKUP|CREATE_ASSET|REVIEW_IMPLEMENTATION] [--target-service <s>] [--requester-lane L] [--project P] [--idempotency-key KEY] [--option 'A|label' ...] [--option-attachment 'A|sha256[|caption]' ...] [--doc KEY ...]\n       dots results [--task N] [--issue ID]\n       dots reads [--since RFC3339] [--limit N]\n       dots adopt <id> --state accepted|partially_used|rejected|superseded [--ref R] [--superseded-by ID] [--canva-url U --canva-page P --canva-version V] [--note TEXT]\n       dots answer <task> --text <answer> [--requester-lane L] [--question-id N]\n       dots cancel <task> --reason REASON [--requester-lane L]\n\nNote: dots answer answers an open decision request, or a plain dots QUESTION with the request's requester lane (--requester-lane defaults to PANEWIRE_LANE); a question is answered once. With several questions open, --question-id names the reply (its id in dots_inbox).\nNote: A requester-lane comment alone does NOT resolve an open dots question (explicit beats implicit); use dots answer.\nNote: A requester-lane comment alone does NOT cancel a request; use dots cancel, which only the request's requester lane may run.\nNote: --option declares that the request ends in the operator's choice; its RESULT opens the decision."
 
-const agentsUsage = "usage: agents request --agent <dots|duet|muse|pickle|gemini> --title TITLE --body BODY [--type CREATE_MOCKUP|CREATE_ASSET|REVIEW_IMPLEMENTATION] [--requester-lane L] [--project P] [--idempotency-key KEY] [--option 'A|label' ...] [--option-attachment 'A|sha256[|caption]' ...] [--doc KEY ...]\n       agents results [--task N] [--issue ID]\n       agents reads [--since RFC3339] [--limit N]\n       agents adopt <id> --state accepted|partially_used|rejected|superseded [--ref R] [--superseded-by ID] [--canva-url U --canva-page P --canva-version V]\n       agents answer <task> --text <answer> [--requester-lane L] [--question-id N]\n       agents cancel <task> --reason REASON [--requester-lane L]\n\nNote: --agent names the outside agent that takes the request (dots, duet, muse, pickle or gemini); it is required.\nNote: agents answer answers an open decision request, or a plain QUESTION from an outside agent with the request's requester lane (--requester-lane defaults to PANEWIRE_LANE); a question is answered once. With several questions open, --question-id names the reply (its id in agent_inbox).\nNote: A requester-lane comment alone does NOT resolve an open question from an outside agent (explicit beats implicit); use agents answer.\nNote: A requester-lane comment alone does NOT cancel a request; use agents cancel, which only the request's requester lane may run.\nNote: --option declares that the request ends in the operator's choice; its RESULT opens the decision."
+const agentsUsage = "usage: agents request --agent <dots|duet|muse|pickle|gemini> --title TITLE --body BODY [--type CREATE_MOCKUP|CREATE_ASSET|REVIEW_IMPLEMENTATION] [--requester-lane L] [--project P] [--idempotency-key KEY] [--option 'A|label' ...] [--option-attachment 'A|sha256[|caption]' ...] [--doc KEY ...]\n       agents results [--task N] [--issue ID]\n       agents reads [--since RFC3339] [--limit N]\n       agents adopt <id> --state accepted|partially_used|rejected|superseded [--ref R] [--superseded-by ID] [--canva-url U --canva-page P --canva-version V] [--note TEXT]\n       agents answer <task> --text <answer> [--requester-lane L] [--question-id N]\n       agents cancel <task> --reason REASON [--requester-lane L]\n\nNote: --agent names the outside agent that takes the request (dots, duet, muse, pickle or gemini); it is required.\nNote: agents answer answers an open decision request, or a plain QUESTION from an outside agent with the request's requester lane (--requester-lane defaults to PANEWIRE_LANE); a question is answered once. With several questions open, --question-id names the reply (its id in agent_inbox).\nNote: A requester-lane comment alone does NOT resolve an open question from an outside agent (explicit beats implicit); use agents answer.\nNote: A requester-lane comment alone does NOT cancel a request; use agents cancel, which only the request's requester lane may run.\nNote: --option declares that the request ends in the operator's choice; its RESULT opens the decision."
 
 // agentSubcommands are the words after the command word, in usage order.
 var agentSubcommands = []string{"request", "results", "reads", "adopt", "answer", "cancel"}
@@ -133,7 +134,34 @@ func agentRequestCmd(word string, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return printJSON(out, map[string]any{"task": task})
+	answer := map[string]any{"task": task}
+	if rows, ok := resultsWithoutUse(c, word, in.RequesterLane); ok {
+		answer["results_without_use"] = rows
+	}
+	return printJSON(out, answer)
+}
+
+// resultWithoutUse is one entry of agents request's results_without_use.
+type resultWithoutUse struct {
+	store.DotsResultUse
+	Record string `json:"record_command"`
+}
+
+// resultsWithoutUse reads the requester lane's recent results that have no
+// recorded use. The request is already filed, so a failed read, such as from a
+// server without this query, only leaves the field out.
+func resultsWithoutUse(c *remote.Client, word, lane string) ([]resultWithoutUse, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	xs, err := c.ListDotsResultsWithoutUse(ctx, lane)
+	if err != nil {
+		return nil, false
+	}
+	rows := []resultWithoutUse{}
+	for _, x := range xs {
+		rows = append(rows, resultWithoutUse{x, fmt.Sprintf("handoffkeep %s adopt %d --state <accepted|partially_used|rejected> --ref <ref> --note <note>", word, x.ResultID)})
+	}
+	return rows, true
 }
 
 // agentCmd runs one `agents` or `dots` command. word picks the usage text and
@@ -142,7 +170,7 @@ func agentRequestCmd(word string, args []string, out io.Writer) error {
 //	agents request --agent A --title TITLE --body BODY
 //	agents results --task N | --issue ROB-1
 //	agents reads [--since RFC3339] [--limit N]
-//	agents adopt ID --state S [--ref R] [--superseded-by ID] [--canva-url U --canva-page P --canva-version V]
+//	agents adopt ID --state S [--ref R] [--superseded-by ID] [--canva-url U --canva-page P --canva-version V] [--note TEXT]
 //	agents answer TASK --text ANSWER [--requester-lane L]
 //	agents cancel TASK --reason REASON [--requester-lane L]
 func agentCmd(word string, args []string, out, errout io.Writer) error {
@@ -187,7 +215,8 @@ func agentCmd(word string, args []string, out, errout io.Writer) error {
 		fs.StringVar(&in.CanvaURL, "canva-url", "", "Canva design link, an https canva.com design URL; with --canva-page and --canva-version, for accepted or partially_used")
 		fs.StringVar(&in.CanvaPage, "canva-page", "", "Canva page the adopted design is on")
 		fs.StringVar(&in.CanvaVersion, "canva-version", "", "Canva version of that page")
-		valueFlags = []string{"state", "ref", "superseded-by", "canva-url", "canva-page", "canva-version"}
+		fs.StringVar(&in.Note, "note", "", "one line, at most 300 characters, on how it was used; shown on the request and to the agent")
+		valueFlags = []string{"state", "ref", "superseded-by", "canva-url", "canva-page", "canva-version", "note"}
 	case "answer":
 		fs.StringVar(&answerIn.Text, "text", "", "answer text")
 		fs.StringVar(&answerIn.RequesterLane, "requester-lane", "", "the request's requester lane when answering a plain QUESTION; defaults to PANEWIRE_LANE")

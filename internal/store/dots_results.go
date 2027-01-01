@@ -7,6 +7,9 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/mgh3326/handoffkeep/internal/guard"
 )
 
 // A dots_results row is written by RecordDotsResult for each recorded dots
@@ -85,7 +88,13 @@ type DotsAdoptionInput struct {
 	CanvaURL     string `json:"canva_url,omitempty"`
 	CanvaPage    string `json:"canva_page,omitempty"`
 	CanvaVersion string `json:"canva_version,omitempty"`
+	// Note says in one line how the result was used. Only the comment written
+	// on the request task holds it (hk 12436).
+	Note string `json:"note,omitempty"`
 }
+
+// dotsAdoptionNoteMaxRunes is the longest note, in characters.
+const dotsAdoptionNoteMaxRunes = 300
 
 const dotsResultColumns = `id,document_key,comment_id,issue_uuid,issue_identifier,kind,COALESCE(verdict,''),artefact_sha256,task_id,routed_lane,adoption_state,COALESCE(adopted_ref,''),COALESCE(adopted_by,''),COALESCE(canva_url,''),COALESCE(canva_page,''),COALESCE(canva_version,''),adopted_at,superseded_by,answered_at,COALESCE(answered_by,''),answer_comment_id,COALESCE(answer_text,''),ask_operator,created_at,updated_at`
 
@@ -159,7 +168,33 @@ func checkDotsAdoption(id int64, in DotsAdoptionInput) error {
 	if in.SupersededBy < 0 || in.SupersededBy == id {
 		return errors.New("invalid dots adoption: superseded_by names another result")
 	}
+	if in.Note != "" {
+		// U+2028 and U+2029 break a line but are not control characters.
+		if utf8.RuneCountInString(in.Note) > dotsAdoptionNoteMaxRunes || !validDecisionLine(in.Note, dotsAdoptionNoteMaxRunes*utf8.UTFMax) || strings.ContainsAny(in.Note, "\u2028\u2029") {
+			return errors.New("invalid dots adoption: note is one line of plain text, at most 300 characters")
+		}
+		if err := guard.Reject(in.Note); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// dotsUseLine is the line an adoption writes on the request task; empty parts
+// are left out. checkDotsAdoption has accepted the state.
+func dotsUseLine(state, ref, note string) string {
+	parts := []string{map[string]string{
+		DotsAdoptionAccepted:   "사용함",
+		DotsAdoptionPartial:    "일부 사용",
+		DotsAdoptionRejected:   "사용 안 함",
+		DotsAdoptionSuperseded: "다른 결과로 대체",
+	}[state]}
+	for _, part := range []string{ref, note} {
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return "[사용 결과] " + strings.Join(parts, " · ")
 }
 
 func validDotsAdoptedRef(ref string) bool {
@@ -197,10 +232,18 @@ func keepDotsAdoptionCanva(cur DotsResult, in DotsAdoptionInput) DotsAdoptionInp
 
 // SetDotsAdoption moves a result to an adoption state. Repeating the stored
 // change changes nothing and answers changed=false; superseded is final, so
-// any other change to a superseded result is ErrDotsAdoptionFinal. It locks
-// one dots_results row and reads the superseding one.
+// any other change to a superseded result is ErrDotsAdoptionFinal.
 // An accepted or partially_used change that names no Canva design keeps the
 // one already recorded.
+//
+// A change to a result of a request task also writes one comment on that task,
+// by the caller, settled or not, and keeps the comment's id in the task's
+// refs.dots_use (hk 12436). The comment asks nothing: no state, question or
+// notice changes. A note that differs from the one in the last such comment is
+// a change; a repeat that sends no note is not.
+//
+// Locks: the task-mutation lock, the comment insert lock, the dots_results
+// row, then the request task row (lockorder.go).
 func (s *Store) SetDotsAdoption(ctx context.Context, id int64, by string, in DotsAdoptionInput) (DotsResult, bool, error) {
 	var out DotsResult
 	var adopted bool
@@ -226,6 +269,12 @@ func (s *Store) setDotsAdoptionOnce(ctx context.Context, id int64, by string, in
 	}
 	defer release()
 	defer tx.Rollback(ctx)
+	if err := s.lockTx(ctx, tx, flowTaskMutationLockID); err != nil {
+		return DotsResult{}, false, err
+	}
+	if err := s.lockTx(ctx, tx, taskCommentInsertLock); err != nil {
+		return DotsResult{}, false, err
+	}
 	var cur DotsResult
 	if err := scanDotsResult(tx.QueryRow(ctx, sqlFor(tx, `SELECT `+dotsResultColumns+` FROM dots_results WHERE id=$1 FOR UPDATE`, `SELECT `+dotsResultColumns+` FROM dots_results WHERE id=? FOR UPDATE`), id), &cur); err != nil {
 		if errors.Is(err, ErrNoRows) {
@@ -239,8 +288,22 @@ func (s *Store) setDotsAdoptionOnce(ctx context.Context, id int64, by string, in
 	if cur.SupersededBy != nil {
 		curSupersededBy = *cur.SupersededBy
 	}
+	request, err := dotsUseRequestTx(ctx, tx, cur.TaskID)
+	if err != nil {
+		return DotsResult{}, false, err
+	}
+	var line string
+	if request != nil {
+		line = dotsUseLine(in.State, in.Ref, in.Note)
+	}
 	if cur.AdoptionState == in.State && cur.AdoptedRef == in.Ref && curSupersededBy == in.SupersededBy && cur.CanvaURL == in.CanvaURL && cur.CanvaPage == in.CanvaPage && cur.CanvaVersion == in.CanvaVersion {
-		return cur, false, nil
+		if request == nil || in.Note == "" {
+			return cur, false, nil
+		}
+		last, err := dotsUseLastLineTx(ctx, tx, *request, id)
+		if err != nil || last == line {
+			return cur, false, err
+		}
 	}
 	if cur.AdoptionState == DotsAdoptionSuperseded {
 		return DotsResult{}, false, ErrDotsAdoptionFinal
@@ -272,5 +335,16 @@ func (s *Store) setDotsAdoptionOnce(ctx context.Context, id int64, by string, in
 	if err := scanDotsResult(tx.QueryRow(ctx, sqlFor(tx, `SELECT `+dotsResultColumns+` FROM dots_results WHERE id=$1`, `SELECT `+dotsResultColumns+` FROM dots_results WHERE id=?`), id), &out); err != nil {
 		return DotsResult{}, false, err
 	}
-	return out, true, tx.Commit(ctx)
+	if request == nil {
+		return out, true, tx.Commit(ctx)
+	}
+	logComment, err := s.writeDotsUseLineTx(ctx, tx, request.ID, id, by, line, at)
+	if err != nil {
+		return DotsResult{}, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return DotsResult{}, false, err
+	}
+	logComment()
+	return out, true, nil
 }
