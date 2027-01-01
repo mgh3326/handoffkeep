@@ -8,7 +8,8 @@ assertion. The existing bearer-token clients keep using the same route.
 ## Dots requests
 
 Create a standalone hk request with `handoffkeep agents request --agent AGENT
---title TITLE --body BODY`, optionally adding `--requester-lane L` and `--project P`.
+--work draw|try|research|opinion --needs none|operator|mac --title TITLE
+--body BODY`, optionally adding `--requester-lane L` and `--project P`.
 The authenticated caller is the default requester lane. The equivalent API
 is `POST /v1/dots/requests` with `title`, `body`, `requester_lane`, and
 `project`. Pass `--idempotency-key` to retry a request without creating a
@@ -19,6 +20,22 @@ a task in the `dots` lane. A request's body is an hk document and its
 `parent_lane` identifies the requester. A request cannot be moved to another
 lane, and no task can be moved into `agent-requests`.
 
+A request that names its kind of work (`--work`, API `work`) is refused before
+it is written when the material of that kind is missing or cannot be opened.
+`draw` and `opinion` need `keep`, `may_change` and an attachment or a cited
+document; `try` needs an `address` or an attachment; `draw` and `try` need the
+screen (`screen_commit` and `screen_date`), except a `CREATE_ASSET` made from
+source material, and `opinion` needs it when an attachment is a picture or a
+video; every work needs `needs`. Each attachment given, and each attachment
+sha256 in the body, must be a finished upload that is not archived and that the
+object store holds at its recorded size. The refusal names every missing item
+in Korean: 400 `request_material_missing`, or 503
+`request_material_unchecked` when the object store does not answer. Attachments
+given are linked to the request task. The facts are stored in the task's
+`refs.work`, returned by `agent_inbox` as `work`, and written in Korean at the
+top of the body. The API takes `work` as optional: a request without it is
+stored as before.
+
 A design request is filed with `--type CREATE_MOCKUP`, `CREATE_ASSET` or
 `REVIEW_IMPLEMENTATION`. Its body must carry the policy template sections
 `[목적]`, `[유지할 것]`, `[범위]`, `[제약]`, `[산출물]`, `[완료 기준]` and `[입력]`.
@@ -28,8 +45,8 @@ attachment sha256 (64 hex characters), an `hk:doc` document key, or a
 `원본:`/`source:` line that describes the material — and then needs neither.
 Otherwise the request is refused. A refused request answers 400
 `invalid_context` with a `reason` naming the rule that failed, and
-`handoffkeep agents request` prints it after the code. The stored body starts
-with a `[유형]` line. Requests with no type (research, for example) take no
+`handoffkeep agents request` prints it after the code. The stored body carries
+a `[유형]` line, after the work lines when the request names its work. Requests with no type (research, for example) take no
 template. `dots adopt` may record the adopted Canva design with
 `--canva-url` (an https canva.com design link),
 `--canva-page` and `--canva-version`, for `accepted` or `partially_used` results only. A repeat of such an adoption without the Canva flags keeps the recorded design.
