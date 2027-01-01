@@ -2,13 +2,14 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/testdb"
@@ -20,8 +21,10 @@ import (
 // once the first is seen blocked by the blocker, and the blocker is released
 // only once the second is blocked by one of them too (or has finished). There are
 // no sleeps for ordering: every step waits on observed lock state. Each
-// actor runs on its own pool whose application_name identifies it, so the
-// polling never mistakes another package's waiting backend for an actor.
+// actor runs on its own pool whose @hk_lock_actor user variable identifies it,
+// so the polling never mistakes another session for an actor. The tests here
+// run on MySQL; the PostgreSQL helpers stay for yt_comments_on_test.go, which
+// still runs there.
 
 // lockActor runs one store call in the background.
 type lockActor struct {
@@ -116,18 +119,136 @@ func openLockActorStore(t *testing.T, dbURL, app string) *Store {
 	return s
 }
 
-func lockBlocker(t *testing.T, ctx context.Context, dbURL, app string) pgx.Tx {
+// restLockOrderDatabase leases a database for one lock-order test. It returns
+// a store that only observes, the database's URL, and a function that names an
+// actor inside it.
+func restLockOrderDatabase(t *testing.T) (*Store, string, func(string) string) {
 	t.Helper()
-	conn, err := pgx.Connect(ctx, withApplicationName(t, dbURL, app))
+	s, dbURL := mysqlSchemaStoreAt(t)
+	var name string
+	if err := s.db().QueryRow(t.Context(), `SELECT DATABASE()`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	return s, dbURL, func(role string) string { return name + "_" + role }
+}
+
+// restLockActorURL is dbURL with every connection setting @hk_lock_actor.
+func restLockActorURL(t *testing.T, dbURL, app string) string {
+	t.Helper()
+	parsed, err := url.Parse(dbURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { conn.Close(context.Background()) })
-	tx, err := conn.Begin(ctx)
+	q := parsed.Query()
+	q.Set("@hk_lock_actor", "'"+app+"'")
+	parsed.RawQuery = q.Encode()
+	return parsed.String()
+}
+
+func restOpenLockActorStore(t *testing.T, dbURL, app string) *Store {
+	t.Helper()
+	s, err := Open(t.Context(), restLockActorURL(t, dbURL, app))
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
+	return s
+}
+
+// restLockBlocker is a transaction on a connection of its own, for the lock
+// that stops the first actor.
+func restLockBlocker(t *testing.T, ctx context.Context, dbURL, app string) *sql.Tx {
+	t.Helper()
+	db, err := openMySQLPool(ctx, restLockActorURL(t, dbURL, app), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
 	return tx
+}
+
+// restWaitBlockedBy returns once the actor's session waits for a lock that a
+// session of one of the named actors holds (true) or the actor has finished
+// (false). Row locks show in data_lock_waits; table metadata and named locks
+// show in metadata_locks. A record lock's recorded thread can be the waiter's
+// when InnoDB makes an implicit lock explicit, so the holder of a row is found
+// by its transaction's table lock, which its own thread took.
+func restWaitBlockedBy(t *testing.T, ctx context.Context, probe *Store, a *lockActor, by ...string) bool {
+	t.Helper()
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(by)), ",")
+	actor := func(alias, thread string) string {
+		return `JOIN performance_schema.user_variables_by_thread ` + alias + ` ON ` + alias + `.THREAD_ID=` + thread + ` AND ` + alias + `.VARIABLE_NAME='hk_lock_actor' `
+	}
+	where := `CAST(wv.VARIABLE_VALUE AS CHAR)=? AND CAST(bv.VARIABLE_VALUE AS CHAR) IN (` + marks + `)`
+	query := `SELECT EXISTS(SELECT 1 FROM performance_schema.data_lock_waits w ` +
+		`JOIN performance_schema.data_locks h ON h.ENGINE_TRANSACTION_ID=w.BLOCKING_ENGINE_TRANSACTION_ID AND h.LOCK_TYPE='TABLE' ` +
+		actor("wv", "w.REQUESTING_THREAD_ID") + actor("bv", "h.THREAD_ID") + `WHERE ` + where +
+		` UNION ALL SELECT 1 FROM performance_schema.metadata_locks p ` +
+		`JOIN performance_schema.metadata_locks g ON g.OBJECT_TYPE=p.OBJECT_TYPE AND g.OBJECT_SCHEMA<=>p.OBJECT_SCHEMA AND g.OBJECT_NAME<=>p.OBJECT_NAME AND g.LOCK_STATUS='GRANTED' ` +
+		actor("wv", "p.OWNER_THREAD_ID") + actor("bv", "g.OWNER_THREAD_ID") + `WHERE p.LOCK_STATUS='PENDING' AND ` + where + `)`
+	args := []any{a.app}
+	for _, b := range by {
+		args = append(args, b)
+	}
+	args = append(args, args...)
+	for {
+		select {
+		case <-a.done:
+			return false
+		case <-ctx.Done():
+			t.Fatalf("%s: neither blocked nor done: %v", a.app, ctx.Err())
+		default:
+		}
+		var blocked bool
+		if err := probe.db().QueryRow(ctx, query, args...).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond) // poll interval, not an ordering sleep
+	}
+}
+
+// restDeadlocks is the server's deadlock count.
+func restDeadlocks(t *testing.T, s *Store) int64 {
+	t.Helper()
+	var n int64
+	if err := s.db().QueryRow(t.Context(), "SELECT `COUNT` FROM information_schema.INNODB_METRICS WHERE NAME='lock_deadlocks'").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// restFinishLockActors waits for every actor and fails on an error or on any
+// deadlock since before. The store runs a deadlocked MySQL transaction once
+// more, so an actor can succeed after a cycle; the server's count shows it.
+func restFinishLockActors(t *testing.T, ctx context.Context, probe *Store, before int64, actors ...*lockActor) {
+	t.Helper()
+	for _, a := range actors {
+		select {
+		case <-a.done:
+		case <-ctx.Done():
+			t.Fatalf("%s did not finish: %v", a.app, ctx.Err())
+		}
+	}
+	for _, a := range actors {
+		if a.err != nil {
+			t.Errorf("%s: %v", a.app, a.err)
+		}
+	}
+	if after := restDeadlocks(t, probe); after != before {
+		var kind, name, status string
+		if err := probe.mysqlPool.QueryRowContext(ctx, `SHOW ENGINE INNODB STATUS`).Scan(&kind, &name, &status); err != nil {
+			status = err.Error()
+		}
+		t.Errorf("deadlocks went from %d to %d:\n%s", before, after, status)
+	}
 }
 
 func lockOrderTask(t *testing.T, s *Store, refs TaskRefs) Task {
@@ -141,40 +262,41 @@ func lockOrderTask(t *testing.T, s *Store, refs TaskRefs) Task {
 
 // TestLockOrderStartupMigrationVersusTaskWrite is the cycle CI hit in
 // tests/disposition_test.go: a store opened while another transaction writes
-// a task. ApplyDisposition inserts its task_events row (ROW EXCLUSIVE on
-// task_events) before it updates the task (ROW EXCLUSIVE on tasks); the
-// startup migration takes SHARE on tasks (CREATE INDEX IF NOT EXISTS) before
-// SHARE on task_events. A store opened on an up-to-date schema must take
-// neither table lock.
+// a task. On PostgreSQL the startup migration's table locks closed a cycle
+// with ApplyDisposition. MySQL commits each DDL statement, so the same mistake
+// would show as a wait, not a cycle: a store opened on an up-to-date schema
+// must take no lock the open write holds, and Open must finish while that
+// write is still open.
 func TestLockOrderStartupMigrationVersusTaskWrite(t *testing.T) {
-	dbURL, app := lockOrderSchema(t, "lockmig")
+	probe, dbURL, app := restLockOrderDatabase(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	s := openLockActorStore(t, dbURL, app("apply"))
+	s := restOpenLockActorStore(t, dbURL, app("apply"))
 
 	merged := time.Now().UTC().Add(-time.Hour)
 	item, created, err := s.CreateDisposition(ctx, DispositionInput{Lane: "lock-order", Project: testProjectName, Title: "lock order disposition", OriginPR: "https://github.com/example/lock-order/pull/1", MergeSHA: strings.Repeat("a", 40), MergedAt: &merged, Install: DispositionInstall{State: "unknown"}, Recommended: "E", CreatedBy: "lock-order-test"})
 	if err != nil || !created {
 		t.Fatalf("create disposition created=%v err=%v", created, err)
 	}
-	gen, err := dispositionGen(ctx, s.pool, item.ID)
+	tx, release, err := s.begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen, err := dispositionGenTx(ctx, tx, item.ID)
+	release()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.AnswerDisposition(ctx, DispositionAnswerInput{ID: item.ID, Gen: gen, Key: "E", OperatorEmail: "admin@example.com", EventID: "lock-order"}); err != nil {
 		t.Fatal(err)
 	}
-	other := lockOrderTask(t, s, TaskRefs{})
+	before := restDeadlocks(t, probe)
 
-	// The blocker takes the next task_events id for another task, so
-	// ApplyDisposition's own insert (the next id) waits on the blocker's
-	// transaction after its statement has locked task_events.
-	blocker := lockBlocker(t, ctx, dbURL, app("blocker"))
-	var next int64
-	if err = blocker.QueryRow(ctx, `SELECT nextval(pg_get_serial_sequence('task_events','id'))`).Scan(&next); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = blocker.Exec(ctx, `INSERT INTO task_events(id,task_id,"from","to","by",at) VALUES($1,$2,'backlog','backlog','lock-order-test',now())`, next+1, other.ID); err != nil {
+	// The blocker holds the sync state row, which ApplyDisposition takes at
+	// commit: it stops with its task and task_events writes made and locked.
+	blocker := restLockBlocker(t, ctx, dbURL, app("blocker"))
+	var maxSync int64
+	if err = blocker.QueryRowContext(ctx, `SELECT max_sync_id FROM sync_state WHERE singleton=1 FOR UPDATE`).Scan(&maxSync); err != nil {
 		t.Fatal(err)
 	}
 
@@ -182,10 +304,10 @@ func TestLockOrderStartupMigrationVersusTaskWrite(t *testing.T) {
 		_, err := s.ApplyDisposition(ctx, item.ID, "lock-order-test", "")
 		return err
 	})
-	if !waitBlockedBy(t, ctx, s.pool, apply, app("blocker")) {
+	if !restWaitBlockedBy(t, ctx, probe, apply, app("blocker")) {
 		t.Fatalf("ApplyDisposition finished before the blocker released: %v", apply.err)
 	}
-	openURL := withApplicationName(t, dbURL, app("open"))
+	openURL := restLockActorURL(t, dbURL, app("open"))
 	open := startLockActor(app("open"), func() error {
 		st, err := Open(ctx, openURL)
 		if err == nil {
@@ -193,50 +315,51 @@ func TestLockOrderStartupMigrationVersusTaskWrite(t *testing.T) {
 		}
 		return err
 	})
-	waitBlockedBy(t, ctx, s.pool, open, app("apply"), app("blocker"))
-	if err = blocker.Rollback(ctx); err != nil {
+	if restWaitBlockedBy(t, ctx, probe, open, app("apply"), app("blocker")) {
+		t.Error("Open waited for a lock while a task write was open")
+	}
+	if err = blocker.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	finishLockActors(t, ctx, apply, open)
+	restFinishLockActors(t, ctx, probe, before, apply, open)
 }
 
-// TestMigrateVersionsMatchFreshSchema keeps migrateCurrent honest: a fresh
-// schema records exactly the versions it waits for, so a version added to
-// Store.migrate without updating migrateVersions fails here instead of
-// making every later start re-run DDL (or skip it).
+// TestMigrateVersionsMatchFreshSchema keeps mysqlMigrationsCurrent honest: a
+// fresh schema records exactly the migrations it waits for, so a start on it
+// runs no DDL, and a schema missing one is not current.
 func TestMigrateVersionsMatchFreshSchema(t *testing.T) {
-	_, dbURL := testdb.Schema(t, "lockver")
-	s, err := Open(t.Context(), dbURL)
+	s := mysqlSchemaStore(t)
+	rows, err := s.db().Query(t.Context(), `SELECT id FROM schema_migrations`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	var got []int32
-	if err = s.pool.QueryRow(t.Context(), `SELECT array_agg(version ORDER BY version) FROM schema_version`).Scan(&got); err != nil {
-		t.Fatal(err)
-	}
-	want := migrateVersions()
-	if len(got) != len(want) {
-		t.Fatalf("recorded versions %v, migrateVersions %v", got, want)
-	}
-	for i := range want {
-		if int(got[i]) != want[i] {
-			t.Fatalf("recorded versions %v, migrateVersions %v", got, want)
-		}
-	}
-	tx, err := s.pool.Begin(t.Context())
+	got, err := collectRows(rows, rowTo[string])
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(t.Context())
-	if current, err := migrateCurrent(t.Context(), pgTransaction{tx}, nil); err != nil || !current {
+	var want []string
+	for _, m := range mysqlMigrations {
+		want = append(want, m.id)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("recorded migrations %v, registry %v", got, want)
+	}
+	tx, err := s.mysqlPool.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if current, err := mysqlMigrationsCurrent(t.Context(), tx, mysqlMigrations); err != nil || !current {
 		t.Fatalf("fresh schema current=%v err=%v", current, err)
 	}
-	if _, err = tx.Exec(t.Context(), `DELETE FROM schema_version WHERE version=$1`, SchemaVersion); err != nil {
+	last := want[len(want)-1]
+	if _, err = tx.ExecContext(t.Context(), `DELETE FROM schema_migrations WHERE id=?`, last); err != nil {
 		t.Fatal(err)
 	}
-	if current, err := migrateCurrent(t.Context(), pgTransaction{tx}, nil); err != nil || current {
-		t.Fatalf("schema without v%d current=%v err=%v", SchemaVersion, current, err)
+	if current, err := mysqlMigrationsCurrent(t.Context(), tx, mysqlMigrations); err != nil || current {
+		t.Fatalf("schema without %s current=%v err=%v", last, current, err)
 	}
 }
 
@@ -270,11 +393,11 @@ func TestRetryDeadlockIsBounded(t *testing.T) {
 // job's task row (applyJobRoleTx). Every task writer takes the task-mutation
 // lock before the row, so the job update must take it first too.
 func TestLockOrderJobUpdateVersusTaskWrite(t *testing.T) {
-	dbURL, app := lockOrderSchema(t, "lockjob")
+	probe, dbURL, app := restLockOrderDatabase(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	jobs := openLockActorStore(t, dbURL, app("job"))
-	writer := openLockActorStore(t, dbURL, app("relane"))
+	jobs := restOpenLockActorStore(t, dbURL, app("job"))
+	writer := restOpenLockActorStore(t, dbURL, app("relane"))
 
 	task := lockOrderTask(t, jobs, TaskRefs{})
 	const jobID = "lock-order-job"
@@ -285,8 +408,9 @@ func TestLockOrderJobUpdateVersusTaskWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	blocker := lockBlocker(t, ctx, dbURL, app("blocker"))
-	if _, err := blocker.Exec(ctx, `SELECT id FROM tasks WHERE id=$1 FOR UPDATE`, task.ID); err != nil {
+	before := restDeadlocks(t, probe)
+	blocker := restLockBlocker(t, ctx, dbURL, app("blocker"))
+	if _, err := blocker.ExecContext(ctx, `SELECT id FROM tasks WHERE id=? FOR UPDATE`, task.ID); err != nil {
 		t.Fatal(err)
 	}
 	role := "worker"
@@ -294,18 +418,18 @@ func TestLockOrderJobUpdateVersusTaskWrite(t *testing.T) {
 		_, err := jobs.UpdateJob(ctx, jobID, JobUpdate{Role: &role})
 		return err
 	})
-	if !waitBlockedBy(t, ctx, jobs.pool, update, app("blocker")) {
+	if !restWaitBlockedBy(t, ctx, probe, update, app("blocker")) {
 		t.Fatalf("UpdateJob finished before the blocker released: %v", update.err)
 	}
 	relane := startLockActor(app("relane"), func() error {
 		_, _, err := writer.RelaneTask(ctx, task.ID, "lock-order-2", "lock-order-test", "lock order", true)
 		return err
 	})
-	waitBlockedBy(t, ctx, jobs.pool, relane, app("job"), app("blocker"))
-	if err := blocker.Rollback(ctx); err != nil {
+	restWaitBlockedBy(t, ctx, probe, relane, app("job"), app("blocker"))
+	if err := blocker.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	finishLockActors(t, ctx, update, relane)
+	restFinishLockActors(t, ctx, probe, before, update, relane)
 }
 
 // TestLockOrderRelationEndpointsVersusRelationWrite: a relation write locks
@@ -314,16 +438,17 @@ func TestLockOrderJobUpdateVersusTaskWrite(t *testing.T) {
 // for the other; the task-mutation lock, taken first by every relation
 // writer, makes the second wait before it locks anything.
 func TestLockOrderRelationEndpointsVersusRelationWrite(t *testing.T) {
-	dbURL, app := lockOrderSchema(t, "lockrel")
+	probe, dbURL, app := restLockOrderDatabase(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
-	related := openLockActorStore(t, dbURL, app("related"))
-	blocks := openLockActorStore(t, dbURL, app("blocks"))
+	related := restOpenLockActorStore(t, dbURL, app("related"))
+	blocks := restOpenLockActorStore(t, dbURL, app("blocks"))
 	lo := lockOrderTask(t, related, TaskRefs{})
 	hi := lockOrderTask(t, related, TaskRefs{})
 
-	blocker := lockBlocker(t, ctx, dbURL, app("blocker"))
-	if _, err := blocker.Exec(ctx, `SELECT id FROM tasks WHERE id=$1 FOR UPDATE`, hi.ID); err != nil {
+	before := restDeadlocks(t, probe)
+	blocker := restLockBlocker(t, ctx, dbURL, app("blocker"))
+	if _, err := blocker.ExecContext(ctx, `SELECT id FROM tasks WHERE id=? FOR UPDATE`, hi.ID); err != nil {
 		t.Fatal(err)
 	}
 	// related is stored lo→hi: it locks lo, then waits for hi.
@@ -331,7 +456,7 @@ func TestLockOrderRelationEndpointsVersusRelationWrite(t *testing.T) {
 		_, err := related.AddTaskRelation(ctx, hi.ID, RelationRelated, lo.ID, "lock-order-test")
 		return err
 	})
-	if !waitBlockedBy(t, ctx, related.pool, add, app("blocker")) {
+	if !restWaitBlockedBy(t, ctx, probe, add, app("blocker")) {
 		t.Fatalf("AddTaskRelation finished before the blocker released: %v", add.err)
 	}
 	// blocks is stored hi→lo: it would lock hi, then wait for lo.
@@ -339,9 +464,9 @@ func TestLockOrderRelationEndpointsVersusRelationWrite(t *testing.T) {
 		_, err := blocks.AddTaskRelation(ctx, hi.ID, RelationBlocks, lo.ID, "lock-order-test")
 		return err
 	})
-	waitBlockedBy(t, ctx, related.pool, reverse, app("related"), app("blocker"))
-	if err := blocker.Rollback(ctx); err != nil {
+	restWaitBlockedBy(t, ctx, probe, reverse, app("related"), app("blocker"))
+	if err := blocker.Rollback(); err != nil {
 		t.Fatal(err)
 	}
-	finishLockActors(t, ctx, add, reverse)
+	restFinishLockActors(t, ctx, probe, before, add, reverse)
 }
