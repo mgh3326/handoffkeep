@@ -47,10 +47,9 @@ func retentionDoc(t *testing.T, s *Store, key, kind, job string, taskID *int64) 
 }
 
 // TestPruneRetentionDeletesOnlyMergedEndedOld covers the retention contract:
-// a review/mwr-* document is deleted only when its change merged at least 30
-// days ago, a screens/* document only when its job ended that long ago, a
-// bound document is skipped and counted, other prefixes are never touched,
-// deletions are audited, and a second run deletes nothing.
+// a screens/* document is deleted only when its job ended at least 30 days
+// ago, other prefixes are never touched, deletions are audited, and a second
+// run deletes nothing.
 func TestPruneRetentionDeletesOnlyMergedEndedOld(t *testing.T) {
 	s := schemaStore(t, "doc_retention")
 	ctx := t.Context()
@@ -87,12 +86,10 @@ func TestPruneRetentionDeletesOnlyMergedEndedOld(t *testing.T) {
 	if _, err := s.pool.Exec(ctx, `INSERT INTO change_tasks(change_id, task_id, relation, created_at) VALUES($1,$2,'implements',now())`, openOld, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	// Linked to the open change through the reviewer job and to the task
-	// that also has the old merged change: kept, because only the job leg
-	// decides and the prompt's own change is still open.
+	// Its job is the open change's reviewer and its task also has the old
+	// merged change: kept.
 	openTask := retentionDoc(t, s, "review/mwr-103-ontask-p1-6", "brief", "mwr-103-ccc-p1-3", &task.ID)
-	// No reviewer job at all: kept, because there is no merged change of its
-	// own to delete it by.
+	// No job at all: kept.
 	emptyJobTask := retentionDoc(t, s, "review/mwr-101-nojob-p1-7", "brief", "", &task.ID)
 	screensOld := retentionDoc(t, s, "screens/job-old/pane.txt", "evidence", "job-old", nil)
 	retentionDoc(t, s, "screens/job-fresh/pane.txt", "evidence", "job-fresh", nil)
@@ -107,14 +104,13 @@ func TestPruneRetentionDeletesOnlyMergedEndedOld(t *testing.T) {
 	if dry.Applied || dry.Deleted != 0 {
 		t.Fatalf("dry run = %+v, want no deletes", dry)
 	}
-	// Eligible including the bound row: reviewOld, bound, screensOld,
-	// screensFallback.
-	if dry.Matched != 4 || dry.SkippedBound != 1 || dry.Bytes == 0 {
-		t.Fatalf("dry run counts = %+v, want matched 4 skipped_bound 1 bytes > 0", dry)
+	// Eligible: screensOld, screensFallback.
+	if dry.Matched != 2 || dry.SkippedBound != 0 || dry.Bytes == 0 {
+		t.Fatalf("dry run counts = %+v, want matched 2 skipped_bound 0 bytes > 0", dry)
 	}
-	// Prefix totals: 7 review + 4 screens = 11, minus 4 eligible = 7 kept.
-	if dry.KeptActive != 7 {
-		t.Fatalf("dry run kept_active = %d, want 7", dry.KeptActive)
+	// Prefix totals: 7 review + 4 screens = 11, minus 2 eligible = 9 kept.
+	if dry.KeptActive != 9 {
+		t.Fatalf("dry run kept_active = %d, want 9", dry.KeptActive)
 	}
 	for _, d := range []Document{reviewOld, screensOld, screensFallback, bound, openTask, emptyJobTask} {
 		if !docExists(t, s, d.Key) {
@@ -126,13 +122,13 @@ func TestPruneRetentionDeletesOnlyMergedEndedOld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !applied.Applied || applied.Deleted != 3 || applied.SkippedBound != 1 {
-		t.Fatalf("apply = %+v, want deleted 3 skipped_bound 1", applied)
+	if !applied.Applied || applied.Deleted != 2 || applied.SkippedBound != 0 {
+		t.Fatalf("apply = %+v, want deleted 2 skipped_bound 0", applied)
 	}
-	if applied.ReviewDeleted != 1 || applied.ScreensDeleted != 2 {
-		t.Fatalf("apply per-prefix = %+v, want review 1 screens 2", applied)
+	if applied.ReviewDeleted != 0 || applied.ScreensDeleted != 2 {
+		t.Fatalf("apply per-prefix = %+v, want review 0 screens 2", applied)
 	}
-	for _, key := range []string{reviewOld.Key, screensOld.Key, screensFallback.Key} {
+	for _, key := range []string{screensOld.Key, screensFallback.Key} {
 		if docExists(t, s, key) {
 			t.Fatalf("apply left eligible %s", key)
 		}
@@ -146,23 +142,23 @@ func TestPruneRetentionDeletesOnlyMergedEndedOld(t *testing.T) {
 	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM doc_prune_log WHERE pruned_by='tester'`).Scan(&logs); err != nil {
 		t.Fatal(err)
 	}
-	if logs != 3 {
-		t.Fatalf("audit log rows = %d, want 3", logs)
+	if logs != 2 {
+		t.Fatalf("audit log rows = %d, want 2", logs)
 	}
 	var loggedSHA string
-	if err := s.pool.QueryRow(ctx, `SELECT sha256 FROM doc_prune_log WHERE document_key=$1`, reviewOld.Key).Scan(&loggedSHA); err != nil {
+	if err := s.pool.QueryRow(ctx, `SELECT sha256 FROM doc_prune_log WHERE document_key=$1`, screensOld.Key).Scan(&loggedSHA); err != nil {
 		t.Fatal(err)
 	}
-	if loggedSHA != reviewOld.SHA256 {
-		t.Fatalf("audit sha = %s, want %s", loggedSHA, reviewOld.SHA256)
+	if loggedSHA != screensOld.SHA256 {
+		t.Fatalf("audit sha = %s, want %s", loggedSHA, screensOld.SHA256)
 	}
 
 	again, err := s.PruneRetention(ctx, cutoff, 100, true, "tester")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Deleted != 0 || again.Matched != 1 || again.SkippedBound != 1 {
-		t.Fatalf("second run = %+v, want deleted 0 matched 1 skipped_bound 1 (the bound row)", again)
+	if again.Deleted != 0 || again.Matched != 0 || again.SkippedBound != 0 {
+		t.Fatalf("second run = %+v, want deleted 0 matched 0 skipped_bound 0", again)
 	}
 }
 
@@ -211,41 +207,33 @@ func TestPruneRetentionRespectsLimit(t *testing.T) {
 	}
 }
 
-// TestPruneRetentionDryRunMatchesApplyOrder pins the selection order the two
-// medium findings disagreed on: with eligible rows in both prefixes and a
-// binding limit, the dry run must preview exactly the rows apply deletes
-// (review/mwr-* first in id order, then screens/*). The screens document is
-// created first so its id is smaller: an id-ordered dry run would preview its
-// bytes while apply deletes the review document.
-func TestPruneRetentionDryRunMatchesApplyOrder(t *testing.T) {
-	s := schemaStore(t, "doc_retention_order")
-	ctx := t.Context()
-	old := time.Now().UTC().Add(-40 * 24 * time.Hour)
-	cutoff := time.Now().UTC().Add(-30 * 24 * time.Hour)
-	change := retentionChange(t, s, "example/app", 301, "merged", &old)
-	retentionReview(t, s, change, "dddddddddddddddddddddddddddddddddddddddd", "mwr-301-ddd-p1-1")
-	retentionJob(t, s, "job-301", "completed", &old)
-	screens := retentionDoc(t, s, "screens/job-301/pane.txt", "evidence", "job-301", nil)
-	review := retentionDoc(t, s, "review/mwr-301-ddd-p1-1", "brief", "mwr-301-ddd-p1-1", nil)
-	if !(screens.ID < review.ID) {
-		t.Fatalf("test setup: screens id %d must be smaller than review id %d", screens.ID, review.ID)
-	}
-	dry, err := s.PruneRetention(ctx, cutoff, 1, false, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantBytes := int64(len("body of " + review.Key))
-	if dry.Bytes != wantBytes {
-		t.Fatalf("dry run bytes = %d, want review bytes %d (review first)", dry.Bytes, wantBytes)
-	}
-	applied, err := s.PruneRetention(ctx, cutoff, 1, true, "test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if applied.Deleted != 1 || applied.ReviewDeleted != 1 || applied.ScreensDeleted != 0 || applied.Bytes != wantBytes {
-		t.Fatalf("apply = %+v, want deleted 1 review 1 bytes %d", applied, wantBytes)
-	}
-	if docExists(t, s, review.Key) || !docExists(t, s, screens.Key) {
-		t.Fatal("apply deleted the wrong row: want the review document gone and the screens document kept")
-	}
+// TestPruneRetentionKeepsReviewDocWithReviewerJob (hk 12350): a review/mwr-*
+// document whose reviewer job id is set on a change merged long ago is not
+// deleted with the merge link off. The two screens/* documents of an ended job
+// pin what stays: the unbound one is deleted, the bound one is counted and kept.
+func TestPruneRetentionKeepsReviewDocWithReviewerJob(t *testing.T) {
+	forRetentionDialects(t, "doc_retention_reviewer_job", func(t *testing.T, s *Store) {
+		w := newMLWorld(t, s)
+		s.setRetentionMergeLinkApply(false)
+		task := w.task("reviewer-job")
+		cid := w.change("example/app", 801, "merged", w.daysAgo(40), sha40('1'), task)
+		job := "mwr-801-1111111-p1-1"
+		w.exec(`INSERT INTO reviews(change_id, reviewed_head, round, pass, lens, recorded_at, reviewer_job_id) VALUES($1,$2,2,1,'correctness',$3,$4)`,
+			`INSERT INTO reviews(change_id, reviewed_head, round, pass, lens, recorded_at, reviewer_job_id) VALUES(?,?,2,1,'correctness',?,?)`, cid, sha40('1'), w.now, job)
+		review := w.doc("review/"+job, job, &task)
+		w.endJob("job-reviewer-job", 40)
+		screen := w.doc("screens/job-reviewer-job/pane.txt", "job-reviewer-job", nil)
+		bound := w.doc("screens/job-reviewer-job/bound.txt", "job-reviewer-job", nil)
+		w.bind(bound)
+
+		dry := w.run(false)
+		if dry.Matched != 2 || dry.SkippedBound != 1 || dry.KeptActive != 1 || dry.Bytes != int64(len("body of "+screen.Key)) {
+			t.Fatalf("dry run = %+v, want matched 2 skipped_bound 1 kept_active 1 and the unbound screen's bytes", dry)
+		}
+		applied := w.run(true)
+		if applied.Deleted != 1 || applied.ScreensDeleted != 1 || applied.ReviewDeleted != 0 || applied.MergeLinkDeleted != 0 {
+			t.Fatalf("apply = %+v, want the unbound screen only", applied)
+		}
+		w.assertKeys([]string{screen.Key}, []string{review.Key, bound.Key})
+	})
 }

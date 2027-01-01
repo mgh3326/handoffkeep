@@ -958,7 +958,7 @@ func docCmd(args []string, out io.Writer) error {
 	apply := fs.Bool("apply", false, "apply changes")
 	olderThan := fs.String("older-than", "", "prune: delete documents not updated for this many days, like 30d")
 	limit := fs.Int("limit", 1000, "prune: most documents one run deletes")
-	retention := fs.Bool("retention", false, "prune: delete retention-eligible review/mwr-* and screens/* (30d after merge/end); the dry run also classifies review/mwr-, briefs/mwr- and screens/mwr- by the review job's merged change (merge_link; reports/mwr- is kept), a leg apply uses only when switched on")
+	retention := fs.Bool("retention", false, "prune: delete retention-eligible screens/* (30d after job end); the dry run also classifies review/mwr-, briefs/mwr- and screens/mwr- by the review job's merged change (merge_link; reports/mwr- is kept), a leg apply uses only when switched on")
 	dryRun := fs.Bool("dry-run", false, "prune: dry run (default without --apply)")
 	afterID := fs.Int64("after-id", 0, "list: page by id, documents with id greater than this (0 starts)")
 	if e := fs.Parse(args[1:]); e != nil {
@@ -1521,8 +1521,8 @@ func (w chatRetentionWorker) Run(ctx context.Context) {
 	}
 }
 
-// docRetentionWorker is the daily retention job for review/mwr-* and
-// screens/* (hk 5057), plus review/mwr-*, briefs/mwr-* and screens/mwr-* by
+// docRetentionWorker is the daily retention job for screens/* (hk 5057),
+// plus review/mwr-*, briefs/mwr-* and screens/mwr-* by
 // the merge link when store.DocRetentionMergeLinkApply is on (hk 6280;
 // reports/mwr-* is kept). Every run deletes at most docRetentionWorkerLimit
 // retention-eligible documents in DocRetentionBatch-sized transactions; a dry
