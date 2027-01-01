@@ -123,7 +123,44 @@ func serveYouTrackFromEnv(st *store.Store) (serveYouTrack, error) {
 	if err != nil {
 		return serveYouTrack{}, err
 	}
+	if err := logYTCommentsRefused(st); err != nil {
+		return serveYouTrack{}, err
+	}
 	return serveYouTrack{search: search, searchBackend: searchBackend, comments: comments}, nil
+}
+
+// ytCommentsRefusedLine is the yt.comments_refused startup line: comments are
+// canonical in YouTrack (authority youtrack) while HANDOFFKEEP_YT_COMMENTS_MODE
+// is off, so the protocol refuses every hk comment (catalogued as
+// yt_comment_unsendable, store.ErrYTCommentUnsendable). It is "" otherwise.
+// Only off gets the line: canary and on are not named.
+func ytCommentsRefusedLine(authority store.YTAuthoritySide, mode store.YTCommentsMode) string {
+	if authority != store.YTAuthorityYouTrack || mode != store.YTCommentsOff {
+		return ""
+	}
+	return fmt.Sprintf("yt.comments_refused authority=%s comments_mode=%s reason=%q",
+		authority, mode, "comments are refused: HANDOFFKEEP_YT_COMMENTS_MODE is off and the comments authority is youtrack")
+}
+
+// logYTCommentsRefused reads the comments authority and logs the refusal line
+// when comments would be refused at start. It logs and does not stop serve.
+// It reads the database only with the comments mode off, and not at all
+// without a store (tests start serve with a nil store).
+func logYTCommentsRefused(st *store.Store) error {
+	mode, err := ytCommentsModeFromEnv()
+	if err != nil || mode != store.YTCommentsOff || st == nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ytCommentsGetTimeout)
+	defer cancel()
+	side, err := st.YTAuthorityOf(ctx, store.YTAuthorityComments)
+	if err != nil {
+		return fmt.Errorf("read the comments authority: %w", err)
+	}
+	if line := ytCommentsRefusedLine(side, mode); line != "" {
+		log.Print(line)
+	}
+	return nil
 }
 
 // youTrackSearchFromEnv builds the YouTrack half of search. It exists only for

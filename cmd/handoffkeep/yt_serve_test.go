@@ -108,3 +108,40 @@ func TestYTCommentsCanaryStartsWithoutYouTrackSearch(t *testing.T) {
 		t.Error("serve dropped the comment worker")
 	}
 }
+
+// The refusal line appears for authority youtrack with the comments mode off,
+// and for no other pair of authority and mode.
+func TestYTCommentsRefusedLine(t *testing.T) {
+	cases := []struct {
+		name      string
+		authority store.YTAuthoritySide
+		mode      store.YTCommentsMode
+		want      bool
+	}{
+		{"youtrack with mode off", store.YTAuthorityYouTrack, store.YTCommentsOff, true},
+		{"hk with mode off", store.YTAuthorityHK, store.YTCommentsOff, false},
+		{"youtrack with mode on", store.YTAuthorityYouTrack, store.YTCommentsOn, false},
+	}
+	for _, c := range cases {
+		line := ytCommentsRefusedLine(c.authority, c.mode)
+		if got := line != ""; got != c.want {
+			t.Errorf("%s: line %q, want a line %v", c.name, line, c.want)
+		}
+		if c.want && (!strings.HasPrefix(line, "yt.comments_refused ") || !strings.Contains(line, "HANDOFFKEEP_YT_COMMENTS_MODE") || !strings.Contains(line, "comments authority is youtrack")) {
+			t.Errorf("%s: line %q does not name the two settings", c.name, line)
+		}
+	}
+}
+
+// Without a store (serve's tests start with none) the check reads nothing and
+// logs nothing.
+func TestLogYTCommentsRefusedWithoutStore(t *testing.T) {
+	serveEnv(t, "", "", "")
+	buf := captureStdLog(t)
+	if err := logYTCommentsRefused(nil); err != nil {
+		t.Fatal(err)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("logged %q with no store", buf.String())
+	}
+}

@@ -64,6 +64,15 @@ func (s *Store) ytFieldsNow() (YTFieldsMode, string) {
 	return YTFieldsOn, g.tenant
 }
 
+// YTTaskFieldsOn reports whether the task-fields gate is on in this process.
+// It is the mode that carries a task's state, priority and lane changes to its
+// YouTrack issue (ytFieldsHandler); with it off a task_update reaches YouTrack
+// with no push, so its answer does not say sync_pending.
+func (s *Store) YTTaskFieldsOn() bool {
+	m, _ := s.ytFieldsNow()
+	return m == YTFieldsOn
+}
+
 func init() {
 	registerYTKindGate(ytwrite.KindIssueFields, ytFieldsGateSQL)
 	registerYTFeedStoreConsumer(ytFieldsConsumer, []string{"task"}, ytFieldsHandler)

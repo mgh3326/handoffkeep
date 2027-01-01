@@ -167,6 +167,66 @@ func TestTaskUpdateRevisionReplayAndAuthor(t *testing.T) {
 	}
 }
 
+// youtrack_sync is sync_pending for a change to a task with an issue only while
+// the task-fields mode is on, the mode that carries the change to YouTrack.
+// With every mode off the answer is the one a task without an issue gets.
+func TestTaskUpdateYouTrackSyncFollowsFieldsMode(t *testing.T) {
+	st := newOperatorStore(t)
+	ctx := context.Background()
+	task := newOperatorTask(t, st, "task update sync fixture")
+	if _, err := st.UpsertYouTrackMirror(ctx, store.YouTrackMirrorInput{
+		TaskID: task.ID, IssueID: "yt-sync-1", DisplayRef: "HK-SYNC-1",
+		URL: "https://youtrack.example/issue/HK-SYNC-1", Tenant: "test", Role: "mirror",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	session := writesSession(t, st)
+	update := func(key string, priority int) string {
+		t.Helper()
+		x, found, err := st.GetTask(ctx, task.ID)
+		if err != nil || !found {
+			t.Fatalf("read task: found=%v err=%v", found, err)
+		}
+		out := callTool[mcpTaskUpdateOut](t, session, "task_update", map[string]any{
+			"id": task.ID, "expected_updated_at": x.UpdatedAt.UTC().Format(time.RFC3339Nano),
+			"idempotency_key": key, "priority": priority,
+		})
+		if len(out.Changed) != 1 {
+			t.Fatalf("update %s changed %v, want priority", key, out.Changed)
+		}
+		return out.YouTrackSync
+	}
+
+	if got := update("sync-off", 1); got != "applied" {
+		t.Fatalf("all modes off: youtrack_sync=%q, want applied", got)
+	}
+	st.SetYTFieldsMode(store.YTFieldsOn, "test")
+	if got := update("sync-on", 2); got != "sync_pending" {
+		t.Fatalf("fields mode on: youtrack_sync=%q, want sync_pending", got)
+	}
+	st.SetYTFieldsMode(store.YTFieldsOff, "")
+	if got := update("sync-off-again", 3); got != "applied" {
+		t.Fatalf("fields mode off again: youtrack_sync=%q, want applied", got)
+	}
+}
+
+func TestYouTrackSyncStatusNeedsACarriedChange(t *testing.T) {
+	for _, c := range []struct {
+		carried bool
+		changed int
+		want    string
+	}{
+		{true, 1, "sync_pending"},
+		{false, 1, "applied"},
+		{true, 0, "applied"},
+		{false, 0, "applied"},
+	} {
+		if got := youTrackSyncStatus(c.carried, c.changed); got != c.want {
+			t.Errorf("carried=%v changed=%d: %q, want %q", c.carried, c.changed, got, c.want)
+		}
+	}
+}
+
 func TestTaskUpdateRefusesIncompleteInput(t *testing.T) {
 	st := newOperatorStore(t)
 	task := newOperatorTask(t, st, "task update refusal fixture")
