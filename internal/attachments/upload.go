@@ -174,7 +174,7 @@ func (m *Manager) CompleteUpload(ctx context.Context, client, uploadID string) (
 		row.Status = store.AttachmentUploadPending
 	}
 	if !now.Before(row.ExpiresAt) {
-		changed, err := m.finishUpload(ctx, row, store.AttachmentUploadPending, store.AttachmentUploadRefused, "upload_expired", now)
+		changed, err := m.finishUpload(ctx, row, store.AttachmentUploadPending, store.AttachmentUploadRefused, store.AttachmentUploadReasonExpired, now)
 		if err != nil {
 			return store.Attachment{}, false, err
 		}
