@@ -11,7 +11,7 @@ import (
 )
 
 // Dialect-neutral cases of the task spawn records (hk 5074, porter A5): they run
-// on PostgreSQL in TestTasksAreaPostgres and on MySQL in TestMySQLTasksArea and
+// on PostgreSQL and on MySQL in the tasks-area tests and
 // use only public store methods.
 
 func init() {

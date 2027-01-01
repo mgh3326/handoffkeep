@@ -8,7 +8,7 @@ import (
 // hk 10088: the board's set=open/set=closed partition. closed keeps a task in
 // a settled state that does not await a decision; open keeps every other
 // task, so a merged task still awaiting a decision is open. The cases run on
-// PostgreSQL in TestTasksAreaPostgres and on MySQL in TestMySQLTasksArea.
+// PostgreSQL and on MySQL in the tasks-area tests.
 
 func init() {
 	registerTaskAreaCase("tasks/set-filter", caseTaskSetFilter)

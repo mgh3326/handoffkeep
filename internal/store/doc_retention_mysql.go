@@ -9,23 +9,16 @@ import (
 )
 
 // MySQL leg of document retention (hk 5057). Same predicates as
-// doc_retention.go: review/mwr-* by merged change, screens/* by ended job,
-// the merge link of doc_retention_merge.go when it is on, only unbound
-// documents, audit row per deletion in the same transaction.
+// doc_retention.go: screens/* by ended job, the merge link of
+// doc_retention_merge.go when it is on, only unbound documents, audit row per deletion in the same transaction.
 func (s *Store) mysqlPruneRetention(ctx context.Context, res DocRetentionResult, cutoff time.Time) (DocRetentionResult, error) {
 	mwrLo, mwrHi := keyPrefixBounds(DocRetentionMwrPrefix)
 	scrLo, scrHi := keyPrefixBounds(DocRetentionScreensPrefix)
 	cut := cutoff.UTC()
 	countEligible := `SELECT COUNT(*),COUNT(b.document_id) FROM documents d LEFT JOIN yt_article_bindings b ON b.document_id=d.id WHERE d.` + "`key`" + `>=? AND d.` + "`key`" + `<? %s`
-	var mwrMatched, mwrBound, scrMatched, scrBound int64
-	if err := s.db().QueryRow(ctx, fmt.Sprintf(countEligible, mysqlReviewEligible), mwrLo, mwrHi, cut).Scan(&mwrMatched, &mwrBound); err != nil {
+	if err := s.db().QueryRow(ctx, fmt.Sprintf(countEligible, mysqlScreensEligible), scrLo, scrHi, cut).Scan(&res.Matched, &res.SkippedBound); err != nil {
 		return res, err
 	}
-	if err := s.db().QueryRow(ctx, fmt.Sprintf(countEligible, mysqlScreensEligible), scrLo, scrHi, cut).Scan(&scrMatched, &scrBound); err != nil {
-		return res, err
-	}
-	res.Matched = mwrMatched + scrMatched
-	res.SkippedBound = mwrBound + scrBound
 	var mwrTotal, scrTotal int64
 	if err := s.db().QueryRow(ctx, "SELECT COUNT(*) FROM documents d WHERE d.`key`>=? AND d.`key`<?", mwrLo, mwrHi).Scan(&mwrTotal); err != nil {
 		return res, err
@@ -35,36 +28,20 @@ func (s *Store) mysqlPruneRetention(ctx context.Context, res DocRetentionResult,
 	}
 	res.KeptActive = mwrTotal + scrTotal - res.Matched
 	if !res.Applied {
-		// Same selection order as the apply batches: review/mwr-* rows
-		// first, then screens/* rows, capped at limit.
-		drySizes := func(lo, hi, eligible string, want int) (int, error) {
-			if want <= 0 {
-				return 0, nil
-			}
-			rows, e := s.db().Query(ctx, fmt.Sprintf(`SELECT OCTET_LENGTH(d.body) FROM documents d WHERE d.`+"`key`"+`>=? AND d.`+"`key`"+`<? AND NOT EXISTS (SELECT 1 FROM yt_article_bindings b WHERE b.document_id=d.id) %s ORDER BY d.id LIMIT ?`, eligible), lo, hi, cut, want)
-			if e != nil {
-				return 0, e
-			}
-			defer rows.Close()
-			n := 0
-			for rows.Next() {
-				var size int64
-				if e = rows.Scan(&size); e != nil {
-					return 0, e
-				}
-				res.Bytes += size
-				n++
-			}
-			return n, rows.Err()
-		}
-		nReview, e := drySizes(mwrLo, mwrHi, mysqlReviewEligible, res.Limit)
+		// Same id order and cap as the apply batches' screens leg.
+		rows, e := s.db().Query(ctx, fmt.Sprintf(`SELECT OCTET_LENGTH(d.body) FROM documents d WHERE d.`+"`key`"+`>=? AND d.`+"`key`"+`<? AND NOT EXISTS (SELECT 1 FROM yt_article_bindings b WHERE b.document_id=d.id) %s ORDER BY d.id LIMIT ?`, mysqlScreensEligible), scrLo, scrHi, cut, res.Limit)
 		if e != nil {
 			return res, e
 		}
-		if _, e = drySizes(scrLo, scrHi, mysqlScreensEligible, res.Limit-nReview); e != nil {
-			return res, e
+		defer rows.Close()
+		for rows.Next() {
+			var size int64
+			if e = rows.Scan(&size); e != nil {
+				return res, e
+			}
+			res.Bytes += size
 		}
-		return res, nil
+		return res, rows.Err()
 	}
 	for res.Deleted < int64(res.Limit) {
 		var n int
@@ -83,18 +60,12 @@ func (s *Store) mysqlPruneRetention(ctx context.Context, res DocRetentionResult,
 	return res, nil
 }
 
-// mysqlReviewEligible mirrors docRetentionReviewEligible: the merged change at
-// or before the cutoff, linked only through the reviewer's job id. No task
-// leg: ANY merged change on the document's task must not delete another
-// change's prompt.
-const mysqlReviewEligible = `AND EXISTS (SELECT 1 FROM reviews r JOIN changes c ON c.id=r.change_id WHERE r.reviewer_job_id=d.job AND d.job<>'' AND c.state='merged' AND c.merged_at IS NOT NULL AND c.merged_at<=?)`
-
 const mysqlScreensEligible = `AND EXISTS (SELECT 1 FROM jobs j WHERE (j.job_id=d.job OR j.job_id=SUBSTRING_INDEX(SUBSTRING_INDEX(d.` + "`key`" + `,'/',2),'/',-1)) AND j.ended_at IS NOT NULL AND j.ended_at<=?)`
 
 // mysqlRetentionBatch deletes up to batch retention-eligible documents
-// (review first, then screens, then whole merge-link jobs while they fit when
-// the leg is on) in one transaction with one audit row each, carrying the
-// document's job and task_id.
+// (screens first, then whole merge-link jobs while they fit when the leg is
+// on) in one transaction with one audit row each, carrying the document's
+// job and task_id.
 func (s *Store) mysqlRetentionBatch(ctx context.Context, cutoff time.Time, batch int, prunedBy string, res *DocRetentionResult) (int, error) {
 	// The merge leg's pick runs before the transaction: every statement in
 	// it before the recheck is a locking read, so the recheck is its first
@@ -109,10 +80,8 @@ func (s *Store) mysqlRetentionBatch(ctx context.Context, cutoff time.Time, batch
 	}
 	defer release()
 	defer tx.Rollback(ctx)
-	mwrLo, mwrHi := keyPrefixBounds(DocRetentionMwrPrefix)
 	scrLo, scrHi := keyPrefixBounds(DocRetentionScreensPrefix)
 	candidate := `SELECT d.id,d.` + "`key`" + `,d.sha256,OCTET_LENGTH(d.body),d.job,d.task_id FROM documents d WHERE d.` + "`key`" + `>=? AND d.` + "`key`" + `<? AND NOT EXISTS (SELECT 1 FROM yt_article_bindings b WHERE b.document_id=d.id) %s ORDER BY d.id LIMIT ?`
-	var picked []retentionRow
 	scan := func(rs rows) ([]retentionRow, error) {
 		defer rs.Close()
 		var out []retentionRow
@@ -125,28 +94,15 @@ func (s *Store) mysqlRetentionBatch(ctx context.Context, cutoff time.Time, batch
 		}
 		return out, rs.Err()
 	}
-	collect := func(lo, hi, eligible string, want int) error {
-		if want <= 0 {
-			return nil
-		}
-		rows, err := tx.Query(ctx, fmt.Sprintf(candidate, eligible)+` FOR UPDATE`, lo, hi, cutoff, want)
-		if err != nil {
-			return err
-		}
-		got, err := scan(rows)
-		picked = append(picked, got...)
-		return err
+	screens, err := tx.Query(ctx, fmt.Sprintf(candidate, mysqlScreensEligible)+` FOR UPDATE`, scrLo, scrHi, cutoff, batch)
+	if err != nil {
+		return 0, err
 	}
-	if e = collect(mwrLo, mwrHi, mysqlReviewEligible, batch); e != nil {
-		return 0, e
+	picked, err := scan(screens)
+	if err != nil {
+		return 0, err
 	}
-	nReview := len(picked)
-	if len(picked) < batch {
-		if e = collect(scrLo, scrHi, mysqlScreensEligible, batch-len(picked)); e != nil {
-			return 0, e
-		}
-	}
-	nScreens := len(picked) - nReview
+	nScreens := len(picked)
 	var admittedJobs, skippedJobs []string
 	if len(picked) < batch && len(merge.ids) > 0 {
 		// The merge leg (hk 6280): lock the picked rows, then classify them
@@ -185,7 +141,7 @@ func (s *Store) mysqlRetentionBatch(ctx context.Context, cutoff time.Time, batch
 			picked = append(picked, admitted...)
 		}
 	}
-	nMerge := len(picked) - nReview - nScreens
+	nMerge := len(picked) - nScreens
 	if len(picked) == 0 {
 		res.noteMergeSkips(nil, skippedJobs)
 		return 0, nil
@@ -224,7 +180,6 @@ func (s *Store) mysqlRetentionBatch(ctx context.Context, cutoff time.Time, batch
 	}
 	res.Deleted += int64(len(ids))
 	res.Bytes += size
-	res.ReviewDeleted += int64(nReview)
 	res.ScreensDeleted += int64(nScreens)
 	res.MergeLinkDeleted += int64(nMerge)
 	res.noteMergeSkips(admittedJobs, skippedJobs)
