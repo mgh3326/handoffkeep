@@ -13,14 +13,13 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 const changeTestSHA = "1111111111111111111111111111111111111111"
 
 func changesServer(t *testing.T) (*httptest.Server, *store.Store) {
 	t.Helper()
-	_, dbURL := testdb.Schema(t, "changes_api")
+	dbURL := databases.Database(t)
 	st, err := store.Open(context.Background(), dbURL)
 	if err != nil {
 		t.Fatal(err)

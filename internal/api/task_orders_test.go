@@ -8,12 +8,11 @@ import (
 	"testing"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func orderAPIServer(t *testing.T) (*httptest.Server, *store.Store) {
 	t.Helper()
-	_, dbURL := testdb.Schema(t, "task_orders_api")
+	dbURL := databases.Database(t)
 	st, err := store.Open(context.Background(), dbURL)
 	if err != nil {
 		t.Fatal(err)

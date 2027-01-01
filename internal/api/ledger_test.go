@@ -2,35 +2,29 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
-// ledgerAPIServer is a server on a throwaway schema, with a pool on the same
-// schema for moving the feed's reset boundary.
-func ledgerAPIServer(t *testing.T) (*httptest.Server, *store.Store, *pgxpool.Pool) {
+// ledgerAPIServer is a server on a leased database, with a raw connection for
+// moving the feed's reset boundary.
+func ledgerAPIServer(t *testing.T) (*httptest.Server, *store.Store, *sql.DB) {
 	t.Helper()
 	ctx := context.Background()
-	_, dbURL := testdb.Schema(t, "ledger_api")
+	dbURL := databases.Database(t)
 	st, err := store.Open(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(st.Close)
-	pool, err := pgxpool.New(ctx, dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
 	h := httptest.NewServer(Server{Service: Service{Store: st}, Tokens: Tokens{"tester": "tok"}}.Handler())
 	t.Cleanup(h.Close)
-	return h, st, pool
+	return h, st, apiSQL(t, dbURL)
 }
 
 func TestLedgerAPI(t *testing.T) {
@@ -101,7 +95,7 @@ func TestLedgerAPI(t *testing.T) {
 
 	// A cursor past the reset boundary answers 410 as the feed does.
 	newTask("third")
-	if _, err := pool.Exec(ctx, `UPDATE sync_state SET pruned_through=max_sync_id WHERE singleton`); err != nil {
+	if _, err := pool.ExecContext(ctx, `UPDATE sync_state SET pruned_through=max_sync_id WHERE singleton`); err != nil {
 		t.Fatal(err)
 	}
 	var reset map[string]any
