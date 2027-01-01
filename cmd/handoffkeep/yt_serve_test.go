@@ -141,9 +141,7 @@ func TestYTCommentsRefusedLine(t *testing.T) {
 func TestLogYTCommentsRefusedWithoutStore(t *testing.T) {
 	serveEnv(t, "", "", "")
 	buf := captureStdLog(t)
-	if err := logYTCommentsRefused(nil); err != nil {
-		t.Fatal(err)
-	}
+	logYTCommentsRefused(nil)
 	if buf.Len() != 0 {
 		t.Errorf("logged %q with no store", buf.String())
 	}
@@ -176,18 +174,14 @@ func TestLogYTCommentsRefusedReadsAuthority(t *testing.T) {
 
 	setAuthority("youtrack")
 	buf := captureStdLog(t)
-	if err := logYTCommentsRefused(st); err != nil {
-		t.Fatal(err)
-	}
+	logYTCommentsRefused(st)
 	if n := strings.Count(buf.String(), line); n != 1 {
 		t.Errorf("youtrack authority: %d refusal lines, want 1: %q", n, buf.String())
 	}
 
 	setAuthority("hk")
 	buf = captureStdLog(t)
-	if err := logYTCommentsRefused(st); err != nil {
-		t.Fatal(err)
-	}
+	logYTCommentsRefused(st)
 	if buf.Len() != 0 {
 		t.Errorf("hk authority logged %q", buf.String())
 	}

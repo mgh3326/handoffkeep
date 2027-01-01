@@ -123,9 +123,7 @@ func serveYouTrackFromEnv(st *store.Store) (serveYouTrack, error) {
 	if err != nil {
 		return serveYouTrack{}, err
 	}
-	if err := logYTCommentsRefused(st); err != nil {
-		return serveYouTrack{}, err
-	}
+	logYTCommentsRefused(st)
 	return serveYouTrack{search: search, searchBackend: searchBackend, comments: comments}, nil
 }
 
@@ -143,24 +141,26 @@ func ytCommentsRefusedLine(authority store.YTAuthoritySide, mode store.YTComment
 }
 
 // logYTCommentsRefused reads the comments authority and logs the refusal line
-// when comments would be refused at start. It logs and does not stop serve.
-// It reads the database only with the comments mode off, and not at all
-// without a store (tests start serve with a nil store).
-func logYTCommentsRefused(st *store.Store) error {
+// when comments would be refused at start. It never stops serve: a failed read
+// logs yt.comments_refused_failed and the start goes on. It reads the database
+// only with the comments mode off, and not at all without a store (tests start
+// serve with a nil store). An invalid comments mode is refused by
+// ytCommentsWorkerFromEnv before this runs.
+func logYTCommentsRefused(st *store.Store) {
 	mode, err := ytCommentsModeFromEnv()
 	if err != nil || mode != store.YTCommentsOff || st == nil {
-		return err
+		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ytCommentsGetTimeout)
 	defer cancel()
 	side, err := st.YTAuthorityOf(ctx, store.YTAuthorityComments)
 	if err != nil {
-		return fmt.Errorf("read the comments authority: %w", err)
+		log.Printf("yt.comments_refused_failed err=%q", err.Error())
+		return
 	}
 	if line := ytCommentsRefusedLine(side, mode); line != "" {
 		log.Print(line)
 	}
-	return nil
 }
 
 // youTrackSearchFromEnv builds the YouTrack half of search. It exists only for

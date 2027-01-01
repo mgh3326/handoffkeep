@@ -110,6 +110,10 @@ func (o operatorTools) taskUpdate(ctx context.Context, _ *gmcp.CallToolRequest, 
 		return nil, nil, err
 	}
 	mirror, mirrored := mirrors[taskID]
+	carried, err := o.service.Store.YTTaskFieldsCarried(ctx, taskID)
+	if err != nil {
+		return nil, nil, err
+	}
 	out := map[string]any{
 		"task":          taskSummaryOf(result.Task, mirror, mirrored),
 		"changed":       result.Changed,
@@ -123,17 +127,17 @@ func (o operatorTools) taskUpdate(ctx context.Context, _ *gmcp.CallToolRequest, 
 		"client_source": clientSourceText,
 		// The hk write is committed. sync_pending means the YouTrack copy is
 		// queued, not confirmed.
-		"youtrack_sync": youTrackSyncStatus(mirrored && o.service.Store.YTTaskFieldsOn(), len(result.Changed)),
+		"youtrack_sync": youTrackSyncStatus(carried, len(result.Changed)),
 	}
 	return jsonResult(out)
 }
 
 // youTrackSyncStatus names the YouTrack state of a write: applied when there is
 // nothing to push, sync_pending when a change is queued for YouTrack. carried
-// says the change reaches YouTrack in this server: the task has an issue and
-// the task-fields mode is on (store.YTTaskFieldsOn), the mode that prepares
-// the issue's field update. sync_failed is not reported here yet: this path
-// does not read the outbox's per-task outcome.
+// says the change reaches YouTrack in this server: the task-fields mode is on
+// and the task is bound to its issue (store.YTTaskFieldsCarried). sync_failed
+// is not reported here yet: this path does not read the outbox's per-task
+// outcome.
 func youTrackSyncStatus(carried bool, changed int) string {
 	if !carried || changed == 0 {
 		return "applied"

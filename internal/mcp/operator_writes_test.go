@@ -167,11 +167,12 @@ func TestTaskUpdateRevisionReplayAndAuthor(t *testing.T) {
 	}
 }
 
-// youtrack_sync is sync_pending for a change to a task with an issue only while
-// the task-fields mode is on, the mode that carries the change to YouTrack.
-// With every mode off the answer is the one a task without an issue gets.
+// youtrack_sync is sync_pending for a change only when the change reaches the
+// task's YouTrack issue: the task-fields mode is on and the task is bound. A
+// mirror row alone does not carry it; with every mode off the answer is the
+// one a task without an issue gets.
 func TestTaskUpdateYouTrackSyncFollowsFieldsMode(t *testing.T) {
-	st := newOperatorStore(t)
+	st, pool := newOperatorStoreWithPool(t)
 	ctx := context.Background()
 	task := newOperatorTask(t, st, "task update sync fixture")
 	if _, err := st.UpsertYouTrackMirror(ctx, store.YouTrackMirrorInput{
@@ -197,15 +198,22 @@ func TestTaskUpdateYouTrackSyncFollowsFieldsMode(t *testing.T) {
 		return out.YouTrackSync
 	}
 
-	if got := update("sync-off", 1); got != "applied" {
-		t.Fatalf("all modes off: youtrack_sync=%q, want applied", got)
+	if got := update("mirror-all-off", 1); got != "applied" {
+		t.Fatalf("all modes off, mirror only: youtrack_sync=%q, want applied", got)
 	}
 	st.SetYTFieldsMode(store.YTFieldsOn, "test")
-	if got := update("sync-on", 2); got != "sync_pending" {
-		t.Fatalf("fields mode on: youtrack_sync=%q, want sync_pending", got)
+	if got := update("mirror-unbound", 2); got != "applied" {
+		t.Fatalf("fields mode on, mirror without binding: youtrack_sync=%q, want applied", got)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO yt_task_bindings(task_id, tenant, issue_id, bound_by, bound_at)
+		VALUES ($1, 'test', 'yt-sync-1', 'test', now())`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := update("bound-on", 3); got != "sync_pending" {
+		t.Fatalf("fields mode on, bound: youtrack_sync=%q, want sync_pending", got)
 	}
 	st.SetYTFieldsMode(store.YTFieldsOff, "")
-	if got := update("sync-off-again", 3); got != "applied" {
+	if got := update("bound-off", 4); got != "applied" {
 		t.Fatalf("fields mode off again: youtrack_sync=%q, want applied", got)
 	}
 }
