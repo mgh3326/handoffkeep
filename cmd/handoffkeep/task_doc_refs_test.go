@@ -100,7 +100,8 @@ func TestDotsRequestDocsFlag(t *testing.T) {
 	if err := run(args, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 1 || calls[0].path != "/v1/dots/requests" {
+	// The second call reads the lane's results with no recorded use.
+	if len(calls) != 2 || calls[0].path != "/v1/dots/requests" {
 		t.Fatalf("calls = %+v, want one POST to /v1/dots/requests", calls)
 	}
 	if got := calls[0].body["docs"]; !reflect.DeepEqual(got, []any{"tbls/a/doc", "tbls/b/schema.json"}) {

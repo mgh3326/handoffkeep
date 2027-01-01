@@ -57,6 +57,7 @@ type Service struct {
 type DotsResultStore interface {
 	ListDotsResults(ctx context.Context, taskID int64, issue string, limit int) ([]store.DotsResult, error)
 	SetDotsAdoption(ctx context.Context, id int64, by string, in store.DotsAdoptionInput) (store.DotsResult, bool, error)
+	ListDotsResultsWithoutUse(ctx context.Context, lane string) ([]store.DotsResultUse, error)
 }
 
 func (s Service) dotsResults() DotsResultStore {

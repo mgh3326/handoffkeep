@@ -67,6 +67,19 @@ func (c Client) ListDotsResults(ctx context.Context, taskID int64, issue string)
 	return out.Results, nil
 }
 
+// ListDotsResultsWithoutUse lists one requester lane's recent results that
+// have no recorded use.
+func (c Client) ListDotsResultsWithoutUse(ctx context.Context, lane string) ([]store.DotsResultUse, error) {
+	var out struct {
+		Results []store.DotsResultUse `json:"results"`
+	}
+	err := c.call(ctx, "GET", "/v1/dots/results?"+url.Values{"without_use_lane": {lane}}.Encode(), nil, &out)
+	if err != nil {
+		return nil, unsupportedRoute(err, "dots_results_unsupported", "the dots results route")
+	}
+	return out.Results, nil
+}
+
 // SetDotsAdoption records what became of a dots result.
 func (c Client) SetDotsAdoption(ctx context.Context, id int64, in store.DotsAdoptionInput) (DotsAdoptionResult, error) {
 	var out DotsAdoptionResult
