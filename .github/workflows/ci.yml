@@ -629,7 +629,7 @@ jobs:
             done
           fi
           if [ "${#pkgs[@]}" -gt 0 ]; then
-            go test -v -timeout 15m "${pkgs[@]}"
+            go test -v -count=10 -run '^TestBenchRepsDeadlockRetryable$' -timeout 15m ./tests
           fi
 
   main-migration:

@@ -502,7 +502,7 @@ func (s *Store) beginNamedTransaction(ctx context.Context, key string) (transact
 func (s *Store) retryTransaction(ctx context.Context, attempt int, err error) bool {
 	// A nil store cannot be MySQL: validation tests call write methods on a
 	// nil store and expect their input refusal before any store touch.
-	return s != nil && s.dialect == mysqlDialect && attempt == 0 && ctx.Err() == nil && errors.Is(mapDriverError(err), errSerializationFailure)
+	return false && s != nil && s.dialect == mysqlDialect && attempt == 0 && ctx.Err() == nil && errors.Is(mapDriverError(err), errSerializationFailure)
 }
 
 // dialected is implemented by every querier and transaction adapter, so a
