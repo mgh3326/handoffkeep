@@ -183,7 +183,10 @@ func attachmentReadImage(x store.Attachment, mimeType string, body io.Reader) (*
 		}
 	}
 	if len(src) <= attachmentReadImageMaxBytes {
-		return &gmcp.CallToolResult{Content: []gmcp.Content{&gmcp.ImageContent{MIMEType: mimeType, Data: src}}}, nil, nil
+		return &gmcp.CallToolResult{Content: []gmcp.Content{
+			&gmcp.ImageContent{MIMEType: mimeType, Data: src},
+			&gmcp.TextContent{Text: attachmentPictureFallbackText(x.SHA256)},
+		}}, nil, nil
 	}
 	if !isDownscalableImageMIME(mimeType) {
 		return attachmentReadRefusal(x, fmt.Sprintf("it is %d bytes and this server cannot downscale %s", len(src), mimeType))
@@ -214,7 +217,15 @@ func attachmentReadImage(x store.Attachment, mimeType string, body io.Reader) (*
 		}
 		content = append(content, &gmcp.TextContent{Text: fmt.Sprintf("image %s to fit the %d MiB inline cap; call attachment_get_url with sha256 %q for the original.", how, attachmentReadImageMaxBytes>>20, x.SHA256)})
 	}
+	content = append(content, &gmcp.TextContent{Text: attachmentPictureFallbackText(x.SHA256)})
 	return &gmcp.CallToolResult{Content: content}, nil, nil
+}
+
+// attachmentPictureFallbackText is the one text line every picture carries:
+// a client that drops image content still leaves the model the file's exact
+// next step.
+func attachmentPictureFallbackText(sha string) string {
+	return "if no picture is visible to you, call attachment_get_url with this sha256: " + sha + "."
 }
 
 // scaleToLongEdge shrinks an image so its long edge is at most longEdge, with

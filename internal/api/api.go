@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/attachments"
+	"github.com/mgh3326/handoffkeep/internal/filelink"
 	"github.com/mgh3326/handoffkeep/internal/guard"
 	"github.com/mgh3326/handoffkeep/internal/store"
 	"github.com/mgh3326/handoffkeep/internal/telemetry"
@@ -32,6 +33,9 @@ import (
 type Service struct {
 	Store       *store.Store
 	Attachments *attachments.Manager
+	// FileLinks is the serve process's in-memory short-link table. Nil keeps
+	// attachment_get_url on the object-store URL and leaves /f/ unregistered.
+	FileLinks *filelink.Links
 	// Dots backs the /v1/dots/results routes; nil uses Store.
 	Dots DotsResultStore
 	// ArchiveLinks backs the /v1/attachments/archive-links routes; nil uses
@@ -291,6 +295,39 @@ func (s Service) AttachmentURL(ctx context.Context, sha string) (string, error) 
 		return "", attachments.ErrDisabled
 	}
 	return s.Attachments.Presign(ctx, sha)
+}
+
+// FileLinksEnabled reports whether this serve process mints short download
+// links. /v1 intentionally keeps AttachmentURL's object-store answer either
+// way; the MCP tool uses AttachmentToolURL.
+func (s Service) FileLinksEnabled() bool {
+	return s.FileLinks != nil
+}
+
+// AttachmentToolURL is attachment_get_url's URL. With short links configured
+// it validates the row, then mints an in-memory link; a full table falls back
+// to the ordinary object-store URL, exactly as the attachment contract says.
+// The boolean says whether url is a short link.
+func (s Service) AttachmentToolURL(ctx context.Context, sha string) (string, bool, error) {
+	if s.Attachments == nil {
+		return "", false, attachments.ErrDisabled
+	}
+	if s.FileLinks == nil {
+		u, err := s.AttachmentURL(ctx, sha)
+		return u, false, err
+	}
+	if _, err := s.Attachments.Attachment(ctx, sha); err != nil {
+		return "", false, err
+	}
+	u, short, err := s.FileLinks.Create(sha)
+	if err != nil {
+		return "", false, err
+	}
+	if !short {
+		u, err = s.AttachmentURL(ctx, sha)
+		return u, false, err
+	}
+	return u, true, nil
 }
 
 // AttachmentArchiveCandidates pages the blobs the archiver may copy out. It

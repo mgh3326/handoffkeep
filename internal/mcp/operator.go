@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -150,8 +151,21 @@ func destructiveWriteAnnotations() *gmcp.ToolAnnotations {
 	return &gmcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &yes}
 }
 
+// marshalToolJSON is the JSON form every MCP tool text uses. The encoder is
+// the one place HTML escaping is controlled: a URL or text value keeps its
+// &, < and > characters instead of their \u0026-style JSON escapes.
+func marshalToolJSON(v any) ([]byte, error) {
+	var b bytes.Buffer
+	encoder := json.NewEncoder(&b)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
+}
+
 func jsonResult(v any) (*gmcp.CallToolResult, any, error) {
-	b, err := json.Marshal(v)
+	b, err := marshalToolJSON(v)
 	if err != nil {
 		return nil, nil, err
 	}

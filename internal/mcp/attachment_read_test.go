@@ -149,8 +149,11 @@ func TestAttachmentReadReturnsSmallPNGAsImageContent(t *testing.T) {
 	if img.MIMEType != "image/png" || !bytes.Equal(img.Data, body) {
 		t.Fatalf("image content mime=%q bytes=%d, want image/png and the stored %d bytes", img.MIMEType, len(img.Data), len(body))
 	}
-	if len(res.Content) != 1 {
-		t.Fatalf("a small image should be one image block, got %d blocks", len(res.Content))
+	if len(res.Content) != 2 {
+		t.Fatalf("a small image should be image plus fallback text, got %d blocks", len(res.Content))
+	}
+	if !strings.Contains(resultText(res), "if no picture is visible to you, call attachment_get_url with this sha256: "+put["sha256"].(string)) {
+		t.Fatalf("small image fallback line missing: %q", resultText(res))
 	}
 }
 
@@ -185,6 +188,9 @@ func TestAttachmentReadDownscalesALargePNG(t *testing.T) {
 	note := resultText(res)
 	if !strings.Contains(note, "downscaled from 6000x1600") || !strings.Contains(note, "attachment_get_url") {
 		t.Fatalf("downscale note %q does not state the original size and the URL tool", note)
+	}
+	if !strings.Contains(note, "if no picture is visible to you, call attachment_get_url with this sha256: "+put["sha256"].(string)) {
+		t.Fatalf("downscaled image fallback line missing: %q", note)
 	}
 }
 

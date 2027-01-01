@@ -39,11 +39,7 @@ func attachmentDisposition(r *http.Request, attachment store.Attachment) string 
 			kind = "inline"
 		}
 	}
-	disposition := mime.FormatMediaType(kind, map[string]string{"filename": attachment.OriginalName})
-	if disposition == "" {
-		disposition = kind + "; filename*=UTF-8''" + url.PathEscape(attachment.OriginalName)
-	}
-	return disposition
+	return attachments.FormatDisposition(kind, attachment.OriginalName)
 }
 
 func (h *Handler) fileDownload(w http.ResponseWriter, r *http.Request, email, sha string) {
