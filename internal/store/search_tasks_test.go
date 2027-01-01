@@ -279,25 +279,30 @@ func TestSearchTasksWildcardLiteral(t *testing.T) {
 		s    *Store
 	}{{"default sql_mode", s}, {"NO_BACKSLASH_ESCAPES", noBackslash}} {
 		t.Run(mode.name, func(t *testing.T) {
+			// With no lane filter and with one: the database holds this test's
+			// tasks only, so both return the same tasks.
+			filter := ""
 			search := func(q string) []SearchResult {
 				t.Helper()
-				hits, err := mode.s.Search(ctx, q, "tasks", lane, 20)
+				hits, err := mode.s.Search(ctx, q, "tasks", filter, 20)
 				if err != nil {
-					t.Fatalf("search %q: %v", q, err)
+					t.Fatalf("search %q lane=%q: %v", q, filter, err)
 				}
 				return hits
 			}
-			// "_" is a literal underscore: the title and the comment that hold it,
-			// not the decoys with an X where it stands.
-			assertTaskHits(t, "_", search("_"), under, host)
-			assertTaskHits(t, "under_score", search("under_score"), under, host)
-			// "%" is a literal percent sign: the title and its translation.
-			assertTaskHits(t, "%", search("%"), pct, pctTranslated)
-			assertTaskHits(t, "100%", search("100%"), pct, pctTranslated)
-			// A backslash is a literal character, in titles and in translations.
-			assertTaskHits(t, `a\b`, search(`a\b`), slash, slashHost)
-			for _, q := range []string{"'", "''; DROP TABLE tasks;--", "\"", `a\\b`} {
-				search(q)
+			for _, filter = range []string{"", lane} {
+				// "_" is a literal underscore: the title and the comment that hold it,
+				// not the decoys with an X where it stands.
+				assertTaskHits(t, "_", search("_"), under, host)
+				assertTaskHits(t, "under_score", search("under_score"), under, host)
+				// "%" is a literal percent sign: the title and its translation.
+				assertTaskHits(t, "%", search("%"), pct, pctTranslated)
+				assertTaskHits(t, "100%", search("100%"), pct, pctTranslated)
+				// A backslash is a literal character, in titles and in translations.
+				assertTaskHits(t, `a\b`, search(`a\b`), slash, slashHost)
+				for _, q := range []string{"'", "''; DROP TABLE tasks;--", "\"", `a\\b`} {
+					search(q)
+				}
 			}
 			if _, err := mode.s.Search(ctx, strings.Repeat("x", 513), "tasks", "", 10); err == nil {
 				t.Fatal("oversized query must be rejected")
