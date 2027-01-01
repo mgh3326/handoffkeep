@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -728,8 +729,41 @@ func (m *Manager) Presign(ctx context.Context, sha string) (string, error) {
 	return u, nil
 }
 
+// FormatDisposition renders one Content-Disposition value with its filename,
+// falling back to the RFC 5987 form when the quoted-string form cannot carry
+// the name.
+func FormatDisposition(kind, filename string) string {
+	disposition := mime.FormatMediaType(kind, map[string]string{"filename": filename})
+	if disposition == "" {
+		disposition = kind + "; filename*=UTF-8''" + url.PathEscape(filename)
+	}
+	return disposition
+}
+
+// Attachment reads one hot attachment row without opening or signing its
+// object. Archived and missing rows keep the same errors as the signing
+// paths.
+func (m *Manager) Attachment(ctx context.Context, sha string) (store.Attachment, error) {
+	if !m.Enabled {
+		return store.Attachment{}, ErrDisabled
+	}
+	x, ok, err := m.Store.GetAttachment(ctx, sha)
+	if err != nil {
+		return store.Attachment{}, err
+	} else if !ok {
+		return store.Attachment{}, store.ErrAttachmentNotFound
+	}
+	if err = archived(x); err != nil {
+		return x, err
+	}
+	return x, nil
+}
+
 // PresignDownload signs a hot object URL with the browser's download filename.
-func (m *Manager) PresignDownload(ctx context.Context, sha, disposition string) (string, error) {
+// ttl is the object-store URL's own lifetime; callers choose it because a
+// short /f/ link must not sign past its remaining seconds while the console
+// keeps ten minutes.
+func (m *Manager) PresignDownload(ctx context.Context, sha, disposition string, ttl time.Duration) (string, error) {
 	if !m.Enabled {
 		return "", ErrDisabled
 	}
@@ -748,7 +782,7 @@ func (m *Manager) PresignDownload(ctx context.Context, sha, disposition string) 
 	if !ok {
 		return "", errors.New("object store does not support response disposition")
 	}
-	u, err := objects.PresignDownload(ctx, key(sha), 10*time.Minute, disposition)
+	u, err := objects.PresignDownload(ctx, key(sha), ttl, disposition)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrObjectStore, err)
 	}

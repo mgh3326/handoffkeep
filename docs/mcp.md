@@ -245,6 +245,33 @@ Any failure answers `401` with the body `{"error":"unauthorized"}` and
 metadata; Cloudflare's edge serves the OAuth discovery document for this
 hostname.
 
+## Short download links
+
+`HANDOFFKEEP_FILE_LINK_ORIGIN` is empty by default. Set it to the https
+origin that serves hk, for example `https://hk-files.example.com`, with no
+path, query, fragment or user part. A bad value stops `serve` at startup with
+an error naming the variable.
+
+With the setting on, `attachment_get_url` returns a short link like
+`https://hk-files.example.com/f/0123456789abcdeq`, valid for ten minutes.
+The link needs no credential: the random token is the credential. `GET`
+redirects to a fresh object-store download URL; `HEAD` answers the file's
+content type and length without a redirect or an object-store call. The
+object-store URL behind a `GET` is signed only for the whole seconds left on
+the short link, never past ten minutes; the console's own downloads keep ten
+minutes. At most 10,000 live links are held; when that table is full the tool
+falls back to the ordinary object-store URL.
+
+A malformed or altered token answers 404 `file_link_changed`; copy the link
+again exactly. An unknown or expired token answers 404 `file_link_expired`;
+call `attachment_get_url` again. An archived attachment answers only the
+error code because the reader has no credential. Links live only in the serve
+process's memory, so restarting hk ends every short link it has issued; links
+issued after the restart are unaffected.
+
+With the setting empty, `attachment_get_url` keeps returning the object-store
+URL and `/f/` is not a route.
+
 ## Configuration
 
 The Access credential is mounted only when all three settings are nonempty
@@ -410,7 +437,7 @@ attachment id) is untouched.
 | `task_order` | write | `task_id`, `words`, `idempotency_key`, optional `target_service` | The recorded order and whether it was a duplicate. Only an operator principal: the `operator` bearer, or an Access operator relaying the operator's words through dots (recorded unverified). Any other caller receives `operator_required`; a task past backlog, unstarted or triage is `order_task_started`; the same key with different words or target service is `order_key_conflict`. An order approves nothing and starts no worker |
 | `task_order_ack` | write | `order_id`, `comment` | The acknowledged order; records `acked_at`, the acker and a task comment and clears the lane wait. A repeat returns the first acknowledgement; a withdrawn order is `order_not_open` |
 | `attachment_list` | read | optional `ref`, `limit` (default 100, max 1000) | Immutable attachment metadata |
-| `attachment_get_url` | read | `sha256` | Private presigned URL valid for ten minutes; an archived attachment answers `archived: true` with its `sha256` and `location` and no URL |
+| `attachment_get_url` | read | `sha256` | Download URL valid for ten minutes: the short `/f/` link when `HANDOFFKEEP_FILE_LINK_ORIGIN` is set, else the private object-store URL; an archived attachment answers `archived: true` with its `sha256` and `location` and no URL |
 | `attachment_read` | read | `sha256` | The file inline. `image/png`, `image/jpeg`, `image/gif` and `image/webp` come back as image content; one above 1.5 MiB encoded is downscaled to a 1600 px long edge and re-encoded (PNG, or JPEG q85 for a JPEG), a header declaring more than 40 megapixels is refused without decoding, and one that still does not fit is refused. `text/*`, `application/json`, and a generic type named `.md`/`.tsv`/`.csv`/`.txt` come back as text up to 256 KiB, cut at a UTF-8 boundary with a line naming the full size; bytes that are not UTF-8 are refused. Every other type, and every refusal, returns a text block naming `attachment_get_url`. An archived attachment answers `archived: true` with its `sha256` and `location` instead of content. Once the hot copy is deleted, uploading the same bytes with `attachment_put` or a direct upload restores it |
 | `attachment_put` | write | `content_base64`, `name`, optional `mime`, `ref` | Upload one private attachment without a server path. Over HTTP the tool description lists the types the server accepts. WAV and MP3 are stored as `audio/wav` and `audio/mpeg` whichever common name is declared, and the bytes must be that format |
 | `attachment_upload_begin` | write | `name`, `mime`, `size`, `sha256`, optional `ref` | Start a direct upload and return an upload id and presigned PUT URL |

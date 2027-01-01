@@ -125,7 +125,7 @@ func webBuildAnswer(ctx context.Context, method string, v any, err error) (*gmcp
 	if answer.Internal {
 		log.Printf("mcp.web_build_failed code=%s err=%q", answer.Code(), err.Error())
 	}
-	text, err := json.Marshal(body)
+	text, err := marshalToolJSON(body)
 	if err != nil {
 		return nil, err
 	}

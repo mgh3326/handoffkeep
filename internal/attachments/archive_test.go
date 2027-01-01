@@ -154,7 +154,7 @@ func TestArchivedReadsReportLocation(t *testing.T) {
 	if _, err := m.Presign(ctx, sha); !errors.As(err, &archived) || archived.Location != location {
 		t.Fatalf("Presign err=%v", err)
 	}
-	if _, err := m.PresignDownload(ctx, sha, "attachment"); !errors.As(err, &archived) || archived.Location != location {
+	if _, err := m.PresignDownload(ctx, sha, "attachment", 10*time.Minute); !errors.As(err, &archived) || archived.Location != location {
 		t.Fatalf("PresignDownload err=%v", err)
 	}
 	if row := db.rows[sha]; row.ArchivedAt == nil {

@@ -24,6 +24,7 @@ import (
 	"github.com/mgh3326/handoffkeep/internal/attachmentarchive"
 	"github.com/mgh3326/handoffkeep/internal/attachments"
 	"github.com/mgh3326/handoffkeep/internal/cfaccess"
+	"github.com/mgh3326/handoffkeep/internal/filelink"
 	"github.com/mgh3326/handoffkeep/internal/hubforward"
 	hkmcp "github.com/mgh3326/handoffkeep/internal/mcp"
 	"github.com/mgh3326/handoffkeep/internal/remote"
@@ -1744,6 +1745,14 @@ func serve(args []string, errout io.Writer) error {
 	if e != nil {
 		return e
 	}
+	fileLinkOrigin, e := filelink.ParseOrigin(os.Getenv("HANDOFFKEEP_FILE_LINK_ORIGIN"))
+	if e != nil {
+		return e
+	}
+	var fileLinks *filelink.Links
+	if fileLinkOrigin != "" {
+		fileLinks = filelink.New(fileLinkOrigin, nil)
+	}
 	dbURL, auth := os.Getenv("HANDOFFKEEP_DB_URL"), os.Getenv("HANDOFFKEEP_AUTH_FILE")
 	if dbURL == "" || auth == "" {
 		return errors.New("HANDOFFKEEP_DB_URL and HANDOFFKEEP_AUTH_FILE are required")
@@ -1791,7 +1800,7 @@ func serve(args []string, errout io.Writer) error {
 	if e != nil {
 		return e
 	}
-	svc := api.Service{Store: st, Attachments: am, YouTrack: yt.search, SearchBackend: yt.searchBackend}
+	svc := api.Service{Store: st, Attachments: am, FileLinks: fileLinks, YouTrack: yt.search, SearchBackend: yt.searchBackend}
 	workers := []backgroundWorker{chatRetentionWorker{store: st}, placementRetentionWorker{store: st}, syncRetentionWorker{store: st, retention: retention}, docRetentionWorker{store: st}}
 	workers = append(workers, ytOpsAlertWorker{store: st})
 	workers = append(workers, mysqlPoolWorker{store: st})
@@ -1890,6 +1899,15 @@ func serverHandler(server api.Server, monitor *telemetry.Monitor, mcpAccess *cfa
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", hkmcp.HTTPHandler(server.Service, server.Tokens, mcpAccess, mcpAccessServices, discord...))
+	if server.Service.FileLinks != nil {
+		// A nil *Manager would otherwise become a non-nil Backend interface and
+		// panic on its first row read; the handler answers its fixed 500 instead.
+		var attachmentsBackend filelink.Backend
+		if server.Service.Attachments != nil {
+			attachmentsBackend = server.Service.Attachments
+		}
+		mux.Handle("/f/{token}", server.Service.FileLinks.Handler(attachmentsBackend))
+	}
 	mux.Handle("/", server.Handler())
 	return monitor.Handler(mux)
 }
