@@ -2,28 +2,28 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 )
 
 func TestWorkerLeaseDetectsTerminatedSession(t *testing.T) {
-	s := schemaStore(t, "worker_lease")
+	s := mysqlSchemaStore(t)
 	lease, held, err := s.TryWorkerLock(t.Context(), HubForwardWorkerLock)
 	if err != nil || !held {
 		t.Fatalf("held=%v err=%v", held, err)
 	}
 	defer lease.Release()
-	var pid int
-	if err := lease.conn.QueryRow(t.Context(), `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+	var pid int64
+	if err := lease.mysqlConn.QueryRowContext(t.Context(), `SELECT CONNECTION_ID()`).Scan(&pid); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	lost := make(chan error, 1)
 	go func() { lost <- lease.Watch(ctx) }()
-	var terminated bool
-	if err := s.pool.QueryRow(t.Context(), `SELECT pg_terminate_backend($1)`, pid).Scan(&terminated); err != nil || !terminated {
-		t.Fatalf("terminated=%v err=%v", terminated, err)
+	if _, err := s.mysqlPool.ExecContext(t.Context(), fmt.Sprintf("KILL %d", pid)); err != nil {
+		t.Fatalf("terminate: %v", err)
 	}
 	select {
 	case err := <-lost:
@@ -36,7 +36,7 @@ func TestWorkerLeaseDetectsTerminatedSession(t *testing.T) {
 }
 
 func TestWorkerLeaseReleaseIsIdempotent(t *testing.T) {
-	s := schemaStore(t, "worker_lease_release")
+	s := mysqlSchemaStore(t)
 	lease, held, err := s.TryWorkerLock(t.Context(), HubForwardWorkerLock)
 	if err != nil || !held {
 		t.Fatalf("held=%v err=%v", held, err)

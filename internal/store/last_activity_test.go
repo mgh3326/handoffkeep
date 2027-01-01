@@ -6,13 +6,13 @@ import (
 )
 
 func TestActivityEventRule(t *testing.T) {
-	s := schemaStore(t, "activity_rule")
+	s := mysqlSchemaStore(t)
 	for _, tc := range []struct {
 		auto   bool
 		source string
 	}{{false, ""}, {false, "mergewake.pr"}, {true, "panewire.job"}, {true, "mergewake.merge"}, {true, "hk.auto_close"}, {true, "migration"}} {
 		var sql bool
-		if err := s.pool.QueryRow(t.Context(), `SELECT `+activityEventSQL+` FROM (SELECT $1::bool AS auto, $2::text AS source) e`, tc.auto, tc.source).Scan(&sql); err != nil {
+		if err := s.db().QueryRow(t.Context(), `SELECT `+activityEventSQL+` FROM (SELECT ? AS auto, ? AS source) e`, tc.auto, tc.source).Scan(&sql); err != nil {
 			t.Fatal(err)
 		}
 		if got := isActivityEvent(tc.auto, tc.source); got != sql {
@@ -21,6 +21,8 @@ func TestActivityEventRule(t *testing.T) {
 	}
 }
 
+// PostgreSQL only, removed with slice 8 of hk 12353: it drops the column and
+// replays the PostgreSQL version 44 backfill; MySQL has no backfill step.
 func TestLastActivityMigration(t *testing.T) {
 	s := schemaStore(t, "activity_migration")
 	ctx := t.Context()
@@ -75,16 +77,16 @@ func TestLastActivityMigration(t *testing.T) {
 }
 
 func TestLastActivityMoves(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	t.Run("new task", func(t *testing.T) {
-		x := flowTask(t, s, pool, "implement", StateBacklog, false)
+		x := restFlowTask(t, s, "implement", StateBacklog, false)
 		if !x.LastActivityAt.Equal(x.CreatedAt) {
 			t.Fatalf("created=%v activity=%v", x.CreatedAt, x.LastActivityAt)
 		}
 	})
 	t.Run("manual transition", func(t *testing.T) {
-		x := flowTask(t, s, pool, "implement", StateBacklog, false)
+		x := restFlowTask(t, s, "implement", StateBacklog, false)
 		before := x.LastActivityAt
 		got, err := s.TransitionTask(ctx, x.ID, StateUnstarted, "tester", "work", nil, "")
 		if err != nil {
@@ -96,7 +98,7 @@ func TestLastActivityMoves(t *testing.T) {
 		}
 	})
 	t.Run("merge", func(t *testing.T) {
-		x := flowTask(t, s, pool, "implement", StateBacklog, false)
+		x := restFlowTask(t, s, "implement", StateBacklog, false)
 		send(t, s, mergeEvent(x.ID, testPR(5105)))
 		got := stateOf(t, s, x.ID)
 		if !got.LastActivityAt.Equal(x.LastActivityAt) || !got.UpdatedAt.After(x.UpdatedAt) {
@@ -104,28 +106,23 @@ func TestLastActivityMoves(t *testing.T) {
 		}
 	})
 	t.Run("job", func(t *testing.T) {
-		x := flowTask(t, s, pool, "implement", StateResearching, true)
-		applyEvent(t, s, x.ID, testEvent(SourcePanewireJob, 5105))
+		x := restFlowTask(t, s, "implement", StateResearching, true)
+		restApplyEvent(t, s, x.ID, testEvent(SourcePanewireJob, 5105))
 		if got := stateOf(t, s, x.ID); !got.LastActivityAt.After(x.LastActivityAt) {
 			t.Fatalf("before=%v after=%v", x.LastActivityAt, got.LastActivityAt)
 		}
 	})
 	t.Run("sweep and auto close", func(t *testing.T) {
-		x := flowTask(t, s, pool, "implement", StateBacklog, false)
-		applyEvent(t, s, x.ID, testEvent(SourceSweep, 5105))
-		tx, err := s.pool.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer tx.Rollback(ctx)
-		var id int64
-		if err = tx.QueryRow(ctx, `SELECT id FROM tasks WHERE id=$1 FOR UPDATE`, x.ID).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err = insertEvent(ctx, pgTransaction{tx}, taskEventInput{TaskID: x.ID, Kind: TaskEventAutoClose, By: "hk", At: time.Now().UTC(), Auto: true, Source: SourceAutoClose}); err != nil {
-			t.Fatal(err)
-		}
-		if err = tx.Commit(ctx); err != nil {
+		x := restFlowTask(t, s, "implement", StateBacklog, false)
+		restApplyEvent(t, s, x.ID, testEvent(SourceSweep, 5105))
+		if err := s.mysqlWriteTransaction(ctx, func(tx transaction) error {
+			var id int64
+			if err := tx.QueryRow(ctx, `SELECT id FROM tasks WHERE id=? FOR UPDATE`, x.ID).Scan(&id); err != nil {
+				return err
+			}
+			_, _, err := insertEvent(ctx, tx, taskEventInput{TaskID: x.ID, Kind: TaskEventAutoClose, By: "hk", At: time.Now().UTC(), Auto: true, Source: SourceAutoClose})
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		if got := stateOf(t, s, x.ID); !got.LastActivityAt.Equal(x.LastActivityAt) {
@@ -133,7 +130,7 @@ func TestLastActivityMoves(t *testing.T) {
 		}
 	})
 	t.Run("comment", func(t *testing.T) {
-		x := flowTask(t, s, pool, "implement", StateBacklog, false)
+		x := restFlowTask(t, s, "implement", StateBacklog, false)
 		if _, err := s.CreateTaskComment(ctx, x.ID, "tester", "hello"); err != nil {
 			t.Fatal(err)
 		}
@@ -142,7 +139,7 @@ func TestLastActivityMoves(t *testing.T) {
 		}
 	})
 	t.Run("decision and rebind", func(t *testing.T) {
-		x := flowTask(t, s, pool, "implement", StateDeveloping, true)
+		x := restFlowTask(t, s, "implement", StateDeveloping, true)
 		result, err := s.RecordDecisionRequest(ctx, x.ID, "tester", decisionInput())
 		if err != nil {
 			t.Fatal(err)
@@ -170,10 +167,10 @@ func TestLastActivityMoves(t *testing.T) {
 // TestLastActivityMigrationKeepsPreviousBinaryInserts: hk deploys the CLI
 // first and the server after, and a rollback runs the previous binary. Its
 // INSERT INTO tasks (copied from origin/main createTask, IntakeTask and
-// CreateDisposition) does not name last_activity_at, so the column must
-// default instead of refusing the row.
+// CreateDisposition, in MySQL's text) does not name last_activity_at, so the
+// column must default instead of refusing the row.
 func TestLastActivityMigrationKeepsPreviousBinaryInserts(t *testing.T) {
-	s := schemaStore(t, "activity_prev_binary")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	now := time.Now().UTC()
 	inserts := []struct {
@@ -181,20 +178,24 @@ func TestLastActivityMigrationKeepsPreviousBinaryInserts(t *testing.T) {
 		sql  string
 		args []any
 	}{
-		{"create", `INSERT INTO tasks(lane,parent_lane,title,kind,state,priority,refs,claimed_by,created_by,created_at,updated_at,body_doc,project,area,expected,parent_id) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
+		{"create", `INSERT INTO tasks(lane,parent_lane,title,kind,state,priority,refs,claimed_by,created_by,created_at,updated_at,body_doc,project,area,expected,parent_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			[]any{"prev-binary", "", "create", "implement", "backlog", 0, "{}", "", "test", now, now, "", nil, nil, "", nil}},
-		{"intake", `INSERT INTO tasks(lane,title,kind,state,priority,created_by,created_at,updated_at,started_triage_at,project,parent_id,source,source_ref) VALUES($1,$2,$3,$4,$5,$6,$7,$7,$7,$8,$9,$10,$11) RETURNING id`,
-			[]any{"prev-binary", "intake", "implement", StateTriage, 0, "test", now, nil, nil, "", ""}},
-		{"disposition", `INSERT INTO tasks(lane,parent_lane,title,kind,state,priority,refs,claimed_by,created_by,created_at,updated_at,project,awaiting_decision) VALUES($1,'',$2,'decide','backlog',0,$3::jsonb,$4,$4,$5,$5,$6,true) RETURNING id`,
-			[]any{"prev-binary", "disposition", "{}", "test", now, nil}},
+		{"intake", `INSERT INTO tasks(lane,title,kind,state,priority,created_by,created_at,updated_at,started_triage_at,project,parent_id,source,source_ref) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			[]any{"prev-binary", "intake", "implement", StateTriage, 0, "test", now, now, now, nil, nil, "", ""}},
+		{"disposition", `INSERT INTO tasks(lane,parent_lane,title,kind,state,priority,refs,claimed_by,created_by,created_at,updated_at,project,awaiting_decision) VALUES(?,'',?,'decide','backlog',0,?,?,?,?,?,?,true)`,
+			[]any{"prev-binary", "disposition", "{}", "test", "test", now, now, nil}},
 	}
 	for _, in := range inserts {
 		var id int64
-		if err := s.pool.QueryRow(ctx, in.sql, in.args...).Scan(&id); err != nil {
-			t.Fatalf("%s: previous binary insert failed after v%d: %v", in.name, SchemaVersion, err)
+		if err := s.mysqlWriteTransaction(ctx, func(tx transaction) error {
+			var err error
+			id, err = tx.InsertID(ctx, in.sql, in.args...)
+			return err
+		}); err != nil {
+			t.Fatalf("%s: previous binary insert failed: %v", in.name, err)
 		}
 		var activity time.Time
-		if err := s.pool.QueryRow(ctx, `SELECT last_activity_at FROM tasks WHERE id=$1`, id).Scan(&activity); err != nil {
+		if err := s.db().QueryRow(ctx, `SELECT last_activity_at FROM tasks WHERE id=?`, id).Scan(&activity); err != nil {
 			t.Fatal(err)
 		}
 		if d := activity.Sub(now); d < -time.Minute || d > time.Minute {
@@ -206,9 +207,9 @@ func TestLastActivityMigrationKeepsPreviousBinaryInserts(t *testing.T) {
 // TestLastActivityReturnedTaskMatchesRow: a human edit moves the activity
 // clock in the row, and the Task the store returns must say so too.
 func TestLastActivityReturnedTaskMatchesRow(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	parent := flowTask(t, s, pool, "implement", StateBacklog, false)
+	parent := restFlowTask(t, s, "implement", StateBacklog, false)
 	edits := map[string]func(id int64) (Task, error){
 		"parent": func(id int64) (Task, error) {
 			x, _, err := s.SetTaskParent(ctx, id, &parent.ID, "tester")
@@ -229,7 +230,7 @@ func TestLastActivityReturnedTaskMatchesRow(t *testing.T) {
 	}
 	for name, edit := range edits {
 		t.Run(name, func(t *testing.T) {
-			x := flowTask(t, s, pool, "implement", StateBacklog, false)
+			x := restFlowTask(t, s, "implement", StateBacklog, false)
 			got, err := edit(x.ID)
 			if err != nil {
 				t.Fatal(err)
@@ -243,20 +244,16 @@ func TestLastActivityReturnedTaskMatchesRow(t *testing.T) {
 }
 
 func TestRepairLastActivity(t *testing.T) {
-	s := schemaStore(t, "activity_repair")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
 	task := func(activity int) int64 {
-		var id int64
-		if err := s.pool.QueryRow(ctx, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES('repair','task','implement','backlog','test',$1,$1,$2) RETURNING id`, base, base.Add(time.Duration(activity)*time.Hour)).Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		return id
+		t.Helper()
+		return restInsert(t, s, `INSERT INTO tasks(lane,title,kind,state,created_by,created_at,updated_at,last_activity_at) VALUES('repair','task','implement','backlog','test',?,?,?)`, base, base, base.Add(time.Duration(activity)*time.Hour))
 	}
 	event := func(id int64, at int, auto bool, source string) {
-		if _, err := s.pool.Exec(ctx, `INSERT INTO task_events(task_id,"from","to","by",at,auto,source) VALUES($1,'backlog','backlog','test',$2,$3,$4)`, id, base.Add(time.Duration(at)*time.Hour), auto, source); err != nil {
-			t.Fatal(err)
-		}
+		t.Helper()
+		restWrite(t, s, "INSERT INTO task_events(task_id,`from`,`to`,`by`,at,auto,source) VALUES(?,'backlog','backlog','test',?,?,?)", id, base.Add(time.Duration(at)*time.Hour), auto, source)
 	}
 	a, b, c := task(1), task(5), task(1)
 	event(a, 2, true, "mergewake.merge")
@@ -269,7 +266,7 @@ func TestRepairLastActivity(t *testing.T) {
 	}
 	for id, want := range map[int64]int{a: 3, b: 5, c: 1} {
 		var activity, updated time.Time
-		if err := s.pool.QueryRow(ctx, `SELECT last_activity_at,updated_at FROM tasks WHERE id=$1`, id).Scan(&activity, &updated); err != nil {
+		if err := s.db().QueryRow(ctx, `SELECT last_activity_at,updated_at FROM tasks WHERE id=?`, id).Scan(&activity, &updated); err != nil {
 			t.Fatal(err)
 		}
 		if !activity.Equal(base.Add(time.Duration(want)*time.Hour)) || !updated.Equal(base) {

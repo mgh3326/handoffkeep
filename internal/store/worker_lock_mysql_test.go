@@ -51,24 +51,3 @@ func TestMySQLWorkerLocksAreScopedToDatabase(t *testing.T) {
 		t.Fatal("second store on the same database acquired a held worker lock")
 	}
 }
-
-func TestMySQLWorkerLeaseReleaseIsIdempotent(t *testing.T) {
-	ctx := t.Context()
-	s, err := Open(ctx, testdb.MySQLDatabase(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	lease, held, err := s.TryWorkerLock(ctx, HubForwardWorkerLock)
-	if err != nil || !held {
-		t.Fatalf("held=%v err=%v", held, err)
-	}
-	lease.Release()
-	lease.Release()
-	again, held, err := s.TryWorkerLock(ctx, HubForwardWorkerLock)
-	if err != nil || !held {
-		t.Fatalf("after double release: held=%v err=%v", held, err)
-	}
-	again.Release()
-	again.Release()
-}

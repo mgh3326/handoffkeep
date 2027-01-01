@@ -6,40 +6,35 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
-// projectOwnerStore is a throwaway schema: these tests count event rows and
-// seed fixed names, so they never share a schema with another test.
+// projectOwnerStore is a database of its own: these tests count event rows and
+// seed fixed names, so they never share a database with another test.
 func projectOwnerStore(t *testing.T) (*Store, string, context.Context) {
 	t.Helper()
-	_, url := testdb.Schema(t, "project_owner")
-	s, err := Open(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
+	s, url := mysqlSchemaStoreAt(t)
 	return s, url, context.Background()
 }
 
 // TestProjectDesignLaneMigrationAppliesOnce proves the registered migration
-// runs on a fresh schema, records its own ID once, and that a second Open
-// against the same database runs nothing.
+// that creates design_lane runs on a fresh schema, records its own ID once,
+// and that a second Open against the same database runs nothing. On MySQL the
+// column is part of the tasks migration.
 func TestProjectDesignLaneMigrationAppliesOnce(t *testing.T) {
 	s, url, ctx := projectOwnerStore(t)
+	const migrationID = "20261118-mysql-tasks"
 	var applied int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE id=$1`, projectDesignLaneMigrationID).Scan(&applied); err != nil || applied != 1 {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE id=?`, migrationID).Scan(&applied); err != nil || applied != 1 {
 		t.Fatalf("migration row=%d err=%v", applied, err)
 	}
 	var defaultLane string
-	if err := s.pool.QueryRow(ctx, `SELECT design_lane FROM task_projects WHERE name='handoffkeep'`).Scan(&defaultLane); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT design_lane FROM task_projects WHERE name='handoffkeep'`).Scan(&defaultLane); err != nil {
 		t.Fatalf("design_lane column missing: %v", err)
 	}
 	if defaultLane != "" {
 		t.Fatalf("fresh design_lane=%q, want empty", defaultLane)
 	}
-	if current, err := migrateCurrent(ctx, pgQuerier{s.pool}, migrationRegistry); err != nil || !current {
+	if current, err := mysqlMigrationsCurrent(ctx, s.mysqlPool, mysqlMigrations); err != nil || !current {
 		t.Fatalf("schema not current after migrate: current=%v err=%v", current, err)
 	}
 	// A second Open on the migrated schema must not re-run the migration.
@@ -48,7 +43,7 @@ func TestProjectDesignLaneMigrationAppliesOnce(t *testing.T) {
 		t.Fatalf("second Open: %v", err)
 	}
 	t.Cleanup(second.Close)
-	if err = second.pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE id=$1`, projectDesignLaneMigrationID).Scan(&applied); err != nil || applied != 1 {
+	if err = second.db().QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE id=?`, migrationID).Scan(&applied); err != nil || applied != 1 {
 		t.Fatalf("second Open recorded the ID %d times err=%v", applied, err)
 	}
 }
@@ -137,7 +132,7 @@ func TestSetProjectDesignLaneRejectsDiscussion(t *testing.T) {
 func ownerEventCount(t *testing.T, s *Store, ctx context.Context, project string) int {
 	t.Helper()
 	var n int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM project_owner_events WHERE project=$1`, project).Scan(&n); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM project_owner_events WHERE project=?`, project).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
@@ -149,7 +144,7 @@ func ownerEventCount(t *testing.T, s *Store, ctx context.Context, project string
 func assertOwnerEvent(t *testing.T, s *Store, ctx context.Context, project string, want int, previous, lane, actor string) {
 	t.Helper()
 	var prev, design, by string
-	err := s.pool.QueryRow(ctx, `SELECT previous_lane, design_lane, actor FROM project_owner_events WHERE project=$1 ORDER BY id ASC OFFSET $2 LIMIT 1`, project, want-1).Scan(&prev, &design, &by)
+	err := s.db().QueryRow(ctx, `SELECT previous_lane, design_lane, actor FROM project_owner_events WHERE project=? ORDER BY id ASC LIMIT 1 OFFSET ?`, project, want-1).Scan(&prev, &design, &by)
 	if err != nil {
 		t.Fatalf("event %d missing: %v", want, err)
 	}

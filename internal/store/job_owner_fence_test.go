@@ -21,7 +21,7 @@ func requireOwnerMismatch(t *testing.T, err error, want JobOwner) {
 }
 
 func TestJobOwnerFenceMatchAndMismatch(t *testing.T) {
-	s := schemaStore(t, "job_owner_fence")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	jobContextClaim(t, s, "job-fence", nil)
 
@@ -73,7 +73,7 @@ func TestJobOwnerFenceMatchAndMismatch(t *testing.T) {
 }
 
 func TestJobOwnerFenceNoConditionIsUnfenced(t *testing.T) {
-	s := schemaStore(t, "job_owner_fence_compat")
+	s := mysqlSchemaStore(t)
 	jobContextClaim(t, s, "job-compat", nil)
 	jobContextUpdate(t, s, "job-compat", JobUpdate{Owner: &JobOwner{Node: "node-a", Epoch: 3}})
 
@@ -86,7 +86,7 @@ func TestJobOwnerFenceNoConditionIsUnfenced(t *testing.T) {
 }
 
 func TestJobOwnerFenceTerminalLateWrite(t *testing.T) {
-	s := schemaStore(t, "job_owner_fence_terminal")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	jobContextClaim(t, s, "job-late-fence", nil)
 	jobContextUpdate(t, s, "job-late-fence", JobUpdate{Owner: &JobOwner{Node: "node-a", Epoch: 1}, ExpectedOwner: &JobOwner{}})
@@ -113,7 +113,7 @@ func TestJobOwnerFenceTerminalLateWrite(t *testing.T) {
 // and the epoch moves forward (hk 5303). The transfer changes only the owner:
 // state, result and every other field stay as they were.
 func TestJobOwnerTransferOnTerminal(t *testing.T) {
-	s := schemaStore(t, "job_owner_fence_terminal_transfer")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 
 	// lost: the claim ends without a spawn.
@@ -163,7 +163,7 @@ func TestJobOwnerTransferOnTerminal(t *testing.T) {
 // An owner write on a terminal record is refused without expected_owner, with
 // a stale one, and when combined with any other field (hk 5303).
 func TestJobOwnerTransferOnTerminalRefusals(t *testing.T) {
-	s := schemaStore(t, "job_owner_fence_terminal_refuse")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	jobContextClaim(t, s, "job-refuse", nil)
 	jobContextUpdate(t, s, "job-refuse", JobUpdate{Owner: &JobOwner{Node: "node-a", Epoch: 1}, ExpectedOwner: &JobOwner{}})

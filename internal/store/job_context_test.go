@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/mgh3326/handoffkeep/internal/guard"
 )
 
@@ -29,29 +28,29 @@ func jobContextUpdate(t *testing.T, s *Store, id string, u JobUpdate) Job {
 }
 func strptr(s string) *string { return &s }
 func TestJobContextMigration(t *testing.T) {
-	s := schemaStore(t, "job_context_migration")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
-	var version int
-	if err := s.pool.QueryRow(ctx, `SELECT max(version) FROM schema_version`).Scan(&version); err != nil || version != SchemaVersion {
-		t.Fatalf("version %d: %v", version, err)
+	// MySQL records migration ids, not schema_version: every one this binary
+	// ships is applied.
+	if current, err := mysqlMigrationsCurrent(ctx, s.mysqlPool, mysqlMigrations); err != nil || !current {
+		t.Fatalf("schema current=%t: %v", current, err)
 	}
 	var nullable string
-	if err := s.pool.QueryRow(ctx, `SELECT is_nullable FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='jobs' AND column_name='task_id'`).Scan(&nullable); err != nil || nullable != "YES" {
+	if err := s.db().QueryRow(ctx, `SELECT is_nullable FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='jobs' AND column_name='task_id'`).Scan(&nullable); err != nil || nullable != "YES" {
 		t.Fatalf("nullable %q: %v", nullable, err)
 	}
 	jobContextClaim(t, s, "invalid-hash", nil)
-	_, err := s.pool.Exec(ctx, `INSERT INTO jobs(job_id,task_id,host,state,role,label,family,profile,model,pool,owner_lane,parent_lane,parent_job,pane_id,worktree,report_doc,result,created_by,created_at,updated_at,report_sha256) SELECT 'invalid-hash-copy',task_id,host,state,role,label,family,profile,model,pool,owner_lane,parent_lane,parent_job,pane_id,worktree,report_doc,result,created_by,created_at,updated_at,'xyz' FROM jobs WHERE job_id='invalid-hash'`)
-	var pgerr *pgconn.PgError
-	if !errors.As(err, &pgerr) || pgerr.Code != "23514" {
+	_, err := s.db().Exec(ctx, `INSERT INTO jobs(job_id,task_id,host,state,role,label,family,profile,model,pool,owner_lane,parent_lane,parent_job,pane_id,worktree,report_doc,result,created_by,created_at,updated_at,report_sha256) SELECT 'invalid-hash-copy',task_id,host,state,role,label,family,profile,model,pool,owner_lane,parent_lane,parent_job,pane_id,worktree,report_doc,result,created_by,created_at,updated_at,'xyz' FROM jobs WHERE job_id='invalid-hash'`)
+	if !errors.Is(mapDriverError(err), errCheckViolation) {
 		t.Fatalf("constraint: %v", err)
 	}
 	var count int
-	if err = s.pool.QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='jobs' AND column_name=ANY($1) AND is_nullable='YES' AND column_default IS NULL`, []string{"input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens", "cache_write_tokens", "usage_source", "usage_recorded_at"}).Scan(&count); err != nil || count != 7 {
+	if err = s.db().QueryRow(ctx, `SELECT count(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='jobs' AND column_name IN ('input_tokens','output_tokens','reasoning_tokens','cache_read_tokens','cache_write_tokens','usage_source','usage_recorded_at') AND is_nullable='YES' AND column_default IS NULL`).Scan(&count); err != nil || count != 7 {
 		t.Fatalf("usage columns %d: %v", count, err)
 	}
 }
 func TestJobHarnessEffort(t *testing.T) {
-	s := schemaStore(t, "job_context_harness")
+	s := mysqlSchemaStore(t)
 	jobContextClaim(t, s, "job-harness", nil)
 	j := jobContextUpdate(t, s, "job-harness", JobUpdate{Harness: strptr("claude-code"), Effort: strptr("high")})
 	if j.Harness == nil || *j.Harness != "claude-code" || j.Effort == nil || *j.Effort != "high" {
@@ -68,7 +67,7 @@ func TestJobHarnessEffort(t *testing.T) {
 	}
 }
 func TestJobStateTimes(t *testing.T) {
-	s := schemaStore(t, "job_context_times")
+	s := mysqlSchemaStore(t)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	j := jobContextClaim(t, s, "job-times", &now)
 	if j.ClaimedAt == nil || !j.ClaimedAt.Equal(now) {
@@ -105,7 +104,7 @@ func TestJobStateTimes(t *testing.T) {
 	}
 }
 func TestJobReportPinAndSummary(t *testing.T) {
-	s := schemaStore(t, "job_context_report")
+	s := mysqlSchemaStore(t)
 	jobContextClaim(t, s, "job-report", nil)
 	hash := strings.Repeat("a", 64)
 	if _, err := s.UpdateJob(t.Context(), "job-report", JobUpdate{ReportSHA256: &hash}); err == nil {
@@ -130,7 +129,7 @@ func TestJobReportPinAndSummary(t *testing.T) {
 	}
 }
 func TestJobSkills(t *testing.T) {
-	s := schemaStore(t, "job_context_skills")
+	s := mysqlSchemaStore(t)
 	jobContextClaim(t, s, "job-skills", nil)
 	jobContextUpdate(t, s, "job-skills", JobUpdate{State: strptr("spawned")})
 	yes := true
@@ -161,7 +160,7 @@ func TestJobSkills(t *testing.T) {
 	}
 }
 func TestJobReportLateWrite(t *testing.T) {
-	s := schemaStore(t, "job_context_late_report")
+	s := mysqlSchemaStore(t)
 	hash := strings.Repeat("b", 64)
 	other := strings.Repeat("c", 64)
 
@@ -243,7 +242,7 @@ func TestJobReportLateWrite(t *testing.T) {
 }
 
 func TestJobSummaryFallback(t *testing.T) {
-	s := schemaStore(t, "job_context_summary")
+	s := mysqlSchemaStore(t)
 	jobContextClaim(t, s, "job-lost", nil)
 	j := jobContextUpdate(t, s, "job-lost", JobUpdate{State: strptr("lost"), EndReason: strptr("pane exited"), DiffStat: &JobDiffStat{2, 10, 3}})
 	if j.Summary == nil || j.Summary.Text != "lost: pane exited; diff: 2 files, +10 -3" || j.Summary.Source != "server_fallback" {
@@ -264,7 +263,7 @@ func TestJobSummaryFallback(t *testing.T) {
 }
 
 func TestTasklessJob(t *testing.T) {
-	s := schemaStore(t, "job_context_taskless")
+	s := mysqlSchemaStore(t)
 	j := jobContextClaim(t, s, "no-task", nil)
 	if j.TaskID != nil {
 		t.Fatal(j)
@@ -281,7 +280,7 @@ func TestTasklessJob(t *testing.T) {
 	}
 }
 func TestJobSkillsReport(t *testing.T) {
-	s := schemaStore(t, "job_context_report_skills")
+	s := mysqlSchemaStore(t)
 	since := time.Now().UTC().Add(-time.Hour)
 	yes, no := true, false
 	zero := []JobSkill{{Name: "available", Source: "repo"}}
@@ -295,9 +294,7 @@ func TestJobSkillsReport(t *testing.T) {
 		jobContextUpdate(t, s, x.id, JobUpdate{Harness: &x.harness, Model: &x.model, SkillsSupported: x.supported, Skills: x.skills})
 	}
 	jobContextClaim(t, s, "outside", nil)
-	if _, err := s.pool.Exec(t.Context(), `UPDATE jobs SET created_at=$1 WHERE job_id='outside'`, since.Add(-time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	restWrite(t, s, `UPDATE jobs SET created_at=? WHERE job_id='outside'`, since.Add(-time.Hour))
 	report, err := s.JobSkillsReport(t.Context(), since, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -311,7 +308,7 @@ func TestJobSkillsReport(t *testing.T) {
 }
 
 func TestJobSkillsReportLimit(t *testing.T) {
-	s := schemaStore(t, "job_skills_limit")
+	s := mysqlSchemaStore(t)
 	since := time.Now().UTC().Add(-time.Hour)
 	yes := true
 	for _, id := range []string{"limit-a", "limit-b", "limit-c"} {
@@ -328,7 +325,7 @@ func TestJobSkillsReportLimit(t *testing.T) {
 }
 
 func TestJobSkillsReportLargeCalls(t *testing.T) {
-	s := schemaStore(t, "job_skills_large")
+	s := mysqlSchemaStore(t)
 	since := time.Now().UTC().Add(-time.Hour)
 	yes := true
 	for _, id := range []string{"large-a", "large-b"} {
