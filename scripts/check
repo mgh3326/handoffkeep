@@ -10,8 +10,8 @@
 #   scripts/check go       # gofmt, vet, mod tidy, go test -race
 #   scripts/check web      # npm ci, typecheck, build + bundle drift, vitest
 #
-# DB-backed Go tests need HANDOFFKEEP_TEST_DB_URL (see AGENTS.md); without it
-# they skip locally (and fail under CI). That URL also enables the
+# DB-backed Go tests use HANDOFFKEEP_TEST_DB_URL and HANDOFFKEEP_TEST_MYSQL_URL; without a URL
+# they skip locally (and fail under CI). The PostgreSQL URL also enables the
 # previous-release schema check (scripts/test-previous-release-schema.sh),
 # which the deploy tier runs; this script does not, to keep the local sweep
 # short.
@@ -49,6 +49,9 @@ check_go() {
 	go mod tidy -diff
 	if [[ -z "${HANDOFFKEEP_TEST_DB_URL:-}" ]]; then
 		printf 'note: HANDOFFKEEP_TEST_DB_URL is unset; PostgreSQL tests will skip\n' >&2
+	fi
+	if [[ -z "${HANDOFFKEEP_TEST_MYSQL_URL:-}" ]]; then
+		printf 'note: HANDOFFKEEP_TEST_MYSQL_URL is unset; MySQL tests will skip\n' >&2
 	fi
 	step "go: test -race"
 	go test -race -timeout 30m ./...

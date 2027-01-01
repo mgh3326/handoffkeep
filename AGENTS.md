@@ -41,9 +41,9 @@ light jobs plus the parallel main jobs (`main-store-1`,
 `main-store-2`, `main-packages`, `main-migration`, `main-migration-mysql`,
 `main-reopen-mutants`,
 `main-quota-mutants`, `main-release-dryrun`), which run the Go suite against
-PostgreSQL **without** `-race`, the migration/startup smoke, the reopen/quota
+PostgreSQL and MySQL **without** `-race`, the migration/startup smoke, the reopen/quota
 mutants and bundle freshness, targeting 10 minutes; its aggregate is `ci-ok`.
-The deploy tier (`deploy.yml`, `suite=deploy`) runs `-race` with PostgreSQL
+The deploy tier (`deploy.yml`, `suite=deploy`) runs `-race` with both engines
 (`deploy-linux`), the
 release-build dry run, and the previous-release schema check (the target
 migrates, the previous release must still serve). Since hk 6156
@@ -67,20 +67,22 @@ drift` is the exact name of the required check: it is the aggregate that
 passes only when every MySQL shard succeeded. `internal/ciworkflow`'s
 `TestCIShardsPartitionTheSuites` proves each shard set covers the list exactly
 once. When you add a shard, keep the matrix size and `SHARDS` equal.
-On a pull request two jobs have a database. `mysql-store-shard` runs all of
+`pr-store-db`, `main-packages` and `deploy-linux` provide both engines.
+`mysql-store-shard` runs all of
 `./internal/store` on MySQL and PostgreSQL, whatever the PR changes.
-`pr: store + postgres` runs PostgreSQL for every Go package the PR
-changes that has DB-backed tests: a `_test.go` file in it
-imports `internal/testdb` at the PR head, and a changed or removed file belongs
-to the nearest enclosing directory with Go files. A change under
-`internal/store/` or `internal/testdb/` also runs `./internal/store/...`. If
-the changed files cannot be listed it tests every DB-backed package, and if
-that set cannot be computed it tests `./...`. Store breaks merged twice and
+`pr: store + postgres` starts PostgreSQL and MySQL only for selected packages.
+It runs every changed DB-backed package except `./internal/store` itself.
+A `_test.go` file importing `internal/testdb` at the PR head marks a package
+as DB-backed. A changed or removed file belongs to the nearest enclosing
+directory with Go files. A change under `internal/store/` or `internal/testdb/`
+also selects store subpackages. An unreadable diff selects all DB-backed
+packages, and failed discovery selects all Go packages. Both fallbacks
+exclude only `./internal/store`. Store breaks merged twice and
 left main red (hk 3193), and so did an `internal/mcp` change whose DB tests
 first ran on main (hk 3528). A package becomes DB-backed by importing
 `internal/testdb`; no workflow edit is needed.
 
-DB-backed tests need Postgres 17 and `HANDOFFKEEP_TEST_DB_URL`. A person
+PostgreSQL tests need Postgres 17 and `HANDOFFKEEP_TEST_DB_URL`. A person
 running them locally can start one like this (fleet sessions leave them to
 CI, above):
 
@@ -267,8 +269,14 @@ at run time; a failure event ends in `_failed`; ids use the column name
   prefix)`. Never read `HANDOFFKEEP_TEST_DB_URL` directly. Without it a test
   skips locally and fails in CI, except in a CI job that sets
   `HANDOFFKEEP_TEST_NO_DB=1` (the PR tier).
-- A MySQL test carries `//go:build mysql` and gets its own database from
-  `testdb.MySQLDatabase(t)`.
+- Outside store, use `var databases = testdb.NewMySQLPool(migrate)` and
+  `func TestMain(m *testing.M) { os.Exit(databases.Run(m)) }`. The callback
+  `func(context.Context, string) error` opens and closes the store to migrate
+  each new database. `databases.Database(t)` leases a clean MySQL URL until
+  cleanup. Close connections before returning it. See `internal/hubforward`.
+  These tests run without a tag and use `HANDOFFKEEP_TEST_MYSQL_URL` with
+  the same skip policy as PostgreSQL. Store's MySQL tests keep
+  `//go:build mysql`. Use `testdb.MySQLDatabase(t)` for migration tests.
 - Tests that count whole tables, truncate, seed fixed keys or run migration
   DDL use a throwaway schema (`testdb.Schema`; in `internal/store`,
   `schemaStore(t, prefix)`). Tests in the shared schema scope their data with
