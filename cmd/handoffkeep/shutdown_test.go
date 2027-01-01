@@ -16,12 +16,11 @@ import (
 	"time"
 
 	"github.com/mgh3326/handoffkeep/internal/store"
-	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func shutdownTestStore(t *testing.T) *store.Store {
 	t.Helper()
-	url := testdb.URL(t)
+	url := databases.Database(t)
 	st, err := store.Open(t.Context(), url)
 	if err != nil {
 		t.Fatal(err)
