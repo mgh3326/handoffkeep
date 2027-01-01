@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -90,17 +91,21 @@ const searchHintPrefix = "SELECT /*+ MAX_EXECUTION_TIME("
 
 func TestSearchHintedSQL(t *testing.T) {
 	const sql = "SELECT a FROM t UNION SELECT b FROM u"
-	future := time.Now().Add(time.Second)
+	marked := context.WithValue(t.Context(), searchMarkKey{}, true)
+	future, cancelFuture := context.WithTimeout(marked, time.Second)
+	defer cancelFuture()
+	past, cancelPast := context.WithDeadline(marked, time.Now().Add(-time.Minute))
+	defer cancelPast()
 	cases := []struct {
 		name string
 		ctx  context.Context
 		sql  string
 		want string // exact text, or "" when only the prefix is checked
 	}{
-		{"no deadline on the context", t.Context(), sql, sql},
-		{"not a select", context.WithValue(t.Context(), searchDeadlineKey{}, future), "UPDATE t SET a = 1", "UPDATE t SET a = 1"},
-		{"deadline passed", context.WithValue(t.Context(), searchDeadlineKey{}, time.Now().Add(-time.Minute)), sql, "SELECT /*+ MAX_EXECUTION_TIME(1) */ a FROM t UNION SELECT b FROM u"},
-		{"deadline ahead", context.WithValue(t.Context(), searchDeadlineKey{}, future), sql, ""},
+		{"context not marked as a search", context.WithValue(future, searchMarkKey{}, nil), sql, sql},
+		{"not a select", future, "UPDATE t SET a = 1", "UPDATE t SET a = 1"},
+		{"deadline passed", past, sql, "SELECT /*+ MAX_EXECUTION_TIME(1) */ a FROM t UNION SELECT b FROM u"},
+		{"deadline ahead", future, sql, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -128,6 +133,79 @@ func TestSearchHintedSQL(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The task-link read runs after the search deadline, on a context that keeps
+// the search's marker but has its own timeout. Its statements carry the hint for
+// that timeout, not for the search deadline, which had already passed.
+func TestSearchTaskLinkHintUsesItsOwnTimeout(t *testing.T) {
+	var sent []string
+	db := sql.OpenDB(failingConnector{err: errors.New("stop after the probe"), sent: &sent})
+	t.Cleanup(func() { _ = db.Close() })
+	s := &Store{dialect: mysqlDialect, queries: sqlQuerier{db}, mysqlPool: db}
+
+	expired, cancel := s.searchContext(t.Context(), time.Nanosecond)
+	defer cancel()
+	<-expired.Done()
+	linkCtx, cancelLink := context.WithTimeout(context.WithoutCancel(expired), taskDocsLinkTimeout)
+	defer cancelLink()
+	_ = s.linkTaskDocs(linkCtx, []SearchResult{{Scope: "docs", Key: "k"}})
+
+	if len(sent) == 0 {
+		t.Fatal("the task-link read sent no statement")
+	}
+	ms := hintMilliseconds(t, sent[0])
+	if ms < 500 {
+		t.Fatalf("task-link hint = %d ms, want about taskDocsLinkTimeout (%s), not the passed search deadline", ms, taskDocsLinkTimeout)
+	}
+}
+
+// A search statement that waits for a pooled connection is hinted with the time
+// left when it is sent, not the time left when the search started.
+func TestSearchHintCountsPoolWait(t *testing.T) {
+	var sent []string
+	db := sql.OpenDB(failingConnector{err: errors.New("sent"), sent: &sent})
+	t.Cleanup(func() { _ = db.Close() })
+	db.SetMaxOpenConns(1)
+	s := &Store{dialect: mysqlDialect, queries: sqlQuerier{db}, mysqlPool: db}
+
+	held, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := time.AfterFunc(400*time.Millisecond, func() { _ = held.Close() })
+	defer release.Stop()
+
+	t.Setenv("HANDOFFKEEP_SEARCH_TIMEOUT", "1s")
+	if _, err := s.Search(t.Context(), "배포", "ctx", "", 10); err == nil {
+		t.Fatal("Search: want the driver's error")
+	}
+	if len(sent) != 1 {
+		t.Fatalf("statements sent = %q, want one", sent)
+	}
+	// About 600 ms were left when the statement was sent. Hinted before the
+	// pool wait it would be about 1000.
+	if ms := hintMilliseconds(t, sent[0]); ms > 800 {
+		t.Fatalf("hint = %d ms after a 400 ms pool wait, want the time left when sent (about 600)", ms)
+	}
+}
+
+// hintMilliseconds is n of the MAX_EXECUTION_TIME(n) hint that opens sql.
+func hintMilliseconds(t *testing.T, sql string) int64 {
+	t.Helper()
+	rest, ok := strings.CutPrefix(sql, searchHintPrefix)
+	if !ok {
+		t.Fatalf("statement %.80q does not begin with the hint", sql)
+	}
+	digits, _, ok := strings.Cut(rest, ") */ ")
+	if !ok {
+		t.Fatalf("statement %.80q has no closed hint", sql)
+	}
+	ms, err := strconv.ParseInt(digits, 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ms
 }
 
 // failingConnector is a database/sql connector whose every query fails with
@@ -226,6 +304,33 @@ func TestSearchStatementsCarryTimeoutHint(t *testing.T) {
 					t.Errorf("Search(%q, %s) sent a statement without the hint: %.100s", q, scope, st.SQL)
 				}
 			}
+		}
+	}
+}
+
+// On MySQL, the task-link read of a search whose deadline has passed carries the
+// hint for its own timeout: the statements the counting store records.
+func TestSearchTaskLinkHintOnMySQL(t *testing.T) {
+	s, counter := mysqlCountingStore(t)
+	expired, cancel := s.searchContext(t.Context(), time.Nanosecond)
+	defer cancel()
+	<-expired.Done()
+	linkCtx, cancelLink := context.WithTimeout(context.WithoutCancel(expired), taskDocsLinkTimeout)
+	defer cancelLink()
+
+	counter.Reset()
+	if err := s.linkTaskDocs(linkCtx, []SearchResult{{Scope: "docs", Key: "k"}}); err != nil {
+		t.Fatal(err)
+	}
+	counter.mu.Lock()
+	sent := append([]capturedStatement(nil), counter.statements...)
+	counter.mu.Unlock()
+	if len(sent) == 0 {
+		t.Fatal("the task-link read sent no statement")
+	}
+	for _, st := range sent {
+		if ms := hintMilliseconds(t, st.SQL); ms < 500 {
+			t.Fatalf("task-link statement hint = %d ms, want about taskDocsLinkTimeout (%s): %.80s", ms, taskDocsLinkTimeout, st.SQL)
 		}
 	}
 }

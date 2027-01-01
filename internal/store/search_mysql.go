@@ -41,22 +41,22 @@ import (
 // also sql_mode-dependent (NO_BACKSLASH_ESCAPES), so no backslash is used here
 // and the match does not depend on sql_mode.
 
-// searchDeadlineKey holds the deadline of a search's context, on a MySQL store
-// only. Search and SearchCtx set it; searchHinted reads it for each statement.
-type searchDeadlineKey struct{}
+// searchMarkKey marks a context as a MySQL search's: every statement sent under
+// it carries the hint (searchHinted). Search and SearchCtx set it on MySQL. The
+// contexts a search derives inherit it, such as the task-link read, which runs
+// after the search deadline under its own timeout.
+type searchMarkKey struct{}
 
 // mysqlQueryTimeout is the error the server returns when MAX_EXECUTION_TIME
 // ends a statement (ER_QUERY_TIMEOUT, 3024).
 const mysqlQueryTimeout = 3024
 
-// searchContext is the context one search runs under: its deadline is timeout
-// from now. On MySQL the deadline also goes on the context, so each statement
-// gets the hint for the time left (searchHinted).
+// searchContext is the context one search runs under, with its deadline timeout
+// from now. On MySQL it is marked, so its statements get the hint.
 func (s *Store) searchContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
 	sctx, cancel := context.WithTimeout(ctx, timeout)
 	if s.dialect == mysqlDialect {
-		at, _ := sctx.Deadline()
-		sctx = context.WithValue(sctx, searchDeadlineKey{}, at)
+		sctx = context.WithValue(sctx, searchMarkKey{}, true)
 	}
 	return sctx, cancel
 }
@@ -70,15 +70,21 @@ func searchDeadlineExceeded(sctx context.Context, err error) bool {
 		(errors.As(err, &my) && my.Number == mysqlQueryTimeout)
 }
 
-// searchHinted gives a SELECT that a MySQL search sends the optimizer hint
-// MAX_EXECUTION_TIME(n), when ctx carries the search deadline. n is the time
-// left in whole milliseconds, rounded up and at least 1, since 0 would mean no
-// limit. The hint goes after the first SELECT: the manual places it there for
-// statements with UNION or subqueries, and every search statement begins with
-// "SELECT ". Nothing else is changed.
+// isSearchContext reports whether statements sent under ctx are MySQL search
+// statements.
+func isSearchContext(ctx context.Context) bool {
+	return ctx.Value(searchMarkKey{}) != nil
+}
+
+// searchHinted gives a SELECT sent under a marked context the optimizer hint
+// MAX_EXECUTION_TIME(n). n is the time left to the deadline of ctx, the context
+// the statement runs under, in whole milliseconds, rounded up and at least 1,
+// since 0 would mean no limit. The hint goes after the first SELECT: the manual
+// places it there for statements with UNION or subqueries, and every search
+// statement begins with "SELECT ". Nothing else is changed.
 func searchHinted(ctx context.Context, sql string) string {
-	at, ok := ctx.Value(searchDeadlineKey{}).(time.Time)
-	if !ok || !strings.HasPrefix(sql, "SELECT ") {
+	at, ok := ctx.Deadline()
+	if !ok || !isSearchContext(ctx) || !strings.HasPrefix(sql, "SELECT ") {
 		return sql
 	}
 	ms := max(int64((time.Until(at)+time.Millisecond-1)/time.Millisecond), 1)

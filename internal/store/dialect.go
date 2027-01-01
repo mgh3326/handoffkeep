@@ -203,15 +203,66 @@ func (s sqlQuerier) Exec(ctx context.Context, q string, args ...any) (int64, err
 	return sqlResult(r, e)
 }
 func (s sqlQuerier) Query(ctx context.Context, q string, args ...any) (rows, error) {
-	r, e := s.db.QueryContext(ctx, searchHinted(ctx, q), args...)
+	if !isSearchContext(ctx) {
+		r, e := s.db.QueryContext(ctx, q, args...)
+		if e != nil {
+			return nil, mapDriverError(e)
+		}
+		return mappedRows{sqlRows{r}}, nil
+	}
+	// A search statement takes its connection first, so its hint is computed
+	// after any wait for the pool (searchHinted).
+	conn, e := s.db.Conn(ctx)
 	if e != nil {
 		return nil, mapDriverError(e)
 	}
-	return mappedRows{sqlRows{r}}, nil
+	r, e := conn.QueryContext(ctx, searchHinted(ctx, q), args...)
+	if e != nil {
+		_ = conn.Close()
+		return nil, mapDriverError(e)
+	}
+	return mappedRows{connRows{sqlRows{r}, conn}}, nil
 }
 func (s sqlQuerier) QueryRow(ctx context.Context, q string, args ...any) row {
-	return mappedRow{s.db.QueryRowContext(ctx, searchHinted(ctx, q), args...)}
+	if !isSearchContext(ctx) {
+		return mappedRow{s.db.QueryRowContext(ctx, q, args...)}
+	}
+	conn, e := s.db.Conn(ctx)
+	if e != nil {
+		return mappedRow{failedRow{e}}
+	}
+	return mappedRow{connRow{conn.QueryRowContext(ctx, searchHinted(ctx, q), args...), conn}}
 }
+
+// connRows is the rows of a search statement on the connection it was sent on:
+// the connection goes back to the pool when the rows close.
+type connRows struct {
+	sqlRows
+	conn *sql.Conn
+}
+
+func (r connRows) Close() {
+	r.sqlRows.Close()
+	_ = r.conn.Close()
+}
+
+// connRow is the row of a search statement on its own connection, returned to
+// the pool by Scan, which closes the row.
+type connRow struct {
+	row  *sql.Row
+	conn *sql.Conn
+}
+
+func (r connRow) Scan(dest ...any) error {
+	defer r.conn.Close()
+	return r.row.Scan(dest...)
+}
+
+// failedRow is the row of a query that could not get a connection.
+type failedRow struct{ err error }
+
+func (r failedRow) Scan(...any) error { return r.err }
+
 func (s sqlQuerier) Begin(ctx context.Context) (transaction, error) {
 	// database/sql rolls the transaction back as soon as the BeginTx context
 	// is canceled, and it also gives up waiting for a pool connection when
