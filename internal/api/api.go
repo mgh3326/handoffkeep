@@ -248,12 +248,23 @@ func (s Service) SearchPage(ctx context.Context, q, scope, session string, limit
 		return s.YouTrack.SearchPage(ctx, q, scope, session, limit)
 	}
 	rows, err := s.Store.Search(ctx, q, scope, session, limit)
-	return store.SearchPage{Results: rows}, err
+	return storeSearchPage(rows), err
+}
+
+// storeSearchPage is the page of the hk search's rows: a row marked partial or
+// timed out marks the page.
+func storeSearchPage(rows []store.SearchResult) store.SearchPage {
+	page := store.SearchPage{Results: rows}
+	for _, row := range rows {
+		page.Partial = page.Partial || row.Partial
+		page.TimedOut = page.TimedOut || row.TimedOut
+	}
+	return page
 }
 
 // SearchBody is the /v1/search response. partial and timed_out appear only
-// when a YouTrack lane missed the deadline, so an empty page after a deadline
-// reads differently from no match; rows keep their own fields.
+// when part of the search missed the deadline, so an incomplete page reads
+// differently from a complete one; rows keep their own fields.
 func SearchBody(page store.SearchPage) map[string]any {
 	body := map[string]any{"results": page.Results}
 	if page.Partial {

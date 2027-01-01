@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"context"
 	"log"
 	"net/http"
 	"strconv"
@@ -57,48 +56,13 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request, identity cfacce
 		}
 		limit = parsed
 	}
-	rows, err := h.searchRows(r.Context(), q, scope, limit)
+	rows, err := h.store.Search(r.Context(), q, scope, "", limit)
 	if err != nil {
 		log.Printf("ui.search_error err=%q", err)
 		writeStoreError(w, r, err)
 		return
 	}
 	writeBoardJSON(w, searchResponseFor(rows))
-}
-
-// searchRows runs Store.Search for one scope. Store.Search's all scope on the
-// database backend returns documents only (TestSearchTasksLaneFilterAndOtherScopes
-// holds that contract), so the console's all scope searches tasks and documents,
-// interleaves them so neither scope starves the other, and applies the page
-// limit once to the merged page.
-func (h *Handler) searchRows(ctx context.Context, q, scope string, limit int) ([]store.SearchResult, error) {
-	if scope != "all" {
-		return h.store.Search(ctx, q, scope, "", limit)
-	}
-	tasks, err := h.store.Search(ctx, q, "tasks", "", limit)
-	if err != nil {
-		return nil, err
-	}
-	docs, err := h.store.Search(ctx, q, "docs", "", limit)
-	if err != nil {
-		return nil, err
-	}
-	rows := make([]store.SearchResult, 0, len(tasks)+len(docs))
-	for i := 0; i < len(tasks) || i < len(docs); i++ {
-		if i < len(tasks) {
-			rows = append(rows, tasks[i])
-		}
-		if i < len(docs) {
-			rows = append(rows, docs[i])
-		}
-	}
-	if len(rows) > limit {
-		rows = rows[:limit]
-		for i := range rows {
-			rows[i].Truncated = true
-		}
-	}
-	return rows, nil
 }
 
 // searchResponseFor derives the page flags from the rows: any row marked

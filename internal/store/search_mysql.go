@@ -1,18 +1,31 @@
 package store
 
-import "strings"
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+)
 
-// Search on MySQL (hk 5912). PostgreSQL answers scopes "all", "docs" and
-// "tasks" with full-text matching (to_tsvector / plainto_tsquery) OR ILIKE. The
-// MySQL schema has no FULLTEXT index on these tables (the ngram index is B8
-// work), so the MySQL statements keep the ILIKE half: a case-insensitive LIKE
-// over the same columns, which PostgreSQL's ILIKE also matches. A multi-word
-// query matches here only when its words appear together in order; PostgreSQL
-// also matches the same words in any order.
+// Search on MySQL (hk 5912, hk 12354). PostgreSQL answers with full-text
+// matching (to_tsvector / plainto_tsquery) OR ILIKE. The MySQL schema has no
+// FULLTEXT index on these tables (the ngram index is B8 work), so MySQL matches
+// with LIKE.
+//
+// Words (searchWords): the query is split at white space and a text matches when
+// it holds every word, in any order, without regard to case. A query of more
+// than searchMaxWords words is matched as one phrase. All words must be in one
+// field: a task's title, its body or one comment, each as written or in its
+// Korean translation; for a document, its key and body together.
+//
+// Documents are read newest first by id, in primary-key ranges (scanDocsMySQL),
+// so a search over a large table answers with what it has read when the time is
+// up. The bodies of automatic review prompts are not searched.
 //
 // Snippets: ts_headline has no MySQL equivalent, so a snippet is 160
-// characters starting 40 characters before the first case-insensitive match,
-// or the first 160 characters when the match is not in that text.
+// characters starting 40 characters before the first query word found in the
+// text, or the first 160 characters when no word is in it.
 //
 // Matching is case-insensitive through LOWER on both sides, because the MySQL
 // collation (utf8mb4_0900_bin) is case-sensitive. `key` is reserved in MySQL, so
@@ -37,25 +50,125 @@ func mysqlContainsPattern(q string) string {
 	return "%" + mysqlLikeEscaper.Replace(q) + "%"
 }
 
+// searchMaxWords is the longest query MySQL matches word by word.
+const searchMaxWords = 8
+
+// searchWords is the words a MySQL search looks for: the query split at white
+// space, or the whole query as one phrase when it has more than searchMaxWords.
+func searchWords(q string) []string {
+	words := strings.Fields(q)
+	if len(words) == 0 || len(words) > searchMaxWords {
+		return []string{q}
+	}
+	return words
+}
+
+// mysqlHoldsAll is the predicate "expr holds every word", with its arguments.
+func mysqlHoldsAll(expr string, words []string) (string, []any) {
+	conds := make([]string, len(words))
+	args := make([]any, len(words))
+	for i, w := range words {
+		conds[i] = "LOWER(" + expr + ") LIKE LOWER(?) ESCAPE '!'"
+		args[i] = mysqlContainsPattern(w)
+	}
+	return "(" + strings.Join(conds, " AND ") + ")", args
+}
+
+// mysqlSnippet is the snippet of expr around the first of words that it holds,
+// with its arguments.
+func mysqlSnippet(expr string, words []string) (string, []any) {
+	sql := "CASE "
+	args := make([]any, 0, 2*len(words))
+	for _, w := range words {
+		sql += "WHEN LOCATE(LOWER(?), LOWER(" + expr + ")) > 0 " +
+			"THEN SUBSTRING(" + expr + ", GREATEST(1, LOCATE(LOWER(?), LOWER(" + expr + ")) - 40), 160) "
+		args = append(args, w, w)
+	}
+	return sql + "ELSE LEFT(" + expr + ", 160) END", args
+}
+
 // docExactMySQL is the documents row for a numeric id query. Its arguments are
 // the id, then the session twice; ExactNumericHit uses the same statement.
 const docExactMySQL = "SELECT `key`,session,kind,LEFT(body,160),created_at FROM documents WHERE id=? AND (?='' OR session=?)"
 
-// docsSearchMySQL is the documents part of scope "all" and "docs" on MySQL, in
-// the column order of the PostgreSQL statement. q is matched as PostgreSQL
-// matches it: literally inside LOCATE, and literally inside LIKE (see
-// mysqlContainsPattern). fetch is the page size plus one, as in the PostgreSQL
-// statement.
-func docsSearchMySQL(q, session string, fetch int) (string, []any) {
+// docReviewPromptMySQL is true for the prompts of automatic reviews (keys
+// briefs/mwr-* and review/mwr-*). They are a large part of all document text, so
+// only their keys are searched.
+const docReviewPromptMySQL = "LEFT(d.`key`, 11) IN ('briefs/mwr-', 'review/mwr-')"
+
+// docsRangeMySQL finds the lower bound of one scan range: the id of the
+// OFFSET-th document below the last range. Its arguments are that bound and the
+// range's row count minus one.
+const docsRangeMySQL = "SELECT id FROM documents FORCE INDEX (PRIMARY) WHERE id < ? ORDER BY id DESC LIMIT 1 OFFSET ?"
+
+// docsSearchMySQL is the documents part of scope "all" and "docs" on MySQL over
+// one id range [from, below), newest first, in the column order of the
+// PostgreSQL statement. limit is the rows still wanted.
+func docsSearchMySQL(q, session string, from, below int64, limit int) (string, []any) {
+	words := searchWords(q)
+	snippet, args := mysqlSnippet("d.body", words)
+	match, matchArgs := mysqlHoldsAll("CASE WHEN "+docReviewPromptMySQL+" THEN d.`key` ELSE CONCAT(d.`key`, ' ', d.body) END", words)
 	sql := "SELECT 'docs' scope, d.`key` item_key, d.session, d.kind, d.`key` title, " +
-		"CASE WHEN LOCATE(LOWER(?), LOWER(d.body)) > 0 " +
-		"THEN SUBSTRING(d.body, GREATEST(1, LOCATE(LOWER(?), LOWER(d.body)) - 40), 160) " +
-		"ELSE LEFT(d.body, 160) END snippet, " +
+		"CASE WHEN " + docReviewPromptMySQL + " THEN LEFT(d.body, 160) ELSE " + snippet + " END snippet, " +
 		"CAST('{}' AS JSON) refs, d.created_at " +
-		"FROM documents d " +
-		"WHERE (? = '' OR d.session = ?) AND LOWER(CONCAT(d.`key`, ' ', d.body)) LIKE LOWER(?) ESCAPE '!' " +
-		"ORDER BY d.created_at DESC, d.`key`, d.session, d.`key` LIMIT ?"
-	return sql, []any{q, q, session, session, mysqlContainsPattern(q), fetch}
+		"FROM documents d FORCE INDEX (PRIMARY) " +
+		"WHERE d.id >= ? AND d.id < ? AND (? = '' OR d.session = ?) AND " + match + " " +
+		"ORDER BY d.id DESC LIMIT ?"
+	args = append(args, from, below, session, session)
+	args = append(args, matchArgs...)
+	return sql, append(args, limit)
+}
+
+// The rows of one scan range. The first range is small, so a common word answers
+// at once; each next one doubles up to the largest, which keeps both the round
+// trips and the work lost to a deadline small.
+const (
+	docsScanFirstRows = 500
+	docsScanMaxRows   = 4000
+)
+
+// docsScanProbe lets a test fix the range size and act after a range that is not
+// the last. Production code never puts one on the context.
+type docsScanProbe struct {
+	rows       int
+	afterRange func(context.Context)
+}
+
+type docsScanProbeKey struct{}
+
+// scanDocsMySQL reads documents newest first by id until it has fetch hits or
+// has read them all. The hits read before an error are returned with it, so a
+// deadline keeps them.
+func (s *Store) scanDocsMySQL(ctx context.Context, q, session string, fetch int) ([]SearchResult, error) {
+	size, largest := docsScanFirstRows, docsScanMaxRows
+	probe, _ := ctx.Value(docsScanProbeKey{}).(docsScanProbe)
+	if probe.rows > 0 {
+		size, largest = probe.rows, probe.rows
+	}
+	out := []SearchResult{}
+	for below := int64(math.MaxInt64); ; size = min(2*size, largest) {
+		var from int64
+		args := []any{below, size - 1}
+		if capture, ok := ctx.Value(searchCaptureKey{}).(searchCapture); ok {
+			capture(docsRangeMySQL, args)
+		}
+		switch err := s.db().QueryRow(ctx, docsRangeMySQL, args...).Scan(&from); {
+		case errors.Is(err, ErrNoRows):
+			from = 0 // fewer rows than one range are left
+		case err != nil:
+			return out, fmt.Errorf("search docs range: %w", err)
+		}
+		sql, args := docsSearchMySQL(q, session, from, below, fetch-len(out))
+		hits, err := s.queryDocHits(ctx, sql, args)
+		out = append(out, hits...)
+		if err != nil || len(out) >= fetch || from == 0 {
+			return out, err
+		}
+		below = from
+		if probe.afterRange != nil {
+			probe.afterRange(ctx)
+		}
+	}
 }
 
 // tasksExactMySQL is the tasks row for a numeric id query: the id, then the lane
@@ -66,63 +179,79 @@ const tasksExactMySQL = "SELECT CAST(t.id AS CHAR),t.lane,t.kind,t.title," + tas
 // twin is to_regclass('task_comments').
 const tasksProbeCommentsMySQL = "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'task_comments')"
 
-// tasksSearchMySQL is scope "tasks" on MySQL: the same four candidate arms as
-// searchTasks (title, translated body, comment bodies), one row per task with
-// the lowest match rank and then the newest created_at, as PostgreSQL's
-// DISTINCT ON keeps. The window functions pick that row before the LIMIT, so a
+// tasksSearchMySQL is scope "tasks" on MySQL: the title, the body and the
+// comment bodies, each as written or translated, one row per task with the
+// lowest match rank and then the newest created_at, as PostgreSQL's DISTINCT ON
+// keeps. The window functions pick that row before the LIMIT, so a
 // comment-heavy task cannot fill the page. fetch is the page size plus one.
 func tasksSearchMySQL(q, lane string, fetch int, comments bool) (string, []any) {
-	pat := mysqlContainsPattern(q)
-	// titleMatch: the task title, or its Korean translation, contains the term.
-	const titleMatch = "(LOWER(t.title) LIKE LOWER(?) ESCAPE '!' OR EXISTS (SELECT 1 FROM translations tr WHERE tr.entity='task' AND tr.entity_id=CAST(t.id AS CHAR) AND tr.field='title' AND tr.lang='ko' AND tr.source_sha256=SHA2(t.title,256) AND LOWER(tr.text) LIKE LOWER(?) ESCAPE '!'))"
-	const titleWindow = "CASE WHEN LOCATE(LOWER(?), LOWER(t.title)) > 0 " +
-		"THEN SUBSTRING(t.title, GREATEST(1, LOCATE(LOWER(?), LOWER(t.title)) - 40), 160) ELSE LEFT(t.title, 160) END"
+	words := searchWords(q)
+	// translated is what the translation of one field holds every word of.
+	translated, translatedArgs := mysqlHoldsAll("tr.text", words)
+	translatedSnippet, translatedSnippetArgs := mysqlSnippet("tr.text", words)
 
-	titleSnippet := "COALESCE((SELECT SUBSTRING(tr.text, GREATEST(1, LOCATE(LOWER(?), LOWER(tr.text)) - 40), 160) " +
-		"FROM translations tr WHERE tr.entity='task' AND tr.entity_id=CAST(t.id AS CHAR) AND tr.field='title' AND tr.lang='ko' " +
-		"AND tr.source_sha256=SHA2(t.title,256) AND LOWER(tr.text) LIKE LOWER(?) ESCAPE '!'), " + titleWindow + ")"
+	// titleMatch: the task title, or its Korean translation, holds the words.
+	title, titleArgs := mysqlHoldsAll("t.title", words)
+	titleTranslation := "FROM translations tr WHERE tr.entity='task' AND tr.entity_id=CAST(t.id AS CHAR) AND tr.field='title' AND tr.lang='ko' AND tr.source_sha256=SHA2(t.title,256) AND " + translated
+	titleMatch := "(" + title + " OR EXISTS (SELECT 1 " + titleTranslation + "))"
+	titleMatchArgs := append(append([]any{}, titleArgs...), translatedArgs...)
+	titleSnippet, titleSnippetArgs := mysqlSnippet("t.title", words)
 
 	parts := []string{
-		"SELECT 'tasks' scope, CAST(t.id AS CHAR) item_key, t.lane session, t.kind, t.title, " + titleSnippet + " snippet, " +
+		"SELECT 'tasks' scope, CAST(t.id AS CHAR) item_key, t.lane session, t.kind, t.title, " +
+			"COALESCE((SELECT " + translatedSnippet + " " + titleTranslation + "), " + titleSnippet + ") snippet, " +
 			taskRefsExprMySQL + " refs, t.created_at, 0 match_rank FROM tasks t WHERE (? = '' OR t.lane = ?) AND " + titleMatch,
 	}
-	args := []any{
-		// titleSnippet: translated (LOCATE, LIKE), then the title window (LOCATE twice).
-		q, pat, q, q,
-		// the lane filter, then titleMatch.
-		lane, lane, pat, pat,
-	}
+	var args []any
+	args = append(args, translatedSnippetArgs...)
+	args = append(args, translatedArgs...)
+	args = append(args, titleSnippetArgs...)
+	args = append(args, lane, lane)
+	args = append(args, titleMatchArgs...)
 
-	// A translated body is a task hit that ranks below a title hit.
+	// The body arm reads the document body_doc names, and its translation. It
+	// ranks below a title hit. STRAIGHT_JOIN keeps tasks the driving table, so
+	// each document is one lookup by key and documents is never scanned.
+	body, bodyArgs := mysqlHoldsAll("d.body", words)
+	bodySnippet, bodySnippetArgs := mysqlSnippet("d.body", words)
 	parts = append(parts,
 		"SELECT 'tasks' scope, CAST(t.id AS CHAR) item_key, t.lane session, t.kind, t.title, "+
-			"SUBSTRING(tr.text, GREATEST(1, LOCATE(LOWER(?), LOWER(tr.text)) - 40), 160) snippet, "+
+			"CASE WHEN "+translated+" THEN "+translatedSnippet+" ELSE "+bodySnippet+" END snippet, "+
 			taskRefsExprMySQL+" refs, t.created_at, 1 match_rank "+
-			"FROM tasks t JOIN documents d ON d.`key` = SUBSTRING_INDEX(t.body_doc, '#', 1) "+
-			"JOIN translations tr ON tr.entity='task' AND tr.entity_id=CAST(t.id AS CHAR) AND tr.field='body' AND tr.lang='ko' "+
+			"FROM tasks t STRAIGHT_JOIN documents d ON d.`key` = SUBSTRING_INDEX(t.body_doc, '#', 1) "+
+			"LEFT JOIN translations tr ON tr.entity='task' AND tr.entity_id=CAST(t.id AS CHAR) AND tr.field='body' AND tr.lang='ko' "+
 			"AND tr.source_sha256=SHA2(d.body,256) "+
-			"WHERE (? = '' OR t.lane = ?) AND LOWER(tr.text) LIKE LOWER(?) ESCAPE '!' AND NOT "+titleMatch)
-	args = append(args, q, lane, lane, pat, pat, pat)
+			"WHERE (? = '' OR t.lane = ?) AND ("+body+" OR "+translated+") AND NOT "+titleMatch)
+	args = append(args, translatedArgs...)
+	args = append(args, translatedSnippetArgs...)
+	args = append(args, bodySnippetArgs...)
+	args = append(args, lane, lane)
+	args = append(args, bodyArgs...)
+	args = append(args, translatedArgs...)
+	args = append(args, titleMatchArgs...)
 
 	if comments {
 		// The comment arm keeps the newest matching comment of each task. The
 		// window runs after the WHERE, as PostgreSQL's DISTINCT ON does.
-		commentSnippet := "COALESCE((SELECT SUBSTRING(tr.text, GREATEST(1, LOCATE(LOWER(?), LOWER(tr.text)) - 40), 160) " +
-			"FROM translations tr WHERE tr.entity='task_comment' AND tr.entity_id=CAST(c.id AS CHAR) AND tr.field='body' AND tr.lang='ko' " +
-			"AND tr.source_sha256=SHA2(c.body,256) AND LOWER(tr.text) LIKE LOWER(?) ESCAPE '!'), " +
-			"CASE WHEN LOCATE(LOWER(?), LOWER(c.body)) > 0 " +
-			"THEN SUBSTRING(c.body, GREATEST(1, LOCATE(LOWER(?), LOWER(c.body)) - 40), 160) ELSE LEFT(c.body, 160) END)"
+		comment, commentArgs := mysqlHoldsAll("c.body", words)
+		commentSnippet, commentSnippetArgs := mysqlSnippet("c.body", words)
+		commentTranslation := "FROM translations tr WHERE tr.entity='task_comment' AND tr.entity_id=CAST(c.id AS CHAR) AND tr.field='body' AND tr.lang='ko' AND tr.source_sha256=SHA2(c.body,256) AND " + translated
 		parts = append(parts,
 			"SELECT 'tasks' scope, item_key, session, kind, title, snippet, refs, created_at, 2 match_rank FROM ("+
-				"SELECT CAST(t.id AS CHAR) item_key, t.lane session, t.kind, t.title, "+commentSnippet+" snippet, "+
+				"SELECT CAST(t.id AS CHAR) item_key, t.lane session, t.kind, t.title, "+
+				"COALESCE((SELECT "+translatedSnippet+" "+commentTranslation+"), "+commentSnippet+") snippet, "+
 				taskRefsExprMySQL+" refs, t.created_at, "+
 				"ROW_NUMBER() OVER (PARTITION BY t.id ORDER BY c.created_at DESC, c.id DESC) rn "+
 				"FROM task_comments c JOIN tasks t ON t.id = c.task_id "+
-				"WHERE (? = '' OR t.lane = ?) AND (LOWER(c.body) LIKE LOWER(?) ESCAPE '!' OR EXISTS (SELECT 1 FROM translations tr "+
-				"WHERE tr.entity='task_comment' AND tr.entity_id=CAST(c.id AS CHAR) AND tr.field='body' AND tr.lang='ko' "+
-				"AND tr.source_sha256=SHA2(c.body,256) AND LOWER(tr.text) LIKE LOWER(?) ESCAPE '!')) AND NOT "+titleMatch+
+				"WHERE (? = '' OR t.lane = ?) AND ("+comment+" OR EXISTS (SELECT 1 "+commentTranslation+")) AND NOT "+titleMatch+
 				") cm WHERE cm.rn = 1")
-		args = append(args, q, pat, q, q, lane, lane, pat, pat, pat, pat)
+		args = append(args, translatedSnippetArgs...)
+		args = append(args, translatedArgs...)
+		args = append(args, commentSnippetArgs...)
+		args = append(args, lane, lane)
+		args = append(args, commentArgs...)
+		args = append(args, translatedArgs...)
+		args = append(args, titleMatchArgs...)
 	}
 
 	sql := "SELECT scope, item_key, session, kind, title, snippet, refs, created_at FROM (" +

@@ -16,8 +16,8 @@ import (
 const tasksSearchMaxLimit = 50
 
 // SearchTasks finds tasks by words across every state. Words match the same
-// rows the task search matches: titles (plus Korean title translations),
-// translated bodies and comment bodies. Results come back in search order —
+// rows the task search matches: titles, bodies and comment bodies, each also in
+// its Korean translation (on PostgreSQL a body only in translation). Results come back in search order —
 // relevance first, newest first within equal rank — with truncated reporting
 // a cut window. state accepts one current or old state name; openOnly keeps
 // only unfinished tasks (everything but merged, deployed, completed, dropped
