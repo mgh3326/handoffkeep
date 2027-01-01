@@ -52,8 +52,8 @@ func TestAgentsSendTheSameRequestAsDots(t *testing.T) {
 	}{
 		{
 			name:   "request",
-			dots:   []string{"dots", "request", "--target-service", "duet", "--title", "Research", "--body", "Please investigate", "--requester-lane", "desk", "--project", "experiment", "--idempotency-key", "k1"},
-			agents: []string{"agents", "request", "--agent", "duet", "--title", "Research", "--body", "Please investigate", "--requester-lane", "desk", "--project", "experiment", "--idempotency-key", "k1"},
+			dots:   []string{"dots", "request", "--target-service", "duet", "--work", "research", "--needs", "none", "--title", "Research", "--body", "Please investigate", "--requester-lane", "desk", "--project", "experiment", "--idempotency-key", "k1"},
+			agents: []string{"agents", "request", "--agent", "duet", "--work", "research", "--needs", "none", "--title", "Research", "--body", "Please investigate", "--requester-lane", "desk", "--project", "experiment", "--idempotency-key", "k1"},
 		},
 		{
 			name:   "results",
@@ -109,7 +109,7 @@ func TestAgentsRequestSendsTheNamedAgent(t *testing.T) {
 	h, seen := agentServer(t)
 	for _, name := range store.MCPServices() {
 		*seen = nil
-		if _, _, err := runAgainstStderr(h, "agents", "request", "--agent", name, "--title", "T", "--body", "B", "--requester-lane", "desk", "--project", "experiment"); err != nil {
+		if _, _, err := runAgainstStderr(h, "agents", "request", "--agent", name, "--work", "research", "--title", "T", "--body", "B", "--requester-lane", "desk", "--project", "experiment"); err != nil {
 			t.Fatalf("--agent %s: %v", name, err)
 		}
 		if len(*seen) != 1 || string((*seen)[0].Body["target_service"]) != `"`+name+`"` {
@@ -148,6 +148,45 @@ func TestAgentsRequestNeedsAKnownAgent(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// agents request must name its kind of work; dots keeps sending without one.
+func TestAgentsRequestNeedsWork(t *testing.T) {
+	h, seen := agentServer(t)
+	tail := []string{"--title", "T", "--body", "B", "--requester-lane", "desk", "--project", "experiment"}
+	_, err := runAgainst(h, append([]string{"agents", "request", "--agent", "duet"}, tail...)...)
+	if err == nil || !strings.Contains(err.Error(), "--work draw|try|research|opinion") || len(*seen) != 0 {
+		t.Fatalf("err=%v sent=%+v", err, *seen)
+	}
+	if _, _, err := runAgainstStderr(h, append([]string{"dots", "request"}, tail...)...); err != nil {
+		t.Fatal(err)
+	}
+	if len(*seen) != 1 || (*seen)[0].Body["work"] != nil {
+		t.Fatalf("dots request without work sent %+v", *seen)
+	}
+}
+
+func TestAgentsRequestSendsTheWorkFields(t *testing.T) {
+	h, seen := agentServer(t)
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	if _, _, err := runAgainstStderr(h, "agents", "request", "--agent", "duet", "--title", "T", "--body", "B",
+		"--requester-lane", "desk", "--project", "experiment", "--work", "draw",
+		"--attachment", a, "--attachment", b, "--screen-commit", "9f14c82", "--screen-date", "2027-01-01",
+		"--keep", "colors", "--may-change", "layout", "--address", "https://example.test/build",
+		"--needs", "operator", "--needs", "mac"); err != nil {
+		t.Fatal(err)
+	}
+	if len(*seen) != 1 {
+		t.Fatalf("sent %+v", *seen)
+	}
+	for field, want := range map[string]string{
+		"work": `"draw"`, "attachments": `["` + a + `","` + b + `"]`, "screen_commit": `"9f14c82"`, "screen_date": `"2027-01-01"`,
+		"keep": `"colors"`, "may_change": `"layout"`, "address": `"https://example.test/build"`, "needs": `["operator","mac"]`,
+	} {
+		if got := string((*seen)[0].Body[field]); got != want {
+			t.Errorf("%s = %s, want %s", field, got, want)
+		}
 	}
 }
 
@@ -225,7 +264,7 @@ func TestAgentRefusalsKeepTheirMessages(t *testing.T) {
 	// --target-service, agents takes --agent.
 	requests := map[string][]string{
 		"dots":   {"request", "--target-service", "duet", "--title", "T", "--body", "B"},
-		"agents": {"request", "--agent", "duet", "--title", "T", "--body", "B"},
+		"agents": {"request", "--agent", "duet", "--work", "research", "--title", "T", "--body", "B"},
 	}
 	for _, word := range []string{"dots", "agents"} {
 		for _, c := range append(cases, struct {

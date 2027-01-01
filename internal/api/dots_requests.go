@@ -21,6 +21,9 @@ func (s Server) dotsRequestCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.DotsRequestInput.TargetService = in.TargetService
+	if s.Service.Attachments != nil {
+		in.DotsRequestInput.Files = s.Service.Attachments
+	}
 	task, err := s.Service.Store.CreateDotsRequest(r.Context(), client, in.DotsRequestInput)
 	if err != nil {
 		appErr(w, r, err)

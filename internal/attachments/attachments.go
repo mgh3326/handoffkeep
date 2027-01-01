@@ -329,6 +329,9 @@ type Manager struct {
 	// Now is the clock for upload expiry and the staging sweep; nil means the
 	// wall clock. Tests inject it.
 	Now func() time.Time
+	// SizeCheckTimeout bounds one ObjectSizes call; zero means
+	// DefaultSizeCheckTimeout. Tests shorten it.
+	SizeCheckTimeout time.Duration
 }
 
 func (m *Manager) now() time.Time {
@@ -739,6 +742,69 @@ func FormatDisposition(kind, filename string) string {
 	}
 	return disposition
 }
+
+// DefaultSizeCheckTimeout bounds one ObjectSizes call. It is well under the
+// CLI's 20 seconds for a request, so a silent store is answered by name.
+const DefaultSizeCheckTimeout = 8 * time.Second
+
+// ObjectSizes asks the object store for the size of each content address, one
+// HEAD each and all at once: S3 has no call for several. An address the store
+// does not hold is absent from the result. Any other failure, and a store that
+// has not answered for all of them within the time limit, is an error. No
+// object is read.
+func (m *Manager) ObjectSizes(ctx context.Context, shas []string) (map[string]int64, error) {
+	if !m.Enabled {
+		return nil, ErrDisabled
+	}
+	limit := m.SizeCheckTimeout
+	if limit <= 0 {
+		limit = DefaultSizeCheckTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	type answer struct {
+		sha  string
+		size int64
+		err  error
+	}
+	// Buffered, so a HEAD that outlives the limit never blocks on its answer.
+	answers := make(chan answer, len(shas))
+	slots := make(chan struct{}, sizeCheckParallel)
+	for _, sha := range shas {
+		if !store.ValidSHA256(sha) {
+			return nil, errors.New("invalid attachment sha")
+		}
+		go func() {
+			select {
+			case slots <- struct{}{}:
+			case <-ctx.Done():
+				answers <- answer{sha: sha, err: ctx.Err()}
+				return
+			}
+			defer func() { <-slots }()
+			info, err := m.Objects.Head(ctx, key(sha))
+			answers <- answer{sha: sha, size: info.Size, err: err}
+		}()
+	}
+	out := make(map[string]int64, len(shas))
+	for range shas {
+		select {
+		case a := <-answers:
+			switch {
+			case a.err == nil:
+				out[a.sha] = a.size
+			case !errors.Is(a.err, ErrObjectNotFound):
+				return nil, fmt.Errorf("%w: %v", ErrObjectStore, a.err)
+			}
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w: %v", ErrObjectStore, ctx.Err())
+		}
+	}
+	return out, nil
+}
+
+// sizeCheckParallel caps the HEADs one ObjectSizes call has in flight.
+const sizeCheckParallel = 20
 
 // Attachment reads one hot attachment row without opening or signing its
 // object. Archived and missing rows keep the same errors as the signing

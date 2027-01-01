@@ -80,6 +80,22 @@ type DotsRequestInput struct {
 	// task references in the same transaction as the request; the request's
 	// binding is unchanged. Each key must name a stored document.
 	DocKeys []string `json:"docs,omitempty"`
+	// Work names the kind of work: draw, try, research or opinion (hk
+	// 12437). A request that names it carries the fields below and is refused
+	// when the material of that kind is missing or cannot be opened
+	// (dots_material.go). Empty is the request as it was before, and then none
+	// of the fields may be set.
+	Work         string   `json:"work,omitempty"`
+	Attachments  []string `json:"attachments,omitempty"`
+	ScreenCommit string   `json:"screen_commit,omitempty"`
+	ScreenDate   string   `json:"screen_date,omitempty"`
+	Keep         string   `json:"keep,omitempty"`
+	MayChange    string   `json:"may_change,omitempty"`
+	Address      string   `json:"address,omitempty"`
+	Needs        []string `json:"needs,omitempty"`
+	// Files is the file store the request's attachments are proven against;
+	// it is supplied by the server, never by a caller.
+	Files RequestFiles `json:"-"`
 	// TargetService is supplied only by store callers.
 	TargetService string `json:"-"`
 }
@@ -102,6 +118,17 @@ func (s *Store) CreateDotsRequest(ctx context.Context, by string, in DotsRequest
 	request, err := prepareDotsRequest(by, by, in, true)
 	if err != nil {
 		return Task{}, err
+	}
+	// The material is proven before the transaction: the file store is not
+	// asked while the task-mutation lock is held. A replay answers first.
+	if request.work != nil {
+		existing, replayed, err := s.dotsRequestReplay(ctx, request)
+		if err != nil || replayed {
+			return existing, err
+		}
+		if err := s.checkRequestMaterial(ctx, request.input, *request.work); err != nil {
+			return Task{}, err
+		}
 	}
 	var out Task
 	err = s.retryTx(ctx, func() error {
@@ -134,6 +161,8 @@ type preparedDotsRequest struct {
 	input                                      DotsRequestInput
 	item                                       triageItem
 	taskLane, requesterLane, sourceRef, digest string
+	// work is nil for a request that names no kind of work.
+	work *RequestWork
 	// agentSend is set only by CreateAgentRequest: the sending service is
 	// recorded in tasks.created_by as agent:<service>, the second-hop, rate
 	// and open-request limits are enforced, and the owner-lane notice and MCP
@@ -203,11 +232,19 @@ func prepareDotsRequest(by, keyScope string, in DotsRequestInput, laneInDigest b
 	if _, invalid := dotsNotifyLanes(in.Body, lane); len(invalid) > 0 {
 		return preparedDotsRequest{}, dotsRequestInvalid("the [알릴 레인] line names a lane that is not [A-Za-z0-9._-]{1,128}")
 	}
+	work := requestWork(in)
+	if err := checkRequestWorkKind(work); err != nil {
+		return preparedDotsRequest{}, err
+	}
 	var project *string
 	if in.Project != "" {
 		project = &in.Project
 	}
-	item := triageItem{Title: in.Title, Body: dotsRequestBody(in), Kind: "verify", Project: project}
+	body := dotsRequestBody(in)
+	if work != nil {
+		body = requestWorkLines(*work) + body
+	}
+	item := triageItem{Title: in.Title, Body: body, Kind: "verify", Project: project}
 	if err := checkTriageItem(item); err != nil {
 		// The bounds are the intake validator's; a secret-like title or body
 		// keeps guard's own refusal.
@@ -238,6 +275,15 @@ func prepareDotsRequest(by, keyScope string, in DotsRequestInput, laneInDigest b
 		// every request without one is unchanged.
 		digestParts = append(digestParts, strings.Join(in.DocKeys, "\x01"))
 	}
+	if work != nil {
+		// Only a request that names its work adds this part, so the digest of
+		// every request without one is unchanged.
+		encoded, err := json.Marshal(work)
+		if err != nil {
+			return preparedDotsRequest{}, err
+		}
+		digestParts = append(digestParts, "work:"+string(encoded))
+	}
 	requestHash := sha256.Sum256([]byte(strings.Join(digestParts, "\x00")))
 	requestDigest := hex.EncodeToString(requestHash[:])
 	var sourceRef string
@@ -258,7 +304,7 @@ func prepareDotsRequest(by, keyScope string, in DotsRequestInput, laneInDigest b
 	}
 	return preparedDotsRequest{
 		input: in, item: item, taskLane: taskLane, requesterLane: lane,
-		sourceRef: sourceRef, digest: requestDigest,
+		sourceRef: sourceRef, digest: requestDigest, work: work,
 	}, nil
 }
 
@@ -343,6 +389,19 @@ func (s *Store) createDotsRequestTx(ctx context.Context, tx transaction, by stri
 		}
 		if err := s.updateTaskReturningCore(ctx, tx, &x, x.ID, `UPDATE tasks SET refs=jsonb_set(refs,'{dots_choice}',$2::jsonb) WHERE id=$1 RETURNING `, []any{x.ID, string(declared)},
 			`UPDATE tasks SET refs=JSON_SET(refs,'$.dots_choice',CAST(? AS JSON)) WHERE id=?`, []any{string(declared), x.ID}); err != nil {
+			return Task{}, false, err
+		}
+	}
+	if work := request.work; work != nil {
+		if err := linkRequestFilesTx(ctx, tx, s.dialect, x.ID, work.Attachments); err != nil {
+			return Task{}, false, err
+		}
+		stored, err := json.Marshal(work)
+		if err != nil {
+			return Task{}, false, err
+		}
+		if err := s.updateTaskReturningCore(ctx, tx, &x, x.ID, `UPDATE tasks SET refs=jsonb_set(refs,'{work}',$2::jsonb) WHERE id=$1 RETURNING `, []any{x.ID, string(stored)},
+			`UPDATE tasks SET refs=JSON_SET(refs,'$.work',CAST(? AS JSON)) WHERE id=?`, []any{string(stored), x.ID}); err != nil {
 			return Task{}, false, err
 		}
 	}

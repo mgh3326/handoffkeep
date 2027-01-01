@@ -633,6 +633,9 @@ func (s *Store) transitionTaskTx(ctx context.Context, tx transaction, id int64, 
 		if refs.DotsChoice != nil {
 			return Task{}, invalidTask("invalid task transition: dots_choice is written by dots request creation only")
 		}
+		if refs.Work != nil {
+			return Task{}, invalidTask("invalid task transition: work is written by dots request creation only")
+		}
 	}
 	if err := s.lockTx(ctx, tx, flowTaskMutationLockID); err != nil {
 		return Task{}, err
