@@ -28,15 +28,19 @@ func retentionJob(t *testing.T, s *Store, jobID, state string, endedAt *time.Tim
 VALUES(?,0,'test-host',?,'tester',NOW(6),NOW(6),?)`, jobID, state, endedAt)
 }
 
-// docsFlowTask is the tasks area's flowTask without linkage, on MySQL.
-func docsFlowTask(t *testing.T, s *Store, kind, state string) Task {
+// docsFlowTask is the tasks area's flowTask on MySQL.
+func docsFlowTask(t *testing.T, s *Store, kind, state string, withLinkage bool) Task {
 	t.Helper()
 	ctx := t.Context()
 	x, err := s.CreateTask(ctx, Task{Lane: relaneLane(t, "flow"), Title: "flow " + state, Kind: kind, Priority: 5, CreatedBy: "tester", Project: projectPtr(testProjectName)})
 	if err != nil {
 		t.Fatal(err)
 	}
-	mysqlSetupExec(t, s, `UPDATE tasks SET state=? WHERE id=?`, state, x.ID)
+	if withLinkage {
+		mysqlSetupExec(t, s, `UPDATE tasks SET state=?, claimed_by='seed-worker', refs=JSON_SET(refs,'$.job_id','seed-job') WHERE id=?`, state, x.ID)
+	} else {
+		mysqlSetupExec(t, s, `UPDATE tasks SET state=? WHERE id=?`, state, x.ID)
+	}
 	got, found, err := s.GetTask(ctx, x.ID)
 	if err != nil || !found {
 		t.Fatalf("seed found=%t err=%v", found, err)
@@ -82,7 +86,7 @@ func TestPruneRetentionDeletesOnlyMergedEndedOld(t *testing.T) {
 	retentionDoc(t, s, "review/mwr-999-zzz-p1-9", "brief", "mwr-999-zzz-p1-9", nil)
 	bound := retentionDoc(t, s, "review/mwr-101-second-p1-5", "brief", "mwr-101-aaa-p1-1", nil)
 	mysqlSetupExec(t, s, `INSERT INTO yt_article_bindings(document_id,tenant,article_id,project_id,origin,bound_by,bound_at) VALUES(?,'tenant','article-1','PROJ','import_verified','test',NOW(6))`, bound.ID)
-	task := docsFlowTask(t, s, "implement", "backlog")
+	task := docsFlowTask(t, s, "implement", "backlog", false)
 	mysqlSetupExec(t, s, `INSERT INTO change_tasks(change_id, task_id, relation, created_at) VALUES(?,?,'implements',NOW(6))`, mergedOld, task.ID)
 	// The same task also implements the still-open change: its open prompt
 	// must survive even though the task has a merged change.
