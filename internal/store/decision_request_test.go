@@ -52,7 +52,7 @@ func decisionInput() DecisionRequestInput {
 }
 
 func TestDecisionRequestRecommendationAndDefaultAreSeparate(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := decisionTask(t, s, "in_progress")
 	got, err := s.RecordDecisionRequest(ctx, task.ID, "director-1", decisionInput())
@@ -99,7 +99,7 @@ func TestDecisionRequestRecommendationAndDefaultAreSeparate(t *testing.T) {
 // A3: a passed deadline is "overdue, not applied" — never applied by time
 // alone. Only a default_applied resolution with a receipt reads as applied.
 func TestDecisionRequestDeadlinePassedIsNotApplied(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := decisionTask(t, s, "in_progress")
 	in := decisionInput()
@@ -148,7 +148,7 @@ func TestDecisionRequestDeadlinePassedIsNotApplied(t *testing.T) {
 // A5/A9: a new request on the same task replaces an open one only when it
 // names it, gets a new id and revision, and never carries the old answer.
 func TestDecisionRequestSupersedeNeverInheritsAnswer(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := decisionTask(t, s, "in_progress")
 	first, err := s.RecordDecisionRequest(ctx, task.ID, "director-1", decisionInput())
@@ -226,7 +226,7 @@ func TestDecisionRequestSupersedeNeverInheritsAnswer(t *testing.T) {
 // A9 duplicate send: a retry returns the same request_id and writes nothing;
 // a retried resolution is idempotent; a different one is refused.
 func TestDecisionRequestDuplicateSend(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := decisionTask(t, s, "claimed")
 	first, err := s.RecordDecisionRequest(ctx, task.ID, "director-1", decisionInput())
@@ -285,7 +285,7 @@ func TestDecisionRequestDuplicateSend(t *testing.T) {
 // its open request (hk 6339): the request is no longer open, and it keeps its
 // history. Its decision rows are never read as merges.
 func TestDecisionRequestStateIndependentAndSettledWithdraw(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	backlog := decisionTask(t, s, "backlog")
 	if _, err := s.RecordDecisionRequest(ctx, backlog.ID, "director-1", decisionInput()); err != nil {
@@ -357,7 +357,7 @@ func TestDecisionRequestStateIndependentAndSettledWithdraw(t *testing.T) {
 // A blocking request moves the task to needs_decision in the same write and
 // is listed once: as a request, not also as a generic task decision.
 func TestDecisionRequestBlockListsOnce(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := decisionTask(t, s, "in_progress")
 	in := decisionInput()
@@ -417,7 +417,7 @@ func TestDecisionRequestBlockListsOnce(t *testing.T) {
 // Rejections: zero options, unknown task, missing default action, default
 // option outside the set, and the 300-BYTE label limit with multibyte text.
 func TestDecisionRequestRejections(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := decisionTask(t, s, "in_progress")
 	cases := map[string]func(*DecisionRequestInput){
@@ -490,7 +490,7 @@ func TestDecisionRequestRejections(t *testing.T) {
 // Resolve first, then resume: once the request is answered the blocked task
 // leaves needs_decision normally, and the answer stays on the request.
 func TestDecisionRequestResolveThenResume(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := decisionTask(t, s, "in_progress")
 	in := decisionInput()
@@ -512,7 +512,7 @@ func TestDecisionRequestResolveThenResume(t *testing.T) {
 // stays, and the clear is one awaiting event true to false that names the
 // request and who answered it.
 func TestDecisionRequestAnswerClearsFlag(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := decisionTask(t, s, "in_progress")
 	in := decisionInput()
@@ -546,7 +546,7 @@ func TestDecisionRequestAnswerClearsFlag(t *testing.T) {
 // Another open row that sets the flag keeps it when the request is answered.
 // Answering that row clears the flag through the flag path.
 func TestDecisionRequestAnswerKeepsFlagForOtherBlocker(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := decisionTask(t, s, "in_progress")
 	in := decisionInput()
@@ -555,11 +555,14 @@ func TestDecisionRequestAnswerKeepsFlagForOtherBlocker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx, err := s.pool.Begin(ctx)
+	// A store transaction: its commit numbers the row's sync_log entry.
+	tx, release, err := s.begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := openDecisionTx(ctx, tx, decisionOpen{Source: DecisionSourceTaskFlag, SourceRef: strconv.FormatInt(task.ID, 10) + "/other", TaskID: task.ID, Lane: task.Lane, Question: "second question", At: time.Now().UTC()}); err != nil {
+	defer release()
+	defer tx.Rollback(ctx)
+	if _, _, err := mysqlOpenDecisionTx(ctx, tx, decisionOpen{Source: DecisionSourceTaskFlag, SourceRef: strconv.FormatInt(task.ID, 10) + "/other", TaskID: task.ID, Lane: task.Lane, Question: "second question", At: time.Now().UTC()}); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -576,7 +579,7 @@ func TestDecisionRequestAnswerKeepsFlagForOtherBlocker(t *testing.T) {
 		t.Fatal(err)
 	}
 	var status string
-	if err := s.pool.QueryRow(ctx, `SELECT status FROM decision_requests WHERE task_id=$1 AND source=$2`, task.ID, DecisionSourceTaskFlag).Scan(&status); err != nil || status != "answered" {
+	if err := s.db().QueryRow(ctx, `SELECT status FROM decision_requests WHERE task_id=? AND source=?`, task.ID, DecisionSourceTaskFlag).Scan(&status); err != nil || status != "answered" {
 		t.Fatalf("flag row status=%q err=%v, want answered", status, err)
 	}
 }

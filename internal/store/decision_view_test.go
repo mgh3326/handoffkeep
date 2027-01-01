@@ -14,14 +14,12 @@ func TestDecisionTabInvalid(t *testing.T) {
 }
 
 func TestDecisionTabCountsAndTruncation(t *testing.T) {
-	s := schemaStore(t, "decision_tab")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	now := time.Now().UTC()
-	_, err := s.pool.Exec(ctx, `INSERT INTO decision_requests(source,source_ref,question,status,due_at,created_at,updated_at)
- SELECT 'chat',n::text,'fixture','open',CASE WHEN n <= 2 THEN $1::timestamptz ELSE NULL END,$1,$1 FROM generate_series(1,201) n`, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO decision_requests(source,source_ref,question,status,due_at,created_at,updated_at)
+ WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<201)
+ SELECT 'chat',CAST(n AS CHAR),'fixture','open',CASE WHEN n <= 2 THEN ? ELSE NULL END,?,? FROM seq`, now, now, now)
 	got, err := s.ListDecisionTab(ctx, "open", now, 200)
 	if err != nil {
 		t.Fatal(err)
@@ -45,15 +43,12 @@ func TestDecisionTabCountsAndTruncation(t *testing.T) {
 }
 
 func TestListDecisionAttempts(t *testing.T) {
-	s := schemaStore(t, "decision_attempt_list")
+	s := mysqlSchemaStore(t)
 	task := decisionTask(t, s, "backlog")
 	ctx := t.Context()
 	now := time.Now().UTC()
 	for _, result := range []string{"pending_confirmation", "stale_revision"} {
-		_, err := s.pool.Exec(ctx, `INSERT INTO decision_answer_attempts(channel,event_key,payload_hash,task_id,revision_request_id,actor,result,received_at) VALUES('session',$1,'fixture',$2,'dr-1-1','fixture',$1,$3)`, result, task.ID, now)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mysqlSetupExec(t, s, `INSERT INTO decision_answer_attempts(channel,event_key,payload_hash,task_id,revision_request_id,actor,result,received_at) VALUES('session',?,'fixture',?,'dr-1-1','fixture',?,?)`, result, task.ID, result, now)
 	}
 	got, err := s.ListDecisionAttempts(ctx, task.ID, 10)
 	if err != nil {
@@ -65,7 +60,7 @@ func TestListDecisionAttempts(t *testing.T) {
 }
 
 func TestDecisionTabAnsweredRequestStates(t *testing.T) {
-	s := schemaStore(t, "decision_tab_states")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	for _, kind := range []string{DecisionRequestAnswered, DecisionRequestDefaultApplied, DecisionRequestWithdrawn} {
 		task := decisionTask(t, s, "backlog")
@@ -101,14 +96,11 @@ func TestDecisionTabAnsweredRequestStates(t *testing.T) {
 }
 
 func TestDecisionTabCleanup(t *testing.T) {
-	s := schemaStore(t, "decision_tab_cleanup")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task := decisionTask(t, s, "dropped")
 	now := time.Now().UTC()
-	_, err := s.pool.Exec(ctx, `INSERT INTO decision_requests(source,source_ref,task_id,status,created_at,updated_at) VALUES('task_flag','fixture',$1,'open',$2,$2)`, task.ID, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO decision_requests(source,source_ref,task_id,status,created_at,updated_at) VALUES('task_flag','fixture',?,'open',?,?)`, task.ID, now, now)
 	out, err := s.ListDecisionTab(ctx, "cleanup", now, 200)
 	if err != nil || len(out.Items) != 1 || out.Items[0].TaskID == nil || *out.Items[0].TaskID != task.ID {
 		t.Fatalf("cleanup=%+v err=%v", out, err)

@@ -9,7 +9,7 @@ import (
 // its mcp_write_audit row is written in the answer's transaction. A keyed
 // replay of the same answer writes no second row.
 func TestDecisionAnswerMCPChannelAndAudit(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
@@ -22,12 +22,12 @@ func TestDecisionAnswerMCPChannelAndAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	var channel string
-	if err := s.pool.QueryRow(ctx, `SELECT channel FROM decision_answer_attempts WHERE id=$1`, first.AttemptID).Scan(&channel); err != nil || channel != DecisionChannelMCP {
+	if err := s.db().QueryRow(ctx, `SELECT channel FROM decision_answer_attempts WHERE id=?`, first.AttemptID).Scan(&channel); err != nil || channel != DecisionChannelMCP {
 		t.Fatalf("attempt channel=%q err=%v", channel, err)
 	}
 	count := func() int {
 		var n int
-		if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool=$1 AND actor=$2 AND idempotency_key=$3`, write.Tool, write.Actor, write.Key).Scan(&n); err != nil {
+		if err := s.db().QueryRow(ctx, `SELECT count(*) FROM mcp_write_audit WHERE tool=? AND actor=? AND idempotency_key=?`, write.Tool, write.Actor, write.Key).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -47,7 +47,7 @@ func TestDecisionAnswerMCPChannelAndAudit(t *testing.T) {
 // Invariant: the answer channels mcp and dots are accepted; an unknown channel
 // is still refused before any attempt is written.
 func TestDecisionAnswerChannelWhitelist(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)

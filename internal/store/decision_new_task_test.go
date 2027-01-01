@@ -25,7 +25,7 @@ func TestDecisionRequestGroundSecretRefused(t *testing.T) {
 
 // Invariant: a new task is refused, with nothing written, before the request
 // write can refuse it: a secret-like ground is caught before the pool is
-// reached. The MySQL path runs in TestMySQLNewTaskDecisionFilesTaskAndRequest.
+// reached.
 func TestNewTaskRefusedBeforeAnyWrite(t *testing.T) {
 	ctx := context.Background()
 	in := NewTaskDecisionInput{Project: "p", Lane: "mac-lane", Request: decisionInput()}
@@ -37,27 +37,59 @@ func TestNewTaskRefusedBeforeAnyWrite(t *testing.T) {
 	}
 }
 
-// Invariant: an option attachment that no attachments row holds refuses the
-// new-task call before the task row is written, so the refusal files nothing.
-func TestNewTaskAttachmentRefusalFilesNothing(t *testing.T) {
-	s := schemaStore(t, "newtask")
+// TestNewTaskDecisionFilesTaskAndRequest runs `decisions ask --new-task` end
+// to end: the task is filed with the question as its title and the request is
+// recorded on it. Invariant: an option attachment that no attachments row holds
+// refuses the new-task call before the task row is written, so the refusal
+// files nothing.
+func TestNewTaskDecisionFilesTaskAndRequest(t *testing.T) {
 	ctx := context.Background()
-	if _, err := s.AddTaskProject(ctx, "newtask-project", "tester"); err != nil {
+	s := mysqlSchemaStore(t)
+	project, lane := "newtask-project", "mac-lane"
+	if _, err := s.AddTaskProject(ctx, project, "tester"); err != nil {
 		t.Fatal(err)
 	}
-	question := "newtask attachment refusal question"
+
+	question := "new-task question"
 	in := decisionInput()
 	in.Question = question
-	in.Options.Options[0].Attachments = []DecisionOptionAttachment{{SHA256: strings.Repeat("a", 64)}}
-	_, err := s.RecordDecisionRequestNewTask(ctx, "tester", NewTaskDecisionInput{Project: "newtask-project", Lane: "mac-lane", Request: in})
+	got, err := s.RecordDecisionRequestNewTask(ctx, "tester", NewTaskDecisionInput{Project: project, Lane: lane, Request: in})
+	if err != nil {
+		t.Fatalf("new task: %v", err)
+	}
+	if got.Duplicate || got.Task.ID < 1 {
+		t.Fatalf("result=%+v, want a new task with an id", got)
+	}
+	if got.Task.Kind != "decide" || got.Task.Title != question || got.Task.Lane != lane {
+		t.Fatalf("task=%+v, want kind decide titled with the question on lane %s", got.Task, lane)
+	}
+	stored, found, err := s.GetTask(ctx, got.Task.ID)
+	if err != nil || !found {
+		t.Fatalf("get task %d: found=%t err=%v", got.Task.ID, found, err)
+	}
+	if stored.Title != question || stored.Project == nil || *stored.Project != project {
+		t.Fatalf("stored task=%+v, want the question on project %s", stored, project)
+	}
+
+	refused := decisionInput()
+	refused.Question = "newtask attachment refusal question"
+	refused.Options.Options[0].Attachments = []DecisionOptionAttachment{{SHA256: strings.Repeat("a", 64)}}
+	_, err = s.RecordDecisionRequestNewTask(ctx, "tester", NewTaskDecisionInput{Project: project, Lane: lane, Request: refused})
 	if !errors.Is(err, ErrDecisionAttachmentNotFound) {
 		t.Fatalf("err=%v, want ErrDecisionAttachmentNotFound", err)
 	}
 	var n int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM tasks WHERE title=$1`, question).Scan(&n); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT count(*) FROM tasks WHERE title=?`, refused.Question).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
 		t.Fatalf("refused new-task call left %d task row(s)", n)
+	}
+	filed, err := s.ListTasks(ctx, lane, "", "", &project, nil, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(filed) != 1 {
+		t.Fatalf("refused new-task call left %d task row(s) on lane %s, want the one filed above", len(filed), lane)
 	}
 }

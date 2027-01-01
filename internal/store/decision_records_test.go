@@ -11,12 +11,23 @@ import (
 	"github.com/mgh3326/handoffkeep/internal/guard"
 )
 
-// Each test runs in a throwaway schema so it can count every decision row.
-func decisionStore(t *testing.T) *Store { return schemaStore(t, "decision_records") }
+// Each test runs on its own database so it can count every decision row.
+func decisionStore(t *testing.T) *Store { return mysqlSchemaStore(t) }
+
+// decisionRelayStore is for the tests in which a relay event opens or closes a
+// decision request. On MySQL it does neither (hk 12467), so they run on
+// PostgreSQL in a throwaway schema.
+func decisionRelayStore(t *testing.T) *Store { return schemaStore(t, "decision_records") }
 
 func decisionRowsWhere(t *testing.T, s *Store, where string, args ...any) []DecisionRecord {
 	t.Helper()
-	rows, err := s.pool.Query(t.Context(), `SELECT `+decisionRecordColumns+` FROM decision_requests WHERE `+where+` ORDER BY id`, args...)
+	query := `SELECT ` + decisionRecordColumns + ` FROM decision_requests WHERE ` + where + ` ORDER BY id`
+	// where uses $n binds: frontier_test.go and yt_decisions_test.go call this
+	// on PostgreSQL stores.
+	if s.dialect == mysqlDialect {
+		query, args = mysqlDecisionBinds(query, args)
+	}
+	rows, err := s.db().Query(t.Context(), query, args...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,6 +58,22 @@ func onlyDecision(t *testing.T, rows []DecisionRecord, status string) DecisionRe
 		t.Fatalf("rows=%+v, want one %s", rows, status)
 	}
 	return rows[0]
+}
+
+// decisionDispositionGen is dispositionGen on MySQL.
+func decisionDispositionGen(t *testing.T, s *Store, id int64) int64 {
+	t.Helper()
+	tx, release, err := s.begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	defer tx.Rollback(t.Context())
+	gen, err := dispositionGenTx(t.Context(), tx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return gen
 }
 
 func decisionRelay(t *testing.T, s *Store, x RelayEvent) (RelayEvent, bool) {
@@ -213,10 +240,7 @@ func TestDecisionRecordDispositionOperatorOnly(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("create created=%v err=%v", created, err)
 	}
-	gen, err := dispositionGen(ctx, s.pool, item.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	gen := decisionDispositionGen(t, s, item.ID)
 	row := onlyDecision(t, decisionRowsWhere(t, s, `task_id=$1`, item.ID), DecisionStatusOpen)
 	if row.Source != DecisionSourceTaskFlag || row.SourceRef != fmt.Sprintf("%d/%d", item.ID, gen) || row.Options == nil || row.Recommended != "E" {
 		t.Fatalf("disposition row=%+v", row)
@@ -289,8 +313,9 @@ func TestDecisionRecordTaskRequest(t *testing.T) {
 	}
 }
 
+// On PostgreSQL until hk 12467: on MySQL a relay event opens no decision request.
 func TestDecisionRecordJobEscalate(t *testing.T) {
-	s := decisionStore(t)
+	s := decisionRelayStore(t)
 	ctx := t.Context()
 	task := decisionTask(t, s, "backlog")
 	if _, _, err := s.ClaimJob(ctx, Job{JobID: "dr-esc-1", TaskID: &task.ID, Host: "host-a", CreatedBy: "decision-test"}); err != nil {
@@ -330,8 +355,9 @@ func TestDecisionRecordJobEscalate(t *testing.T) {
 
 // A lane ask closes only on an exact "[decision-answered] #<id>:" reply from
 // its own lane, after it; every other reply leaves the ask and its row open.
+// On PostgreSQL until hk 12467: on MySQL a relay event opens no decision request.
 func TestDecisionRecordLaneEvent(t *testing.T) {
-	s := decisionStore(t)
+	s := decisionRelayStore(t)
 	q, created := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "ask-lane", EventID: "ask-1", Text: "[decision-needed] pick one?"})
 	if !created {
 		t.Fatal("ask not created")
@@ -454,10 +480,11 @@ func TestDecisionRecordSupersededWhenTaskEnds(t *testing.T) {
 	}
 }
 
+// On PostgreSQL until hk 12467: on MySQL a relay event opens no decision request.
 func TestDecisionRecordSupersededWhenJobEnds(t *testing.T) {
 	for _, end := range []string{"completed", "lost"} {
 		t.Run(end, func(t *testing.T) {
-			s := decisionStore(t)
+			s := decisionRelayStore(t)
 			ctx := t.Context()
 			task := decisionTask(t, s, "backlog")
 			refs := map[string]string{}
@@ -486,8 +513,9 @@ func TestDecisionRecordSupersededWhenJobEnds(t *testing.T) {
 }
 
 // The relay event that closes an escalation in the source supersedes its row.
+// On PostgreSQL until hk 12467: on MySQL a relay event opens no decision request.
 func TestDecisionRecordSupersededByJobEndEvent(t *testing.T) {
-	s := decisionStore(t)
+	s := decisionRelayStore(t)
 	task := decisionTask(t, s, "backlog")
 	if _, _, err := s.ClaimJob(t.Context(), Job{JobID: "dr-relay-end", TaskID: &task.ID, Host: "host-a", CreatedBy: "decision-test"}); err != nil {
 		t.Fatal(err)
@@ -548,9 +576,7 @@ func TestDecisionRecordSnoozeAndExpiry(t *testing.T) {
 
 	// Expiry: open until expires_at, then listed as expired; the stored status
 	// stays open.
-	if _, err := s.pool.Exec(ctx, `UPDATE decision_requests SET expires_at=$2 WHERE id=$1`, expiring.ID, t0.Add(2*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE decision_requests SET expires_at=? WHERE id=?`, t0.Add(2*time.Hour), expiring.ID)
 	if listedIDs(t, s, DecisionRecordFilter{}, t0)[expiring.ID] != DecisionStatusOpen {
 		t.Fatal("record hidden before its expiry")
 	}
@@ -602,8 +628,9 @@ func TestDecisionRecordOverdueIsDisplayOnly(t *testing.T) {
 	}
 }
 
+// On PostgreSQL until hk 12467: on MySQL a relay event opens no decision request.
 func TestTasklessJobDecisions(t *testing.T) {
-	s := decisionStore(t)
+	s := decisionRelayStore(t)
 	for _, id := range []string{"taskless-escalation", "taskless-lane"} {
 		if _, _, err := s.ClaimJob(t.Context(), Job{JobID: id, Host: "host-a", CreatedBy: "decision-test"}); err != nil {
 			t.Fatal(err)

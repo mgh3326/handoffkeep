@@ -26,7 +26,7 @@ func dotsClaim(request DecisionRequest, quote string) ResolveDecisionInput {
 func attemptQuote(t *testing.T, s *Store, id int64) string {
 	t.Helper()
 	var quote string
-	if err := s.pool.QueryRow(context.Background(), `SELECT COALESCE(operator_quote,'') FROM decision_answer_attempts WHERE id=$1`, id).Scan(&quote); err != nil {
+	if err := s.db().QueryRow(context.Background(), `SELECT COALESCE(operator_quote,'') FROM decision_answer_attempts WHERE id=?`, id).Scan(&quote); err != nil {
 		t.Fatal(err)
 	}
 	return quote
@@ -49,7 +49,7 @@ func openRequestOf(t *testing.T, s *Store, taskID int64) DecisionRequest {
 // operator_direct request. The record keeps channel dots, the words and
 // operator_decided, and the asking lane gets the answer notice.
 func TestResolveDecisionDotsQuoteClosesOperatorOnly(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := humanOnlyRequest(t, s, task.ID)
@@ -62,7 +62,7 @@ func TestResolveDecisionDotsQuoteClosesOperatorOnly(t *testing.T) {
 	if out.Result != DecisionResultAnswered || out.ResolutionID == 0 || out.AttemptID == 0 {
 		t.Fatalf("out=%+v", out)
 	}
-	prov, channel, decided := resolutionProvenance(t, pool, out.ResolutionID)
+	prov, channel, decided := resolutionProvenance(t, s, out.ResolutionID)
 	if prov != DecisionProvenanceOperatorRelay || channel != DecisionChannelDots || decided != DecisionDecidedByOperator {
 		t.Fatalf("resolution prov=%q channel=%q decided_by=%q", prov, channel, decided)
 	}
@@ -73,7 +73,7 @@ func TestResolveDecisionDotsQuoteClosesOperatorOnly(t *testing.T) {
 	if got := openRequestOf(t, s, task.ID).Status; got != DecisionRequestAnswered {
 		t.Fatalf("request status=%q", got)
 	}
-	attempts := attemptsOf(t, pool, task.ID)
+	attempts := decisionAttemptsOf(t, s, task.ID)
 	if len(attempts) != 1 || attempts[0].Channel != DecisionChannelDots || attempts[0].Provenance != DecisionProvenanceOperatorRelay || attempts[0].Result != DecisionResultAnswered {
 		t.Fatalf("attempts=%+v", attempts)
 	}
@@ -89,7 +89,7 @@ func TestResolveDecisionDotsQuoteClosesOperatorOnly(t *testing.T) {
 // Invariant: a dots answer with the operator's words closes a request that
 // allows a relayed answer too, and keeps the same relayed record.
 func TestResolveDecisionDotsQuoteClosesRelayAllowed(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
 
@@ -97,7 +97,7 @@ func TestResolveDecisionDotsQuoteClosesRelayAllowed(t *testing.T) {
 	if err != nil || out.Result != DecisionResultAnswered {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
-	if prov, channel, decided := resolutionProvenance(t, pool, out.ResolutionID); prov != DecisionProvenanceOperatorRelay || channel != DecisionChannelDots || decided != DecisionDecidedByOperator {
+	if prov, channel, decided := resolutionProvenance(t, s, out.ResolutionID); prov != DecisionProvenanceOperatorRelay || channel != DecisionChannelDots || decided != DecisionDecidedByOperator {
 		t.Fatalf("prov=%q channel=%q decided_by=%q", prov, channel, decided)
 	}
 }
@@ -120,7 +120,7 @@ func TestResolveDecisionDotsWithoutWordsRefused(t *testing.T) {
 		{"blank_quote", func(r DecisionRequest) ResolveDecisionInput { return dotsClaim(r, "  \t\n ") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, pool := searchTestStore(t)
+			s := mysqlSchemaStore(t)
 			ctx := context.Background()
 			task := assistantTask(t, s, "in_progress")
 			request := humanOnlyRequest(t, s, task.ID)
@@ -132,11 +132,11 @@ func TestResolveDecisionDotsWithoutWordsRefused(t *testing.T) {
 			if got := openRequestOf(t, s, task.ID); got.Status != DecisionRequestOpen || got.Resolution != nil {
 				t.Fatalf("refusal changed the request: %+v", got)
 			}
-			attempts := attemptsOf(t, pool, task.ID)
+			attempts := decisionAttemptsOf(t, s, task.ID)
 			if len(attempts) != 1 || attempts[0].Channel != DecisionChannelDots || attempts[0].Result != decisionAttemptRefused {
 				t.Fatalf("attempts=%+v", attempts)
 			}
-			if resolutionsOf(t, pool, task.ID) != 0 {
+			if resolutionsOf(t, s, task.ID) != 0 {
 				t.Fatal("a refused dots answer wrote a resolution")
 			}
 			if n := len(requestNotices(t, s, request.ID)); n != 0 {
@@ -149,7 +149,7 @@ func TestResolveDecisionDotsWithoutWordsRefused(t *testing.T) {
 // Invariant: an operator_decided quote for another request, or for an earlier
 // revision of this one, answers nothing. The refusal is kept as an attempt.
 func TestResolveDecisionDotsRefMismatchRefused(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	first, err := s.RecordDecisionRequest(ctx, task.ID, "director-1", decisionInput())
@@ -175,7 +175,7 @@ func TestResolveDecisionDotsRefMismatchRefused(t *testing.T) {
 		{"missing", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			before := len(attemptsOf(t, pool, task.ID))
+			before := len(decisionAttemptsOf(t, s, task.ID))
 			in := dotsClaim(second.Request, "이전 답")
 			in.DecisionRef = tc.ref
 			out, err := s.ResolveDecision(ctx, in)
@@ -185,11 +185,11 @@ func TestResolveDecisionDotsRefMismatchRefused(t *testing.T) {
 			if got := openRequestOf(t, s, task.ID); got.ID != second.Request.ID || got.Status != DecisionRequestOpen {
 				t.Fatalf("request after a ref mismatch: %+v", got)
 			}
-			attempts := attemptsOf(t, pool, task.ID)
+			attempts := decisionAttemptsOf(t, s, task.ID)
 			if len(attempts) != before+1 || attempts[len(attempts)-1].Result != decisionAttemptRefused {
 				t.Fatalf("attempts=%+v", attempts)
 			}
-			if resolutionsOf(t, pool, task.ID) != 0 {
+			if resolutionsOf(t, s, task.ID) != 0 {
 				t.Fatal("a ref mismatch wrote a resolution")
 			}
 		})
@@ -199,7 +199,7 @@ func TestResolveDecisionDotsRefMismatchRefused(t *testing.T) {
 // Invariant: a refused dots answer is replayed from its attempt with the
 // refusal it first got, and the retry writes no second row.
 func TestResolveDecisionDotsRefusalReplay(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name string
@@ -226,7 +226,7 @@ func TestResolveDecisionDotsRefusalReplay(t *testing.T) {
 			if !errors.Is(err, tc.want) || again.AttemptID != first.AttemptID || again.Result != "" {
 				t.Fatalf("replay out=%+v err=%v", again, err)
 			}
-			if attempts := attemptsOf(t, pool, task.ID); len(attempts) != 1 {
+			if attempts := decisionAttemptsOf(t, s, task.ID); len(attempts) != 1 {
 				t.Fatalf("a replay wrote another attempt: %+v", attempts)
 			}
 		})

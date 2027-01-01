@@ -23,7 +23,7 @@ func TestResolveDecisionSessionQuoteClosesOperatorOnly(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, pool := searchTestStore(t)
+			s := mysqlSchemaStore(t)
 			task := assistantTask(t, s, "in_progress")
 			request := tc.build(t, s, task.ID)
 			const words = "A로 진행해, 이건 내 결정이야"
@@ -35,7 +35,7 @@ func TestResolveDecisionSessionQuoteClosesOperatorOnly(t *testing.T) {
 			if out.Result != DecisionResultAnswered || out.ResolutionID == 0 || out.AttemptID == 0 {
 				t.Fatalf("out=%+v", out)
 			}
-			prov, channel, decided := resolutionProvenance(t, pool, out.ResolutionID)
+			prov, channel, decided := resolutionProvenance(t, s, out.ResolutionID)
 			if prov != DecisionProvenanceOperatorRelay || channel != DecisionChannelSession || decided != DecisionDecidedByOperator {
 				t.Fatalf("resolution prov=%q channel=%q decided_by=%q", prov, channel, decided)
 			}
@@ -46,7 +46,7 @@ func TestResolveDecisionSessionQuoteClosesOperatorOnly(t *testing.T) {
 			if got := openRequestOf(t, s, task.ID).Status; got != DecisionRequestAnswered {
 				t.Fatalf("request status=%q", got)
 			}
-			attempts := attemptsOf(t, pool, task.ID)
+			attempts := decisionAttemptsOf(t, s, task.ID)
 			if len(attempts) != 1 || attempts[0].Channel != DecisionChannelSession || attempts[0].Provenance != DecisionProvenanceOperatorRelay || attempts[0].Result != DecisionResultAnswered {
 				t.Fatalf("attempts=%+v", attempts)
 			}
@@ -78,7 +78,7 @@ func TestResolveDecisionSessionWithoutWordsRefused(t *testing.T) {
 		{"blank_quote", func(r DecisionRequest) ResolveDecisionInput { return sessionAnswer(r, "  \t\n ") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, pool := searchTestStore(t)
+			s := mysqlSchemaStore(t)
 			task := assistantTask(t, s, "in_progress")
 			request := humanOnlyRequest(t, s, task.ID)
 
@@ -89,11 +89,11 @@ func TestResolveDecisionSessionWithoutWordsRefused(t *testing.T) {
 			if got := openRequestOf(t, s, task.ID); got.Status != DecisionRequestOpen || got.Resolution != nil {
 				t.Fatalf("refusal changed the request: %+v", got)
 			}
-			attempts := attemptsOf(t, pool, task.ID)
+			attempts := decisionAttemptsOf(t, s, task.ID)
 			if len(attempts) != 1 || attempts[0].Channel != DecisionChannelSession || attempts[0].Result != decisionAttemptRefused {
 				t.Fatalf("attempts=%+v", attempts)
 			}
-			if resolutionsOf(t, pool, task.ID) != 0 {
+			if resolutionsOf(t, s, task.ID) != 0 {
 				t.Fatal("a refused session answer wrote a resolution")
 			}
 			if n := len(requestNotices(t, s, request.ID)); n != 0 {
@@ -106,7 +106,7 @@ func TestResolveDecisionSessionWithoutWordsRefused(t *testing.T) {
 // Invariant: a session quote bound to another request, or to an earlier
 // revision of this one, answers nothing. The refusal is kept as an attempt.
 func TestResolveDecisionSessionRefMismatchRefusedAndKept(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	first, err := s.RecordDecisionRequest(ctx, task.ID, "director-1", decisionInput())
@@ -132,7 +132,7 @@ func TestResolveDecisionSessionRefMismatchRefusedAndKept(t *testing.T) {
 		{"missing", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			before := len(attemptsOf(t, pool, task.ID))
+			before := len(decisionAttemptsOf(t, s, task.ID))
 			in := sessionAnswer(second.Request, "이전 답")
 			in.DecisionRef = tc.ref
 			out, err := s.ResolveDecision(ctx, in)
@@ -142,11 +142,11 @@ func TestResolveDecisionSessionRefMismatchRefusedAndKept(t *testing.T) {
 			if got := openRequestOf(t, s, task.ID); got.ID != second.Request.ID || got.Status != DecisionRequestOpen {
 				t.Fatalf("request after a ref mismatch: %+v", got)
 			}
-			attempts := attemptsOf(t, pool, task.ID)
+			attempts := decisionAttemptsOf(t, s, task.ID)
 			if len(attempts) != before+1 || attempts[len(attempts)-1].Result != decisionAttemptRefused || attempts[len(attempts)-1].Channel != DecisionChannelSession {
 				t.Fatalf("attempts=%+v", attempts)
 			}
-			if resolutionsOf(t, pool, task.ID) != 0 {
+			if resolutionsOf(t, s, task.ID) != 0 {
 				t.Fatal("a ref mismatch wrote a resolution")
 			}
 		})
@@ -156,7 +156,7 @@ func TestResolveDecisionSessionRefMismatchRefusedAndKept(t *testing.T) {
 // Invariant: a refused session answer is replayed from its attempt with the
 // refusal it first got, and the retry writes no second row.
 func TestResolveDecisionSessionRefusalReplay(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name string
@@ -183,7 +183,7 @@ func TestResolveDecisionSessionRefusalReplay(t *testing.T) {
 			if !errors.Is(err, tc.want) || again.AttemptID != first.AttemptID || again.Result != "" {
 				t.Fatalf("replay out=%+v err=%v", again, err)
 			}
-			if attempts := attemptsOf(t, pool, task.ID); len(attempts) != 1 {
+			if attempts := decisionAttemptsOf(t, s, task.ID); len(attempts) != 1 {
 				t.Fatalf("a replay wrote another attempt: %+v", attempts)
 			}
 		})
@@ -195,7 +195,7 @@ func TestResolveDecisionSessionRefusalReplay(t *testing.T) {
 // session answer to the now-answered request is a conflict, not a second
 // close.
 func TestResolveDecisionSessionOperatorQuoteReplay(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := humanOnlyRequest(t, s, task.ID)
@@ -214,7 +214,7 @@ func TestResolveDecisionSessionOperatorQuoteReplay(t *testing.T) {
 	if out, err := s.ResolveDecision(ctx, other); err != nil || out.Result != DecisionResultConflict || !errors.Is(out.Refusal, ErrDecisionRequestResolved) {
 		t.Fatalf("second answer out=%+v err=%v", out, err)
 	}
-	if n := resolutionsOf(t, pool, task.ID); n != 1 {
+	if n := resolutionsOf(t, s, task.ID); n != 1 {
 		t.Fatalf("resolutions=%d", n)
 	}
 	if n := len(requestNotices(t, s, request.ID)); n != 1 {
@@ -226,17 +226,15 @@ func TestResolveDecisionSessionOperatorQuoteReplay(t *testing.T) {
 // effective policy is operator_direct and the console is its only answer
 // route, so a session quote that matches the request is still refused.
 func TestResolveDecisionSessionQuoteRefusedOnDisposition(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := humanOnlyRequest(t, s, task.ID)
-	if _, err := pool.Exec(ctx, `UPDATE tasks SET refs=refs||'{"disposition":{"schema":"disposition/v1","facts":{"facts_source":"gh-pr-view","facts_as_of":"2026-10-09T00:00:00Z","install":{"state":"unknown"},"residual_n":0},"recommended":"E"}}'::jsonb WHERE id=$1`, task.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs=JSON_MERGE_PATCH(refs, '{"disposition":{"schema":"disposition/v1","facts":{"facts_source":"gh-pr-view","facts_as_of":"2026-10-09T00:00:00Z","install":{"state":"unknown"},"residual_n":0},"recommended":"E"}}') WHERE id=?`, task.ID)
 	if _, err := s.ResolveDecision(ctx, sessionAnswer(request, "operator said so")); !errors.Is(err, ErrDispositionOperatorOnly) {
 		t.Fatalf("err=%v", err)
 	}
-	if resolutionsOf(t, pool, task.ID) != 0 {
+	if resolutionsOf(t, s, task.ID) != 0 {
 		t.Fatal("a session quote closed a disposition item")
 	}
 }
@@ -245,7 +243,7 @@ func TestResolveDecisionSessionQuoteRefusedOnDisposition(t *testing.T) {
 // verified console/cli answer still closes operator_direct as operator_direct;
 // an unverified cli relay still waits as pending_confirmation.
 func TestResolveDecisionSessionChangeLeavesOtherChannels(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := humanOnlyRequest(t, s, task.ID)
@@ -260,7 +258,7 @@ func TestResolveDecisionSessionChangeLeavesOtherChannels(t *testing.T) {
 	if err != nil || out.Result != DecisionResultAnswered {
 		t.Fatalf("verified out=%+v err=%v", out, err)
 	}
-	if prov, _, _ := resolutionProvenance(t, pool, out.ResolutionID); prov != DecisionProvenanceOperatorDirect {
+	if prov, _, _ := resolutionProvenance(t, s, out.ResolutionID); prov != DecisionProvenanceOperatorDirect {
 		t.Fatalf("verified provenance=%q", prov)
 	}
 }

@@ -67,7 +67,7 @@ func TestMergewakeDeployTemplateReviewAndStrictParsing(t *testing.T) {
 }
 
 func TestDecisionTemplateLeavesStoredRequestIdentical(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	task := decisionTask(t, s, "backlog")
 	in := DecisionRequestInput{Question: deploySample, Options: DecisionOptions{Options: []DecisionOption{{Key: "A", Label: "Approve this deployment"}, {Key: "B", Label: "Keep the current version"}}}, DefaultAction: "Hold; keep the current version"}

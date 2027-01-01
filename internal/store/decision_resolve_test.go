@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 type attemptRow struct {
@@ -21,9 +23,13 @@ type attemptRow struct {
 	Result     string
 }
 
+const attemptsOfQuery = `SELECT id,channel,event_key,COALESCE(request_id,''),COALESCE(question_revision,0),COALESCE(provenance,''),actor,result FROM decision_answer_attempts WHERE task_id=$1 ORDER BY id`
+
+// attemptsOf is for the PostgreSQL tests outside this area
+// (outbox_resolution_test.go); the decision tests use decisionAttemptsOf.
 func attemptsOf(t *testing.T, pool *pgxpool.Pool, taskID int64) []attemptRow {
 	t.Helper()
-	rows, err := pool.Query(context.Background(), `SELECT id,channel,event_key,COALESCE(request_id,''),COALESCE(question_revision,0),COALESCE(provenance,''),actor,result FROM decision_answer_attempts WHERE task_id=$1 ORDER BY id`, taskID)
+	rows, err := pool.Query(context.Background(), attemptsOfQuery, taskID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,18 +48,40 @@ func attemptsOf(t *testing.T, pool *pgxpool.Pool, taskID int64) []attemptRow {
 	return out
 }
 
-func resolutionsOf(t *testing.T, pool *pgxpool.Pool, taskID int64) int {
+// decisionAttemptsOf is attemptsOf on MySQL.
+func decisionAttemptsOf(t *testing.T, s *Store, taskID int64) []attemptRow {
+	t.Helper()
+	rows, err := s.db().Query(context.Background(), strings.Replace(attemptsOfQuery, "$1", "?", 1), taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []attemptRow
+	for rows.Next() {
+		var a attemptRow
+		if err := rows.Scan(&a.ID, &a.Channel, &a.EventKey, &a.Root, &a.Revision, &a.Provenance, &a.Actor, &a.Result); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func resolutionsOf(t *testing.T, s *Store, taskID int64) int {
 	t.Helper()
 	var n int
-	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM decision_resolutions WHERE task_id=$1`, taskID).Scan(&n); err != nil {
+	if err := s.db().QueryRow(context.Background(), `SELECT count(*) FROM decision_resolutions WHERE task_id=?`, taskID).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
 }
 
-func resolutionProvenance(t *testing.T, pool *pgxpool.Pool, id int64) (provenance, channel, decidedBy string) {
+func resolutionProvenance(t *testing.T, s *Store, id int64) (provenance, channel, decidedBy string) {
 	t.Helper()
-	if err := pool.QueryRow(context.Background(), `SELECT provenance,channel,decided_by FROM decision_resolutions WHERE resolution_id=$1`, id).Scan(&provenance, &channel, &decidedBy); err != nil {
+	if err := s.db().QueryRow(context.Background(), `SELECT provenance,channel,decided_by FROM decision_resolutions WHERE resolution_id=?`, id).Scan(&provenance, &channel, &decidedBy); err != nil {
 		t.Fatal(err)
 	}
 	return provenance, channel, decidedBy
@@ -70,36 +98,41 @@ func humanOnlyRequest(t *testing.T, s *Store, taskID int64) DecisionRequest {
 	return assistantRecordWith(t, s, taskID, in)
 }
 
-// TestDecisionResolutionsMigration pins version 43: both tables, the two
-// unique keys, an append-only attempts table, and the version record.
+// TestDecisionResolutionsMigration pins both tables, the two unique keys, an
+// append-only attempts table, and the ledger record of the migration that
+// creates them on MySQL.
 func TestDecisionResolutionsMigration(t *testing.T) {
-	s, pool := searchTestStore(t)
 	ctx := context.Background()
+	s, err := Open(ctx, testdb.MySQLDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
 	for _, table := range []string{"decision_answer_attempts", "decision_resolutions"} {
 		var found bool
-		if err := pool.QueryRow(ctx, `SELECT to_regclass(format('%I.%I', current_schema(), $1::text)) IS NOT NULL`, table).Scan(&found); err != nil || !found {
+		if err := s.db().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?)`, table).Scan(&found); err != nil || !found {
 			t.Fatalf("table %s found=%v err=%v", table, found, err)
 		}
 	}
-	var version int
-	if err := pool.QueryRow(ctx, `SELECT max(version) FROM schema_version`).Scan(&version); err != nil || version != SchemaVersion {
-		t.Fatalf("max version=%d err=%v want %d", version, err, SchemaVersion)
+	var recorded bool
+	if err := s.db().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE id=?)`, "20261118-mysql-decisions").Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("migration id not recorded: %v %v", recorded, err)
 	}
 	task := decisionTask(t, s, "in_progress")
-	insert := `INSERT INTO decision_answer_attempts(channel,event_key,payload_hash,task_id,revision_request_id,actor,result,received_at) VALUES('cli','k1','h',$1,'dr-1-1','a','answered',now())`
-	if _, err := pool.Exec(ctx, insert, task.ID); err != nil {
+	insert := `INSERT INTO decision_answer_attempts(channel,event_key,payload_hash,task_id,revision_request_id,actor,result,received_at) VALUES('cli','k1','h',?,'dr-1-1','a','answered',UTC_TIMESTAMP(6))`
+	if _, err := s.db().Exec(ctx, insert, task.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, insert, task.ID); err == nil || !strings.Contains(err.Error(), "decision_answer_attempts_channel_event_key_key") {
+	if _, err := s.db().Exec(ctx, insert, task.ID); err == nil || !strings.Contains(err.Error(), "decision_answer_attempts_channel_event_key") {
 		t.Fatalf("duplicate (channel,event_key): %v", err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE decision_answer_attempts SET actor='b'`); err == nil || !strings.Contains(err.Error(), "append-only") {
+	if _, err := s.db().Exec(ctx, `UPDATE decision_answer_attempts SET actor='b'`); err == nil || !strings.Contains(err.Error(), "append-only") {
 		t.Fatalf("update: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `DELETE FROM decision_answer_attempts`); err == nil || !strings.Contains(err.Error(), "append-only") {
+	if _, err := s.db().Exec(ctx, `DELETE FROM decision_answer_attempts`); err == nil || !strings.Contains(err.Error(), "append-only") {
 		t.Fatalf("delete: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO decision_answer_attempts(channel,event_key,payload_hash,task_id,revision_request_id,actor,result,received_at) VALUES('mail','k2','h',$1,'dr-1-1','a','answered',now())`, task.ID); err == nil {
+	if _, err := s.db().Exec(ctx, `INSERT INTO decision_answer_attempts(channel,event_key,payload_hash,task_id,revision_request_id,actor,result,received_at) VALUES('mail','k2','h',?,'dr-1-1','a','answered',UTC_TIMESTAMP(6))`, task.ID); err == nil {
 		t.Fatal("unknown channel accepted")
 	}
 	request := assistantRecord(t, s, task.ID)
@@ -107,15 +140,15 @@ func TestDecisionResolutionsMigration(t *testing.T) {
 	if err != nil || out.ResolutionID == 0 {
 		t.Fatalf("resolve=%+v err=%v", out, err)
 	}
-	_, err = pool.Exec(ctx, `INSERT INTO decision_resolutions(request_id,question_revision,revision_request_id,task_id,kind,provenance,channel,decided_by,recorded_by,attempt_id,committed_at)
-		VALUES($1,1,$2,$3,'answered','operator_relay','cli','x','x',$4,now())`, request.RootID(), request.ID, task.ID, out.AttemptID)
-	if err == nil || !strings.Contains(err.Error(), "decision_resolutions_request_id_question_revision_key") {
+	_, err = s.db().Exec(ctx, `INSERT INTO decision_resolutions(request_id,question_revision,revision_request_id,task_id,kind,provenance,channel,decided_by,recorded_by,attempt_id,committed_at)
+		VALUES(?,1,?,?,'answered','operator_relay','cli','x','x',?,UTC_TIMESTAMP(6))`, request.RootID(), request.ID, task.ID, out.AttemptID)
+	if err == nil || !strings.Contains(err.Error(), "decision_resolutions_request_revision") {
 		t.Fatalf("second resolution for one revision: %v", err)
 	}
 }
 
 func TestDecisionRequestRoot(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := decisionTask(t, s, "in_progress")
 	first, err := s.RecordDecisionRequest(ctx, task.ID, "director-1", decisionInput())
@@ -152,9 +185,7 @@ func TestDecisionRequestRoot(t *testing.T) {
 		t.Fatalf("a request after an answer is a new logical request: %+v err=%v", next.Request, err)
 	}
 	// A request recorded before Root existed has none and counts as its own root.
-	if _, err = pool.Exec(ctx, `UPDATE tasks SET refs = refs #- '{decision_request,root}' WHERE id=$1`, task.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs = JSON_REMOVE(refs, '$.decision_request.root') WHERE id=?`, task.ID)
 	legacy, _, err := s.GetTask(ctx, task.ID)
 	if err != nil || legacy.Refs.DecisionRequest.Root != "" || legacy.Refs.DecisionRequest.RootID() != next.Request.ID {
 		t.Fatalf("legacy request=%+v err=%v", legacy.Refs.DecisionRequest, err)
@@ -172,18 +203,18 @@ func TestDecisionRequestRoot(t *testing.T) {
 // (hk 3061): each asserts the result, the attempt row and whether a
 // resolution row exists.
 func TestResolveDecisionResults(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	check := func(t *testing.T, taskID int64, attempts []string, resolutions int) {
 		t.Helper()
 		var got []string
-		for _, a := range attemptsOf(t, pool, taskID) {
+		for _, a := range decisionAttemptsOf(t, s, taskID) {
 			got = append(got, a.Result)
 		}
 		if strings.Join(got, ",") != strings.Join(attempts, ",") {
 			t.Fatalf("attempts=%v want %v", got, attempts)
 		}
-		if n := resolutionsOf(t, pool, taskID); n != resolutions {
+		if n := resolutionsOf(t, s, taskID); n != resolutions {
 			t.Fatalf("resolutions=%d want %d", n, resolutions)
 		}
 	}
@@ -372,7 +403,7 @@ func TestResolveDecisionResults(t *testing.T) {
 }
 
 func TestResolveDecisionEventKey(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 
 	t.Run("same_key_same_payload_replays", func(t *testing.T) {
@@ -388,7 +419,7 @@ func TestResolveDecisionEventKey(t *testing.T) {
 		if err != nil || !again.Duplicate || again.Result != DecisionResultAnswered || again.ResolutionID != first.ResolutionID || again.AttemptID != first.AttemptID {
 			t.Fatalf("again=%+v err=%v", again, err)
 		}
-		if rows := attemptsOf(t, pool, task.ID); len(rows) != 1 || rows[0].EventKey != "click-1" {
+		if rows := decisionAttemptsOf(t, s, task.ID); len(rows) != 1 || rows[0].EventKey != "click-1" {
 			t.Fatalf("attempts=%+v", rows)
 		}
 	})
@@ -399,7 +430,7 @@ func TestResolveDecisionEventKey(t *testing.T) {
 		if _, err := s.ResolveDecision(ctx, answerA(request, DecisionChannelCLI, "director-1")); err != nil {
 			t.Fatal(err)
 		}
-		if rows := attemptsOf(t, pool, task.ID); len(rows) != 1 || !strings.HasPrefix(rows[0].EventKey, "auto:") {
+		if rows := decisionAttemptsOf(t, s, task.ID); len(rows) != 1 || !strings.HasPrefix(rows[0].EventKey, "auto:") {
 			t.Fatalf("attempts=%+v", rows)
 		}
 	})
@@ -416,10 +447,10 @@ func TestResolveDecisionEventKey(t *testing.T) {
 		if _, err := s.ResolveDecision(ctx, in); !errors.Is(err, ErrDecisionEventKeyConflict) {
 			t.Fatalf("err=%v", err)
 		}
-		if rows := attemptsOf(t, pool, task.ID); len(rows) != 1 {
+		if rows := decisionAttemptsOf(t, s, task.ID); len(rows) != 1 {
 			t.Fatalf("attempts=%+v", rows)
 		}
-		if n := resolutionsOf(t, pool, task.ID); n != 1 {
+		if n := resolutionsOf(t, s, task.ID); n != 1 {
 			t.Fatalf("resolutions=%d", n)
 		}
 	})
@@ -440,7 +471,7 @@ func TestResolveDecisionEventKey(t *testing.T) {
 		if err != nil || again.Result != DecisionResultAnswered || !again.Duplicate || again.ResolutionID != first.ResolutionID || again.Request.ID != request.ID {
 			t.Fatalf("again=%+v err=%v", again, err)
 		}
-		if rows := attemptsOf(t, pool, task.ID); len(rows) != 1 {
+		if rows := decisionAttemptsOf(t, s, task.ID); len(rows) != 1 {
 			t.Fatalf("attempts=%+v", rows)
 		}
 	})
@@ -480,11 +511,11 @@ func TestResolveDecisionEventKey(t *testing.T) {
 		if err != nil || again.Result != DecisionResultAnswered || !again.Duplicate || again.AttemptID != confirmed.AttemptID || again.ResolutionID != confirmed.ResolutionID {
 			t.Fatalf("confirmation replay=%+v err=%v", again, err)
 		}
-		rows := attemptsOf(t, pool, task.ID)
+		rows := decisionAttemptsOf(t, s, task.ID)
 		if len(rows) != 2 || rows[0].Result != DecisionResultPendingConfirmation || rows[1].Result != DecisionResultAnswered {
 			t.Fatalf("attempts=%+v", rows)
 		}
-		if n := resolutionsOf(t, pool, task.ID); n != 1 {
+		if n := resolutionsOf(t, s, task.ID); n != 1 {
 			t.Fatalf("resolutions=%d", n)
 		}
 	})
@@ -506,7 +537,7 @@ func TestResolveDecisionEventKey(t *testing.T) {
 		if err != nil || again.Result != DecisionResultAnswered || !again.Duplicate || again.AttemptID != dup.AttemptID || again.ResolutionID != first.ResolutionID {
 			t.Fatalf("again=%+v err=%v", again, err)
 		}
-		if rows := attemptsOf(t, pool, task.ID); len(rows) != 2 {
+		if rows := decisionAttemptsOf(t, s, task.ID); len(rows) != 2 {
 			t.Fatalf("attempts=%+v", rows)
 		}
 	})
@@ -565,7 +596,7 @@ func TestResolveDecisionEventKey(t *testing.T) {
 				task := decisionTask(t, s, "in_progress")
 				in := tc.setup(t, task.ID)
 				in.EventKey = "each-" + tc.name
-				before := len(attemptsOf(t, pool, task.ID))
+				before := len(decisionAttemptsOf(t, s, task.ID))
 				first, err := s.ResolveDecision(ctx, in)
 				if err != nil || first.Result != tc.result || !errors.Is(first.Refusal, tc.refuse) {
 					t.Fatalf("first=%+v err=%v", first, err)
@@ -574,7 +605,7 @@ func TestResolveDecisionEventKey(t *testing.T) {
 				if err != nil || again.Result != tc.result || !errors.Is(again.Refusal, tc.refuse) || !again.Duplicate || again.AttemptID != first.AttemptID || again.ResolutionID != first.ResolutionID {
 					t.Fatalf("again=%+v err=%v", again, err)
 				}
-				if rows := attemptsOf(t, pool, task.ID); len(rows) != before+1 {
+				if rows := decisionAttemptsOf(t, s, task.ID); len(rows) != before+1 {
 					t.Fatalf("attempts=%+v", rows)
 				}
 			})
@@ -626,14 +657,14 @@ func TestResolveDecisionEventKey(t *testing.T) {
 		if answered != 1 {
 			t.Fatalf("answered=%d results=%+v", answered, results)
 		}
-		if n := resolutionsOf(t, pool, task.ID); n != 1 {
+		if n := resolutionsOf(t, s, task.ID); n != 1 {
 			t.Fatalf("resolutions=%d", n)
 		}
 	})
 }
 
 func TestResolveDecisionProvenance(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	resolved := func(t *testing.T, in ResolveDecisionInput) (provenance, channel, decidedBy string) {
 		t.Helper()
@@ -641,7 +672,7 @@ func TestResolveDecisionProvenance(t *testing.T) {
 		if err != nil || out.Result != DecisionResultAnswered || out.ResolutionID == 0 {
 			t.Fatalf("out=%+v err=%v", out, err)
 		}
-		return resolutionProvenance(t, pool, out.ResolutionID)
+		return resolutionProvenance(t, s, out.ResolutionID)
 	}
 	newRequest := func(t *testing.T) (Task, DecisionRequest) {
 		task := decisionTask(t, s, "in_progress")
@@ -698,7 +729,7 @@ func TestResolveDecisionProvenance(t *testing.T) {
 		if _, err := s.ResolveDecision(ctx, verified); !errors.Is(err, ErrInvalidDecisionRequest) {
 			t.Fatalf("a verified assistant call: %v", err)
 		}
-		if rows := attemptsOf(t, pool, task.ID); len(rows) != 0 {
+		if rows := decisionAttemptsOf(t, s, task.ID); len(rows) != 0 {
 			t.Fatalf("attempts=%+v", rows)
 		}
 	})
@@ -710,7 +741,7 @@ func TestResolveDecisionProvenance(t *testing.T) {
 			t.Fatalf("pending=%+v err=%v", pending, err)
 		}
 		got, _, _ := s.GetTask(ctx, task.ID)
-		if got.Refs.DecisionRequest.Status != DecisionRequestOpen || resolutionsOf(t, pool, task.ID) != 0 {
+		if got.Refs.DecisionRequest.Status != DecisionRequestOpen || resolutionsOf(t, s, task.ID) != 0 {
 			t.Fatalf("request after a relay: %+v", got.Refs.DecisionRequest)
 		}
 		direct := answerA(request, DecisionChannelCLI, "operator")
@@ -719,7 +750,7 @@ func TestResolveDecisionProvenance(t *testing.T) {
 			t.Fatalf("provenance=%s", p)
 		}
 		var results []string
-		for _, a := range attemptsOf(t, pool, task.ID) {
+		for _, a := range decisionAttemptsOf(t, s, task.ID) {
 			results = append(results, a.Result)
 		}
 		if strings.Join(results, ",") != "pending_confirmation,answered" {

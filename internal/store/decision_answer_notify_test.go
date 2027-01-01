@@ -11,7 +11,7 @@ import (
 // answered notice to the requesting lane, named by its resolution; a replay
 // and a refusal write none.
 func TestDecisionAnswerNoticePerChannel(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	s.SetConsoleURL("https://console.example.test")
 	ctx := context.Background()
 	verified := func(r DecisionRequest, channel string) ResolveDecisionInput {
@@ -55,7 +55,7 @@ func TestDecisionAnswerNoticePerChannel(t *testing.T) {
 // Invariant: a replayed delivery writes no second notice, and a refused
 // answer writes none at all.
 func TestDecisionAnswerNoticeReplayAndRefusal(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 
 	task := assistantTask(t, s, "in_progress")
@@ -100,7 +100,7 @@ func requestNotices(t *testing.T, s *Store, requestID string) []NotificationOutb
 // clipped with "…" and a full-text note when long; an option-only answer is
 // unchanged. The asker's copy (hk 5129) carries the same text.
 func TestDecisionAnswerNoticeCarriesText(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 
 	answerText := func(request DecisionRequest, option, text string) string {
@@ -163,7 +163,7 @@ func TestDecisionAnswerNoticeCarriesText(t *testing.T) {
 }
 
 func TestDecisionAnswerNoticeCarriesLongOptionLabel(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	s.SetConsoleURL("https://console.example.test")
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")

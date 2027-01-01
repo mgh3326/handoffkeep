@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const settledBackfillID = "20261125-settled-open-decision-withdraw"
@@ -15,7 +13,7 @@ const settledBackfillID = "20261125-settled-open-decision-withdraw"
 // reason, its inbox row superseded, and drops out of drift's
 // settled_open_decision.
 func TestSettleWithdrawsOpenDecisionRequest(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	for _, to := range []string{StateMerged, StateCompleted, StateDropped} {
 		t.Run(to, func(t *testing.T) {
 			settleWithdrawCase(t, s, to)
@@ -26,14 +24,14 @@ func TestSettleWithdrawsOpenDecisionRequest(t *testing.T) {
 // TestSettleKeepsClosedDecisionRequest: an answered request is not changed by
 // settling its task.
 func TestSettleKeepsClosedDecisionRequest(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	settleKeepsCase(t, s)
 }
 
 // A settled task with only the legacy needs_decision flag has no structured
 // request to withdraw, but its flag and task_flag inbox row still must close.
 func TestSettleClearsFlagOnlyDecision(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	settleFlagOnlyCase(t, s)
 }
 
@@ -55,7 +53,7 @@ func settleFlagOnlyCase(t *testing.T, s *Store) {
 		t.Fatalf("settled task state=%s awaiting=%v", got.State, got.AwaitingDecision)
 	}
 	var open int
-	if err := s.db().QueryRow(t.Context(), s.q(`SELECT count(*) FROM decision_requests WHERE task_id=$1 AND source='task_flag' AND status='open'`, `SELECT count(*) FROM decision_requests WHERE task_id=? AND source='task_flag' AND status='open'`), task.ID).Scan(&open); err != nil {
+	if err := s.db().QueryRow(t.Context(), `SELECT count(*) FROM decision_requests WHERE task_id=? AND source='task_flag' AND status='open'`, task.ID).Scan(&open); err != nil {
 		t.Fatal(err)
 	}
 	if open != 0 {
@@ -63,32 +61,35 @@ func settleFlagOnlyCase(t *testing.T, s *Store) {
 	}
 }
 
-// TestSettledOpenDecisionBackfill: the registered migration withdraws the open
+// TestSettledOpenDecisionBackfill runs the MySQL steps of the registered
+// migration, in one transaction as the migrator does: it withdraws the open
 // request of each task already settled, supersedes its open inbox row, leaves
 // an unsettled task alone, and a second run changes nothing.
 func TestSettledOpenDecisionBackfill(t *testing.T) {
-	s, pool := searchTestStore(t)
 	ctx := context.Background()
+	s := mysqlSchemaStore(t)
 	settled, unsettledReq := settledBackfillSetup(t, s)
 
-	var m migration
-	found := false
-	for _, r := range migrationRegistry {
-		if r.ID == settledBackfillID {
-			m, found = r, true
+	var steps []string
+	for _, m := range mysqlMigrations {
+		if m.id == settledBackfillID {
+			steps = m.steps
 		}
 	}
-	if !found {
-		t.Fatalf("migration %s is not registered", settledBackfillID)
+	if len(steps) == 0 {
+		t.Fatalf("MySQL migration %s is not registered", settledBackfillID)
 	}
 	run := func() {
-		tx, err := pool.Begin(ctx)
+		tx, release, err := s.begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
+		defer release()
 		defer tx.Rollback(ctx)
-		if err := m.Apply(ctx, tx); err != nil {
-			t.Fatalf("backfill: %v", err)
+		for _, step := range steps {
+			if _, err := tx.Exec(ctx, step); err != nil {
+				t.Fatalf("backfill step: %v", err)
+			}
 		}
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
@@ -115,9 +116,9 @@ func TestSettledOpenDecisionBackfill(t *testing.T) {
 		t.Fatalf("unsettled request %s inbox status=%s, want open", unsettledReq, status)
 	}
 
-	before := backfillSnapshot(t, pool)
+	before := backfillSnapshot(t, s)
 	run()
-	if after := backfillSnapshot(t, pool); fmt.Sprint(before) != fmt.Sprint(after) {
+	if after := backfillSnapshot(t, s); fmt.Sprint(before) != fmt.Sprint(after) {
 		t.Fatalf("second run changed rows:\nbefore=%v\nafter=%v", before, after)
 	}
 }
@@ -125,15 +126,15 @@ func TestSettledOpenDecisionBackfill(t *testing.T) {
 // backfillSnapshot reads every task's refs and every inbox row's status,
 // superseded_by and updated_at, so a run that changed anything shows up as a
 // difference.
-func backfillSnapshot(t *testing.T, pool *pgxpool.Pool) []string {
+func backfillSnapshot(t *testing.T, s *Store) []string {
 	t.Helper()
 	ctx := context.Background()
 	var out []string
 	for _, q := range []string{
-		`SELECT id::text || ' ' || refs::text FROM tasks ORDER BY id`,
-		`SELECT id::text || ' ' || status || ' ' || superseded_by || ' ' || updated_at::text FROM decision_requests ORDER BY id`,
+		`SELECT CONCAT(id, ' ', refs) FROM tasks ORDER BY id`,
+		`SELECT CONCAT(id, ' ', status, ' ', superseded_by, ' ', updated_at) FROM decision_requests ORDER BY id`,
 	} {
-		rows, err := pool.Query(ctx, q)
+		rows, err := s.db().Query(ctx, q)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -47,7 +47,7 @@ func answerDecision(t *testing.T, s *Store, taskID int64, requestID, kind, optio
 func testQuestionTaskCloses(t *testing.T, kind, option, receipt string) {
 	t.Helper()
 	ctx := context.Background()
-	s := schemaStore(t, "qtask_"+kind)
+	s := mysqlSchemaStore(t)
 	res := newQuestionTask(t, s, "question-project-"+kind, "qlane-"+kind)
 	answerDecision(t, s, res.Task.ID, res.Request.ID, kind, option, receipt)
 	got, found, err := s.GetTask(ctx, res.Task.ID)
@@ -84,7 +84,7 @@ func TestQuestionTaskClosesWithDefaultApplied(t *testing.T) {
 // task the session filed itself (no question_task marker) keeps its state.
 func TestDecideTaskThatCarriesWorkStaysOpen(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "qtask_plain")
+	s := mysqlSchemaStore(t)
 	if _, err := s.AddTaskProject(ctx, "plain-project", "tester"); err != nil {
 		t.Fatal(err)
 	}
@@ -117,17 +117,13 @@ func TestDecideTaskThatCarriesWorkStaysOpen(t *testing.T) {
 // request arrives; a legacy linear row is the state the guard defends.
 func TestQuestionTaskWithAnotherOpenDecisionStaysOpen(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "qtask_other")
+	s := mysqlSchemaStore(t)
 	res := newQuestionTask(t, s, "other-project", "other-lane")
-	if _, err := s.pool.Exec(ctx, `INSERT INTO decision_requests(source,source_ref,task_id,lane,question,status,created_at,updated_at)
-		VALUES('task_flag','review-fixture',$1,$2,'a second open question','open',now(),now())`, res.Task.ID, "other-lane"); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `INSERT INTO decision_requests(source,source_ref,task_id,lane,question,status,created_at,updated_at)
+		VALUES('task_flag','review-fixture',?,?,'a second open question','open',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`, res.Task.ID, "other-lane")
 	// A flag row is written together with the task flag; set both so the task
 	// is in the state the review describes.
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET awaiting_decision=true WHERE id=$1`, res.Task.ID); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET awaiting_decision=true WHERE id=?`, res.Task.ID)
 	answerDecision(t, s, res.Task.ID, res.Request.ID, DecisionRequestAnswered, "A", "")
 	got, found, err := s.GetTask(ctx, res.Task.ID)
 	if err != nil || !found {
@@ -145,7 +141,7 @@ func TestQuestionTaskWithAnotherOpenDecisionStaysOpen(t *testing.T) {
 // that somehow has a child is carrying work and stays open.
 func TestQuestionTaskWithChildStaysOpen(t *testing.T) {
 	ctx := context.Background()
-	s := schemaStore(t, "qtask_child")
+	s := mysqlSchemaStore(t)
 	res := newQuestionTask(t, s, "child-project", "child-lane")
 	project := "child-project"
 	child, err := s.CreateTask(ctx, Task{Lane: "child-lane", Title: "child of a question", Kind: "ops", Project: &project, ParentID: &res.Task.ID, CreatedBy: "tester"})
