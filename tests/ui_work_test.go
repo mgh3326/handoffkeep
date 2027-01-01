@@ -122,6 +122,9 @@ func TestUIWorkRecords(t *testing.T) {
 			t.Fatal("missing skills")
 		}
 	}
+	if _, err := pool.ExecContext(t.Context(), `ALTER TABLE task_origins DROP CHECK task_origins_provider_check`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := pool.ExecContext(t.Context(), `ALTER TABLE task_origins RENAME COLUMN provider TO invalid_provider`); err != nil {
 		t.Fatal(err)
 	}

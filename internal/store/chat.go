@@ -787,9 +787,14 @@ func (s *Store) MarkChatMessageFailed(ctx context.Context, id int64) (ChatMessag
 	var x ChatMessage
 	var err error
 	if s.dialect == mysqlDialect {
-		_, err = s.db().Exec(ctx, `UPDATE chat_messages SET relay_state='failed' WHERE id=? AND author='operator' AND relay_state='stored'`, id)
+		var matched int64
+		matched, err = s.db().Exec(ctx, `UPDATE chat_messages SET relay_state='failed' WHERE id=? AND author='operator' AND relay_state='stored'`, id)
 		if err == nil {
-			err = scanChatMessage(s.db().QueryRow(ctx, `SELECT `+chatMessageColumns+` FROM chat_messages WHERE id=? AND author='operator' AND relay_state='failed'`, id), &x)
+			if matched == 0 {
+				err = ErrNoRows
+			} else {
+				err = scanChatMessage(s.db().QueryRow(ctx, `SELECT `+chatMessageColumns+` FROM chat_messages WHERE id=? AND author='operator' AND relay_state='failed'`, id), &x)
+			}
 		}
 	} else {
 		err = scanChatMessage(s.db().QueryRow(ctx, `UPDATE chat_messages SET relay_state='failed' WHERE id=$1 AND author='operator' AND relay_state='stored' RETURNING `+chatMessageColumns, id), &x)

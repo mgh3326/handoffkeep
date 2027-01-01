@@ -188,12 +188,8 @@ func nullableInt(v sql.NullInt64) any {
 
 func mysqlDeadlocks(t *testing.T, p *sql.DB) int64 {
 	t.Helper()
-	var name, value string
-	if err := p.QueryRowContext(t.Context(), `SHOW GLOBAL STATUS LIKE 'Innodb_deadlocks'`).Scan(&name, &value); err != nil {
-		t.Fatal(err)
-	}
-	n, err := strconv.ParseInt(value, 10, 64)
-	if err != nil {
+	var n int64
+	if err := p.QueryRowContext(t.Context(), `SELECT COALESCE(`+"`COUNT`"+`,0) FROM information_schema.INNODB_METRICS WHERE NAME='lock_deadlocks'`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	return n
