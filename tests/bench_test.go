@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
 	"github.com/mgh3326/handoffkeep/internal/api"
 	"github.com/mgh3326/handoffkeep/internal/store"
 )
@@ -186,13 +187,10 @@ func nullableInt(v sql.NullInt64) any {
 	return nil
 }
 
-func mysqlDeadlocks(t *testing.T, p *sql.DB) int64 {
-	t.Helper()
-	var n int64
-	if err := p.QueryRowContext(t.Context(), `SELECT COALESCE(`+"`COUNT`"+`,0) FROM information_schema.INNODB_METRICS WHERE NAME='lock_deadlocks'`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	return n
+// benchIsDeadlock reports whether err is MySQL error 1213, a deadlock victim.
+func benchIsDeadlock(err error) bool {
+	var me *mysql.MySQLError
+	return errors.As(err, &me) && me.Number == 1213
 }
 
 // sameRepRow compares two scanned bench_reps rows column-by-column, treating
@@ -1350,16 +1348,33 @@ func TestBenchRepsCallSitesRetryable(t *testing.T) {
 	}
 }
 
-// Two batches covering the same keys in opposite orders deadlock. PostgreSQL
-// aborts the loser (SQLSTATE 40P01) and surfaces a retryable 503; MySQL retries
-// the deadlocked transaction once, so it either succeeds on the retry or
-// surfaces the same 503. Either way the deadlocked batch leaves nothing
-// partial and the keys hold exactly one batch of rows afterwards.
+// Two transactions that lock the same two keys in opposite orders deadlock.
+// The test makes that deadlock with its own raw session R and checks it from
+// R's side of the lock graph, never from a server-wide counter:
+//
+//  1. R updates eight filler reps and then locks K2. The updates give R undo
+//     records, which count toward InnoDB's victim weight (undo records plus
+//     lock structs); row locks alone share lock structs and add little.
+//  2. The batch PUT of [K1, K2] runs. It locks K1 and then waits for K2. The
+//     test waits until performance_schema.data_lock_waits shows that wait on
+//     R's own thread, so the batch holds K1 before R asks for it.
+//  3. R asks for K1. InnoDB sees the cycle and rolls back the transaction with
+//     less weight. R's weight is the eight undo records, so the batch is the
+//     victim. R's request returns only once the batch releases K1, which only
+//     its rollback does.
+//  4. The store retries the deadlocked transaction once (retryTx on MySQL), so
+//     the batch answers 200 and each row is stored once. R then rolls back,
+//     which restores the filler rows.
+//
+// If R is the victim instead, the batch never deadlocked and the attempt
+// proves nothing; the test tries again, up to 8 attempts.
 func TestBenchRepsDeadlockRetryable(t *testing.T) {
 	s := benchStore(t)
 	p := benchPool(t)
 	benchClean(t, p)
-	if _, err := p.ExecContext(t.Context(), `DELETE FROM bench_reps WHERE created_by='bench-client' AND origin_id >= 30000`); err != nil {
+	const k1, k2 = int64(30950), int64(30951)
+	fillers := []int64{30952, 30953, 30954, 30955, 30956, 30957, 30958, 30959}
+	if _, err := p.ExecContext(t.Context(), `DELETE FROM bench_reps WHERE created_by='bench-client' AND origin_id BETWEEN 30950 AND 30959`); err != nil {
 		t.Fatal(err)
 	}
 	h := benchServer(s)
@@ -1373,88 +1388,111 @@ func TestBenchRepsDeadlockRetryable(t *testing.T) {
 	type outcome struct {
 		status int
 		errMsg string
-		batch  []map[string]any
 	}
 	doPut := func(items []map[string]any) outcome {
 		body, err := json.Marshal(map[string]any{"reps": items})
 		if err != nil {
-			return outcome{status: -1, errMsg: err.Error(), batch: items}
+			return outcome{status: -1, errMsg: err.Error()}
 		}
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, h.URL+"/v1/bench/reps", bytes.NewReader(body))
 		if err != nil {
-			return outcome{status: -1, errMsg: err.Error(), batch: items}
+			return outcome{status: -1, errMsg: err.Error()}
 		}
 		req.Header.Set("Authorization", "Bearer test-token")
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := h.Client().Do(req)
 		if err != nil {
-			return outcome{status: -1, errMsg: err.Error(), batch: items}
+			return outcome{status: -1, errMsg: err.Error()}
 		}
 		defer resp.Body.Close()
 		var parsed map[string]any
 		raw, _ := io.ReadAll(resp.Body)
 		_ = json.Unmarshal(raw, &parsed)
-		return outcome{status: resp.StatusCode, errMsg: fmt.Sprint(parsed["error"]), batch: items}
+		return outcome{status: resp.StatusCode, errMsg: fmt.Sprint(parsed["error"])}
 	}
 
-	const batchSize = 300
-	deadlocksBefore := mysqlDeadlocks(t, p)
-	deadlocked := false
-	for attempt := 0; attempt < 8 && !deadlocked; attempt++ {
-		base := int64(30000 + attempt*batchSize)
-		asc := make([]map[string]any, 0, batchSize)
-		for i := range batchSize {
-			asc = append(asc, rep(base+int64(i)))
-		}
-		desc := make([]map[string]any, 0, batchSize)
-		for i := batchSize - 1; i >= 0; i-- {
-			desc = append(desc, asc[i])
-		}
-		start := make(chan struct{})
-		res := make(chan outcome, 2)
-		go func() { <-start; res <- doPut(asc) }()
-		go func() { <-start; res <- doPut(desc) }()
-		close(start)
-		first, second := <-res, <-res
+	seed := []map[string]any{rep(k1), rep(k2)}
+	for _, f := range fillers {
+		seed = append(seed, rep(f))
+	}
+	if got := doPut(seed); got.status != http.StatusOK {
+		t.Fatalf("seed put status=%d error=%q", got.status, got.errMsg)
+	}
+	batch := []map[string]any{rep(k1), rep(k2)}
 
-		var loser outcome
-		var hasLoser bool
-		switch {
-		case first.status == http.StatusServiceUnavailable && second.status == http.StatusOK:
-			loser, hasLoser = first, true
-		case second.status == http.StatusServiceUnavailable && first.status == http.StatusOK:
-			loser, hasLoser = second, true
-		}
-		if hasLoser {
-			deadlocked = true
-			if loser.errMsg != "bench_reps_retryable" {
-				t.Fatalf("deadlocked batch status=%d error=%q want 503 bench_reps_retryable", loser.status, loser.errMsg)
-			}
-			// Exactly one batch is on disk: the deadlocked batch wrote nothing.
-			if n := benchCount(t, p, `SELECT count(*) FROM bench_reps WHERE created_by='bench-client' AND origin_id >= ? AND origin_id < ?`, base, base+batchSize); n != batchSize {
-				t.Fatalf("rows after deadlock=%d want %d (the winning batch only)", n, batchSize)
-			}
-			// The error is retryable: the identical batch lands on resend.
-			if retry := doPut(loser.batch); retry.status != http.StatusOK {
-				t.Fatalf("retry of deadlocked batch status=%d error=%q", retry.status, retry.errMsg)
-			}
-			continue
-		}
-		if first.status == http.StatusOK && second.status == http.StatusOK {
-			if mysqlDeadlocks(t, p) == deadlocksBefore {
-				continue // the batches interleaved without a deadlock this round
-			}
-			// MySQL retried the deadlocked transaction and it succeeded:
-			// the same keys still hold exactly one batch of rows.
-			if n := benchCount(t, p, `SELECT count(*) FROM bench_reps WHERE created_by='bench-client' AND origin_id >= ? AND origin_id < ?`, base, base+batchSize); n != batchSize {
-				t.Fatalf("rows after retried deadlock=%d want %d", n, batchSize)
-			}
-			deadlocked = true
-			continue
-		}
-		t.Fatalf("attempt %d: unexpected outcomes %d(%q) / %d(%q)", attempt, first.status, first.errMsg, second.status, second.errMsg)
+	// openTestDB sets @hk_bulk_load so the UPDATEs below skip the sync and
+	// append-only triggers; R rolls back, so no write survives.
+	raw := openTestDB(t, testDatabase(t))
+	fillerArgs := make([]any, len(fillers))
+	for i, f := range fillers {
+		fillerArgs[i] = f
 	}
-	if !deadlocked {
-		t.Fatal("no deadlock observed in 8 opposite-order attempts")
+	lock := func(ctx context.Context, tx *sql.Tx, origin int64) error {
+		var id int64
+		return tx.QueryRowContext(ctx, `SELECT id FROM bench_reps WHERE created_by='bench-client' AND origin_id=? FOR UPDATE`, origin).Scan(&id)
 	}
+	attempt := func() bool {
+		ctx := t.Context()
+		tx, err := raw.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		var rThread int64
+		if err := tx.QueryRowContext(ctx, `SELECT THREAD_ID FROM performance_schema.threads WHERE PROCESSLIST_ID = CONNECTION_ID()`).Scan(&rThread); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE bench_reps SET rounds=COALESCE(rounds,0)+1 WHERE created_by='bench-client' AND origin_id IN (`+questionMarks(len(fillers))+`)`, fillerArgs...); err != nil {
+			t.Fatal(err)
+		}
+		if err := lock(ctx, tx, k2); err != nil {
+			t.Fatal(err)
+		}
+		res := make(chan outcome, 1)
+		go func() { res <- doPut(batch) }()
+
+		// Wait until the batch's thread is blocked on a lock R holds.
+		waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		for benchCount(t, p, `SELECT COUNT(*) FROM performance_schema.data_lock_waits WHERE BLOCKING_THREAD_ID=?`, rThread) == 0 {
+			select {
+			case out := <-res:
+				t.Fatalf("batch answered status=%d error=%q before it waited on the raw session", out.status, out.errMsg)
+			case <-waitCtx.Done():
+				t.Fatal("the batch never waited on the raw session's lock")
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+
+		if err := lock(ctx, tx, k1); err != nil {
+			// R was the victim, so the batch never deadlocked. Its wait ended
+			// with R's rollback and it must land as a plain 200.
+			if !benchIsDeadlock(err) {
+				t.Fatalf("raw session lock of K1: err=%v want deadlock 1213", err)
+			}
+			if out := <-res; out.status != http.StatusOK {
+				t.Fatalf("batch after raw session victim status=%d error=%q want 200", out.status, out.errMsg)
+			}
+			return false
+		}
+		// R's only writes were the filler updates, which exist to weigh R down
+		// as the deadlock loser; roll them back and keep the filler rows.
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		// The batch was the victim: the store's one retry must have landed it.
+		if out := <-res; out.status != http.StatusOK {
+			t.Fatalf("deadlocked batch status=%d error=%q want 200 (the store did not retry the deadlock victim)", out.status, out.errMsg)
+		}
+		if n := benchCount(t, p, `SELECT count(*) FROM bench_reps WHERE created_by='bench-client' AND origin_id IN (?,?)`, k1, k2); n != 2 {
+			t.Fatalf("rows for the batch keys=%d want 2 (each row once)", n)
+		}
+		return true
+	}
+	for range 8 {
+		if attempt() {
+			return
+		}
+	}
+	t.Fatal("the batch was never the deadlock victim in 8 attempts")
 }
