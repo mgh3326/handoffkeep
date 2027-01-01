@@ -4,34 +4,46 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
-// TestDecisionDenyMigration pins version 46: a denied row names the attempt
-// it denies, only a denied row does, and one attempt is denied once.
+// TestDecisionDenyMigration pins the deny columns: a denied row names the
+// attempt it denies, only a denied row does, and one attempt is denied once.
+// MySQL creates them in its decisions migration, which the ledger records.
 func TestDecisionDenyMigration(t *testing.T) {
-	s := schemaStore(t, "decision_deny_mig")
 	ctx := context.Background()
-	var version int
-	if err := s.pool.QueryRow(ctx, `SELECT max(version) FROM schema_version`).Scan(&version); err != nil || version != SchemaVersion {
-		t.Fatalf("max version=%d err=%v want %d", version, err, SchemaVersion)
+	s, err := Open(ctx, testdb.MySQLDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	var recorded bool
+	if err := s.db().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE id=?)`, "20261118-mysql-decisions").Scan(&recorded); err != nil || !recorded {
+		t.Fatalf("migration id not recorded: %v %v", recorded, err)
 	}
 	task := decisionTask(t, s, "in_progress")
-	insert := `INSERT INTO decision_answer_attempts(channel,event_key,payload_hash,task_id,revision_request_id,actor,result,received_at,denies_attempt_id) VALUES('console',$2,'h',$1,'dr-1-1','a',$3,now(),$4) RETURNING id`
-	var pending int64
-	if err := s.pool.QueryRow(ctx, insert, task.ID, "k1", "pending_confirmation", nil).Scan(&pending); err != nil {
+	insert := func(key, result string, denies any) (int64, error) {
+		r, err := s.mysqlPool.ExecContext(ctx, `INSERT INTO decision_answer_attempts(channel,event_key,payload_hash,task_id,revision_request_id,actor,result,received_at,denies_attempt_id) VALUES('console',?,'h',?,'dr-1-1','a',?,UTC_TIMESTAMP(6),?)`, key, task.ID, result, denies)
+		if err != nil {
+			return 0, err
+		}
+		return r.LastInsertId()
+	}
+	pending, err := insert("k1", "pending_confirmation", nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	var id int64
-	if err := s.pool.QueryRow(ctx, insert, task.ID, "k2", "denied", nil).Scan(&id); err == nil {
+	if _, err := insert("k2", "denied", nil); err == nil {
 		t.Fatal("a denied row without denies_attempt_id was accepted")
 	}
-	if err := s.pool.QueryRow(ctx, insert, task.ID, "k3", "answered", pending).Scan(&id); err == nil {
+	if _, err := insert("k3", "answered", pending); err == nil {
 		t.Fatal("denies_attempt_id on a row that is not denied was accepted")
 	}
-	if err := s.pool.QueryRow(ctx, insert, task.ID, "k4", "denied", pending).Scan(&id); err != nil {
+	if _, err := insert("k4", "denied", pending); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.pool.QueryRow(ctx, insert, task.ID, "k5", "denied", pending).Scan(&id); err == nil {
+	if _, err := insert("k5", "denied", pending); err == nil {
 		t.Fatal("a second deny of one attempt was accepted")
 	}
 }
@@ -40,7 +52,7 @@ func TestDecisionDenyMigration(t *testing.T) {
 // (hk 3163): the request stays open, a verified answer still closes it, and
 // each refusal has its own sentinel.
 func TestResolveDecisionDeny(t *testing.T) {
-	s, pool := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	deny := func(request DecisionRequest, attemptID int64, key string) ResolveDecisionInput {
 		return ResolveDecisionInput{RequestID: request.ID, Kind: DecisionKindDeny, DeniesAttemptID: attemptID, Receipt: "relay was wrong", EventKey: key, Channel: DecisionChannelConsole, Actor: "operator:robin@example.com", Verified: true}
@@ -58,7 +70,7 @@ func TestResolveDecisionDeny(t *testing.T) {
 	deniedEvents := func(t *testing.T, taskID int64) int {
 		t.Helper()
 		var n int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id=$1 AND kind='decision' AND note LIKE 'decision-denied %'`, taskID).Scan(&n); err != nil {
+		if err := s.db().QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id=? AND kind='decision' AND note LIKE 'decision-denied %'`, taskID).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
 		return n
@@ -75,14 +87,14 @@ func TestResolveDecisionDeny(t *testing.T) {
 		}
 		var denies int64
 		var receipt string
-		if err := pool.QueryRow(ctx, `SELECT denies_attempt_id,receipt FROM decision_answer_attempts WHERE id=$1`, out.AttemptID).Scan(&denies, &receipt); err != nil || denies != pending.AttemptID || receipt != "relay was wrong" {
+		if err := s.db().QueryRow(ctx, `SELECT denies_attempt_id,receipt FROM decision_answer_attempts WHERE id=?`, out.AttemptID).Scan(&denies, &receipt); err != nil || denies != pending.AttemptID || receipt != "relay was wrong" {
 			t.Fatalf("denied row denies=%d receipt=%q err=%v", denies, receipt, err)
 		}
 		live, _, _ := s.GetTask(ctx, task.ID)
 		if live.Refs.DecisionRequest.Status != DecisionRequestOpen {
 			t.Fatalf("deny closed the request: %+v", live.Refs.DecisionRequest)
 		}
-		if n := resolutionsOf(t, pool, task.ID); n != 0 {
+		if n := resolutionsOf(t, s, task.ID); n != 0 {
 			t.Fatalf("resolutions=%d after a deny", n)
 		}
 		if n := deniedEvents(t, task.ID); n != 1 {
@@ -96,7 +108,7 @@ func TestResolveDecisionDeny(t *testing.T) {
 		if _, err = s.ResolveDecision(ctx, deny(request, pending.AttemptID, "deny-2")); !errors.Is(err, ErrDecisionAttemptDenied) {
 			t.Fatalf("second deny err=%v", err)
 		}
-		if n := len(attemptsOf(t, pool, task.ID)); n != 2 {
+		if n := len(decisionAttemptsOf(t, s, task.ID)); n != 2 {
 			t.Fatalf("attempts=%d, want relay and one deny", n)
 		}
 
@@ -162,7 +174,7 @@ func TestResolveDecisionDeny(t *testing.T) {
 		if _, err := s.ResolveDecision(ctx, deny(otherRequest, pending.AttemptID, "ref-3")); !errors.Is(err, ErrDecisionAttemptNotPending) {
 			t.Fatalf("deny of another task's attempt err=%v", err)
 		}
-		if n := len(attemptsOf(t, pool, task.ID)); n != 1 {
+		if n := len(decisionAttemptsOf(t, s, task.ID)); n != 1 {
 			t.Fatalf("refusals wrote attempts: %d", n)
 		}
 	})

@@ -10,7 +10,7 @@ import (
 // still written: the resolution closes the request, only the lane notice is
 // skipped, because the recording session saw its own answer.
 func TestDecisionAnswerNoNoticeToRecordingTaskLane(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 
 	task := assistantTask(t, s, "in_progress")
@@ -33,7 +33,7 @@ func TestDecisionAnswerNoNoticeToRecordingTaskLane(t *testing.T) {
 // console, MCP, a session answer recorded by another lane, and a session
 // answer without a recording lane.
 func TestDecisionAnswerNoticeKeptForOtherChannels(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 
 	cases := []struct {

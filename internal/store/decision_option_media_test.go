@@ -15,7 +15,7 @@ import (
 
 func decisionMediaStore(t *testing.T) *Store {
 	t.Helper()
-	return schemaStore(t, "decision_media")
+	return mysqlSchemaStore(t)
 }
 
 func mediaAttachment(t *testing.T, s *Store, n int, mime, name string) string {
@@ -203,11 +203,9 @@ func TestDecisionOptionsWithoutMediaReadAsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE tasks SET refs = COALESCE(refs, '{}'::jsonb) || $2::jsonb WHERE id=$1`, x.ID, legacy); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE tasks SET refs = JSON_MERGE_PATCH(COALESCE(refs, JSON_OBJECT()), ?) WHERE id=?`, string(legacy), x.ID)
 	var raw string
-	if err := s.pool.QueryRow(ctx, `SELECT refs->'decision_options'->>'options' FROM tasks WHERE id=$1`, x.ID).Scan(&raw); err != nil {
+	if err := s.db().QueryRow(ctx, `SELECT refs->>'$.decision_options.options' FROM tasks WHERE id=?`, x.ID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(raw, "attachments") {

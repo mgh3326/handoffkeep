@@ -8,6 +8,8 @@ import (
 // Version 48 copies every decision_notify row into decision_deliveries: a
 // channel status becomes applied_version on a pending row, unsent and failed
 // keep their final state, and last_error keeps only its code.
+// PostgreSQL only, removed with slice 8 of hk 12353: MySQL has no
+// decision_notify table and no version 48 to copy from it.
 func TestDecisionDeliveriesBackfill(t *testing.T) {
 	s := schemaStore(t, "deliveries_backfill")
 	ctx := t.Context()
@@ -79,28 +81,29 @@ func TestDecisionDeliveriesBackfill(t *testing.T) {
 // lagging row is pending, behind its request, and over an hour past its next
 // attempt.
 func TestDecisionDeliveryHygiene(t *testing.T) {
-	s := schemaStore(t, "deliveries_hygiene")
+	s := mysqlSchemaStore(t)
 	ctx := t.Context()
 	now := time.Now().UTC()
 	h, err := s.DecisionDeliveryHygiene(ctx, now)
 	if err != nil || len(h.Destinations) != 1 || h.Destinations[DecisionDestinationDiscord] != (DecisionDeliveryCounts{}) {
 		t.Fatalf("empty: %+v err=%v", h, err)
 	}
-	set := map[string]string{
-		"Q-20261105-01": `state='pending',applied_version='open',next_attempt_at=$2::timestamptz-interval '3 hours'`, // in sync
-		"Q-20261105-02": `state='pending',applied_version='',next_attempt_at=$2::timestamptz-interval '2 hours'`,     // lagging
-		"Q-20261105-03": `state='pending',applied_version='',next_attempt_at=$2::timestamptz-interval '30 minutes'`,  // due, not lagging yet
-		"Q-20261105-04": `state='unsent',next_attempt_at=$2::timestamptz`,
-		"Q-20261105-05": `state='failed',next_attempt_at=$2::timestamptz-interval '3 hours'`,
+	set := map[string]struct {
+		assign string
+		ago    time.Duration // how long before now next_attempt_at is
+	}{
+		"Q-20261105-01": {`state='pending',applied_version='open'`, 3 * time.Hour}, // in sync
+		"Q-20261105-02": {`state='pending',applied_version=''`, 2 * time.Hour},     // lagging
+		"Q-20261105-03": {`state='pending',applied_version=''`, 30 * time.Minute},  // due, not lagging yet
+		"Q-20261105-04": {`state='unsent'`, 0},
+		"Q-20261105-05": {`state='failed'`, 3 * time.Hour},
 	}
-	for id, assign := range set {
+	for id, row := range set {
 		if _, _, err := s.UpsertChatQuestion(ctx, ChatQuestion{ID: id, Lane: "hygiene-lane", Body: "question " + id}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.pool.Exec(ctx, `UPDATE decision_deliveries SET `+assign+`
-			WHERE request_id=(SELECT id FROM decision_requests WHERE source='chat' AND source_ref=$1)`, id, now); err != nil {
-			t.Fatal(err)
-		}
+		mysqlSetupExec(t, s, `UPDATE decision_deliveries SET `+row.assign+`,next_attempt_at=?
+			WHERE request_id=(SELECT id FROM decision_requests WHERE source='chat' AND source_ref=?)`, now.Add(-row.ago), id)
 	}
 	h, err = s.DecisionDeliveryHygiene(ctx, now)
 	if err != nil {

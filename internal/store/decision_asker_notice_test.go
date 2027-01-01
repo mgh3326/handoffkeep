@@ -35,7 +35,7 @@ func TestDecisionAskerNoticeLane(t *testing.T) {
 // notices, one to the task's lane and one to the asker; the same lane writes
 // only the task lane's notice.
 func TestDecisionAnswerNoticeReachesAsker(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 
 	task := assistantTask(t, s, "in_progress")
@@ -78,7 +78,7 @@ func TestDecisionAnswerNoticeReachesAsker(t *testing.T) {
 // task lane's notice stays. A console answer, and a session answer recorded
 // by another lane, still reach the asker.
 func TestDecisionAnswerNoticeSkipsRecordingAsker(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	askerRows := func(t *testing.T, requestID string) int {
 		n := 0

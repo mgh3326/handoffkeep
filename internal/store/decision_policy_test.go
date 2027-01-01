@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/mgh3326/handoffkeep/internal/testdb"
 )
 
 func policyRequest(t *testing.T, s *Store, taskID int64, policy string, humanOnly bool) DecisionRequest {
@@ -18,7 +20,7 @@ func policyRequest(t *testing.T, s *Store, taskID int64, policy string, humanOnl
 // attemptProposal reads the proposed answer an attempt kept.
 func attemptProposal(t *testing.T, s *Store, id int64) (option, text, quote *string) {
 	t.Helper()
-	if err := s.pool.QueryRow(context.Background(), `SELECT option_id,text,operator_quote FROM decision_answer_attempts WHERE id=$1`, id).Scan(&option, &text, &quote); err != nil {
+	if err := s.db().QueryRow(context.Background(), `SELECT option_id,text,operator_quote FROM decision_answer_attempts WHERE id=?`, id).Scan(&option, &text, &quote); err != nil {
 		t.Fatal(err)
 	}
 	return option, text, quote
@@ -59,7 +61,7 @@ func TestAnswerPolicyValidation(t *testing.T) {
 		}
 	}
 
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	first := policyRequest(t, s, task.ID, "", false)
@@ -79,7 +81,7 @@ func TestAnswerPolicyValidation(t *testing.T) {
 }
 
 func TestAnswerPolicyEnforceHumanOnlyForcesDirect(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	task := assistantTask(t, s, "in_progress")
 	request := policyRequest(t, s, task.ID, "", true)
 	out, err := s.ResolveDecision(context.Background(), answerA(request, DecisionChannelCLI, "worker-1"))
@@ -89,7 +91,7 @@ func TestAnswerPolicyEnforceHumanOnlyForcesDirect(t *testing.T) {
 }
 
 func TestAnswerPolicyEnforceDirectRelayPends(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	task := assistantTask(t, s, "in_progress")
 	request := policyRequest(t, s, task.ID, DecisionPolicyOperatorDirect, false)
 	in := answerA(request, DecisionChannelCLI, "worker-1")
@@ -102,33 +104,33 @@ func TestAnswerPolicyEnforceDirectRelayPends(t *testing.T) {
 	if option == nil || *option != "A" || text == nil || *text != "operator said A" {
 		t.Fatalf("pending attempt lost its proposal: option=%v text=%v", option, text)
 	}
-	if resolutionsOf(t, s.pool, task.ID) != 0 {
+	if resolutionsOf(t, s, task.ID) != 0 {
 		t.Fatal("a pending relay wrote a resolution")
 	}
 }
 
 func TestAnswerPolicyEnforceRelayAllowedAnswers(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	task := assistantTask(t, s, "in_progress")
 	request := policyRequest(t, s, task.ID, DecisionPolicyRelayAllowed, false)
 	out, err := s.ResolveDecision(context.Background(), answerA(request, DecisionChannelCLI, "worker-1"))
 	if err != nil || out.Result != DecisionResultAnswered {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
-	if prov, _, _ := resolutionProvenance(t, s.pool, out.ResolutionID); prov != DecisionProvenanceOperatorRelay {
+	if prov, _, _ := resolutionProvenance(t, s, out.ResolutionID); prov != DecisionProvenanceOperatorRelay {
 		t.Fatalf("provenance=%q", prov)
 	}
 }
 
 func TestAnswerPolicyEnforceDirectRefusesJudgement(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	task := assistantTask(t, s, "in_progress")
 	request := policyRequest(t, s, task.ID, DecisionPolicyOperatorDirect, false)
 	out, err := s.ResolveDecision(context.Background(), answerA(request, DecisionChannelAssistant, "berry-mcp"))
 	if !errors.Is(err, ErrDecisionRequestHumanOnly) || out.AttemptID == 0 {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
-	if got := attemptsOf(t, s.pool, task.ID); len(got) != 1 || got[0].Result != decisionAttemptRefused {
+	if got := decisionAttemptsOf(t, s, task.ID); len(got) != 1 || got[0].Result != decisionAttemptRefused {
 		t.Fatalf("attempts=%+v", got)
 	}
 }
@@ -142,18 +144,18 @@ func sessionAnswer(request DecisionRequest, quote string) ResolveDecisionInput {
 }
 
 func TestResolveDecisionSessionQuoteIsRelay(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
 	out, err := s.ResolveDecision(context.Background(), sessionAnswer(request, "A로 가자"))
 	if err != nil || out.Result != DecisionResultAnswered {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
-	prov, channel, decided := resolutionProvenance(t, s.pool, out.ResolutionID)
+	prov, channel, decided := resolutionProvenance(t, s, out.ResolutionID)
 	if prov != DecisionProvenanceOperatorRelay || channel != DecisionChannelSession || decided != DecisionDecidedByOperator {
 		t.Fatalf("prov=%q channel=%q decided_by=%q", prov, channel, decided)
 	}
-	if got := attemptsOf(t, s.pool, task.ID); len(got) != 1 || got[0].Channel != DecisionChannelSession {
+	if got := decisionAttemptsOf(t, s, task.ID); len(got) != 1 || got[0].Channel != DecisionChannelSession {
 		t.Fatalf("attempts=%+v", got)
 	}
 	if out.Request.Resolution.OperatorQuote != "A로 가자" || out.Request.Resolution.DecisionRef != request.ID {
@@ -166,20 +168,20 @@ func TestResolveDecisionSessionQuoteIsRelay(t *testing.T) {
 }
 
 func TestResolveDecisionSessionNoQuoteIsJudgement(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
 	out, err := s.ResolveDecision(context.Background(), sessionAnswer(request, ""))
 	if err != nil || out.Result != DecisionResultAnswered {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
-	if prov, channel, _ := resolutionProvenance(t, s.pool, out.ResolutionID); prov != DecisionProvenanceAssistantJudgement || channel != DecisionChannelSession {
+	if prov, channel, _ := resolutionProvenance(t, s, out.ResolutionID); prov != DecisionProvenanceAssistantJudgement || channel != DecisionChannelSession {
 		t.Fatalf("prov=%q channel=%q", prov, channel)
 	}
 }
 
 func TestResolveDecisionSessionRefMismatch(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
 	in := sessionAnswer(request, "A로 가자")
@@ -190,7 +192,7 @@ func TestResolveDecisionSessionRefMismatch(t *testing.T) {
 }
 
 func TestResolveDecisionSessionVerifiedRefused(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
 	in := sessionAnswer(request, "A로 가자")
@@ -198,13 +200,13 @@ func TestResolveDecisionSessionVerifiedRefused(t *testing.T) {
 	if _, err := s.ResolveDecision(context.Background(), in); !errors.Is(err, ErrInvalidDecisionRequest) {
 		t.Fatalf("err=%v", err)
 	}
-	if got := attemptsOf(t, s.pool, task.ID); len(got) != 0 {
+	if got := decisionAttemptsOf(t, s, task.ID); len(got) != 0 {
 		t.Fatalf("attempts=%+v", got)
 	}
 }
 
 func TestResolveDecisionSessionReplay(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	request := assistantRecord(t, s, task.ID)
@@ -218,7 +220,7 @@ func TestResolveDecisionSessionReplay(t *testing.T) {
 	if err != nil || !again.Duplicate || again.AttemptID != first.AttemptID || again.ResolutionID != first.ResolutionID {
 		t.Fatalf("replay=%+v err=%v", again, err)
 	}
-	if got := attemptsOf(t, s.pool, task.ID); len(got) != 1 {
+	if got := decisionAttemptsOf(t, s, task.ID); len(got) != 1 {
 		t.Fatalf("attempts=%+v", got)
 	}
 }
@@ -227,7 +229,7 @@ func TestResolveDecisionSessionReplay(t *testing.T) {
 // a direct-policy request still waits (only the session channel closes it,
 // hk 5136), and its attempt keeps option and quote.
 func TestResolveDecisionAssistantPendingKeepsQuote(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	task := assistantTask(t, s, "in_progress")
 	request := policyRequest(t, s, task.ID, DecisionPolicyOperatorDirect, false)
 	in := sessionAnswer(request, "A로 가자")
@@ -242,26 +244,28 @@ func TestResolveDecisionAssistantPendingKeepsQuote(t *testing.T) {
 	}
 }
 
-// TestDecisionSessionMigration pins version 47 in a throwaway schema: the
-// session channel is admitted and the proposal columns exist.
+// TestDecisionSessionMigration pins the session channel on a fresh database:
+// it is admitted and the proposal columns exist. MySQL creates them in its
+// decisions migration, which the ledger records.
 func TestDecisionSessionMigration(t *testing.T) {
-	s, pool := searchTestStore(t)
 	ctx := context.Background()
-	var version int
-	if err := pool.QueryRow(ctx, `SELECT max(version) FROM schema_version`).Scan(&version); err != nil || version != SchemaVersion || SchemaVersion < 47 {
-		t.Fatalf("max version=%d err=%v want %d", version, err, SchemaVersion)
-	}
-	task := decisionTask(t, s, "in_progress")
-	var id int64
-	if err := pool.QueryRow(ctx, `INSERT INTO decision_answer_attempts(channel,event_key,payload_hash,task_id,revision_request_id,actor,result,received_at,option_id,text,operator_quote)
-		VALUES('session','k1','h',$1,'dr-1-1','a','answered',now(),'A','t','q') RETURNING id`, task.ID).Scan(&id); err != nil {
+	s, err := Open(ctx, testdb.MySQLDatabase(t))
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(s.Close)
+	var recorded bool
+	if err := s.db().QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE id=?)`, "20261118-mysql-decisions").Scan(&recorded); err != nil || !recorded || SchemaVersion < 47 {
+		t.Fatalf("migration id not recorded: %v %v", recorded, err)
+	}
+	task := decisionTask(t, s, "in_progress")
+	id := mysqlSetupInsert(t, s, `INSERT INTO decision_answer_attempts(channel,event_key,payload_hash,task_id,revision_request_id,actor,result,received_at,option_id,text,operator_quote)
+		VALUES('session','k1','h',?,'dr-1-1','a','answered',UTC_TIMESTAMP(6),'A','t','q')`, task.ID)
 	option, text, quote := attemptProposal(t, s, id)
 	if option == nil || *option != "A" || text == nil || *text != "t" || quote == nil || *quote != "q" {
 		t.Fatalf("option=%v text=%v quote=%v", option, text, quote)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO decision_answer_attempts(channel,event_key,payload_hash,task_id,revision_request_id,actor,result,received_at) VALUES('mail','k2','h',$1,'dr-1-1','a','answered',now())`, task.ID); err == nil {
+	if _, err := s.db().Exec(ctx, `INSERT INTO decision_answer_attempts(channel,event_key,payload_hash,task_id,revision_request_id,actor,result,received_at) VALUES('mail','k2','h',?,'dr-1-1','a','answered',UTC_TIMESTAMP(6))`, task.ID); err == nil {
 		t.Fatal("unknown channel accepted")
 	}
 }
@@ -270,7 +274,7 @@ func TestDecisionSessionMigration(t *testing.T) {
 // open: a superseded answer must not store a secret-like quote in the
 // append-only attempts table.
 func TestResolveDecisionSessionStaleQuoteChecked(t *testing.T) {
-	s, _ := searchTestStore(t)
+	s := mysqlSchemaStore(t)
 	ctx := context.Background()
 	task := assistantTask(t, s, "in_progress")
 	first := assistantRecord(t, s, task.ID)
@@ -282,7 +286,7 @@ func TestResolveDecisionSessionStaleQuoteChecked(t *testing.T) {
 	if _, err := s.ResolveDecision(ctx, in); err == nil {
 		t.Fatal("secret-like quote on a stale request accepted")
 	}
-	if got := attemptsOf(t, s.pool, task.ID); len(got) != 0 {
+	if got := decisionAttemptsOf(t, s, task.ID); len(got) != 0 {
 		t.Fatalf("attempts=%+v", got)
 	}
 }
