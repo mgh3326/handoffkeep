@@ -12,7 +12,7 @@ import (
 // Dialect-neutral behaviour cases for the task write path (hk 5074, B2): the
 // state machine, insertEvent's (source, source_ref) idempotence and activity
 // clock, writeTaskTx, and the lifecycle and priority writes. They run on
-// PostgreSQL in TestTasksAreaPostgres and on MySQL in TestMySQLTasksArea.
+// PostgreSQL and on MySQL in the tasks-area tests.
 //
 // Every step runs on both dialects: any error, including a refusal, fails the
 // case through flowMust.

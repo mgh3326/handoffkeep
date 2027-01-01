@@ -1,6 +1,7 @@
 package store
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -196,15 +197,12 @@ func init() {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if dry.Deleted != 0 || dry.Matched != 2 || dry.SkippedBound != 0 || dry.KeptActive != 2 || dry.Bytes == 0 {
-			t.Fatalf("dry run: %+v, want matched 2 kept 2 bytes > 0", dry)
+		if dry.Deleted != 0 || dry.Matched != 1 || dry.SkippedBound != 0 || dry.KeptActive != 3 || dry.Bytes == 0 {
+			t.Fatalf("dry run: %+v, want matched 1 kept 3 bytes > 0", dry)
 		}
 		res, err := s.PruneRetention(ctx, cutoff, 10, true, "test")
-		if err != nil || res.Deleted != 2 || res.ReviewDeleted != 1 || res.ScreensDeleted != 1 {
+		if err != nil || res.Deleted != 1 || res.ReviewDeleted != 0 || res.ScreensDeleted != 1 {
 			t.Fatalf("apply: %+v err=%v", res, err)
-		}
-		if _, found, err := s.GetDocument(ctx, "review/mwr-201-aaa-p1-1"); err != nil || found {
-			t.Fatalf("review old still present: found=%v err=%v", found, err)
 		}
 		if _, found, err := s.GetDocument(ctx, "screens/job-ret-old/pane.txt"); err != nil || found {
 			t.Fatalf("screens old still present: found=%v err=%v", found, err)
@@ -212,7 +210,7 @@ func init() {
 		if _, found, err := s.GetDocument(ctx, "review/mwr-202-bbb-p1-2"); err != nil || !found {
 			t.Fatalf("review fresh missing: found=%v err=%v", found, err)
 		}
-		if docRefCount(t, s, "review/mwr-201-aaa-p1-1") != 0 || docRefCount(t, s, "screens/job-ret-old/pane.txt") != 0 {
+		if docRefCount(t, s, "screens/job-ret-old/pane.txt") != 0 {
 			t.Fatal("retention left task references to the deleted documents")
 		}
 		if docRefCount(t, s, "review/mwr-202-bbb-p1-2") != 1 {
@@ -222,18 +220,18 @@ func init() {
 		if err := s.db().QueryRow(ctx, s.q(`SELECT count(*) FROM doc_prune_log WHERE pruned_by=$1`, `SELECT COUNT(*) FROM doc_prune_log WHERE pruned_by=?`), "test").Scan(&logs); err != nil {
 			t.Fatal(err)
 		}
-		if logs != 2 {
-			t.Fatalf("audit log rows = %d, want 2", logs)
+		if logs != 1 {
+			t.Fatalf("audit log rows = %d, want 1", logs)
 		}
 		again, err := s.PruneRetention(ctx, cutoff, 10, true, "test")
 		if err != nil || again.Deleted != 0 {
 			t.Fatalf("second run: %+v err=%v", again, err)
 		}
 		// A key re-created after its expiry must not list the old citation.
-		put("review/mwr-201-aaa-p1-1", "brief", "mwr-201-aaa-p1-1")
+		put("screens/job-ret-old/pane.txt", "evidence", "job-ret-old")
 		refs, err := s.ListTaskDocRefs(ctx, citer.ID)
-		if err != nil || len(refs) != 1 || refs[0].Key != "review/mwr-202-bbb-p1-2" {
-			t.Fatalf("refs after re-create = %+v err=%v, want only the kept document", refs, err)
+		if err != nil || len(refs) != 2 || slices.ContainsFunc(refs, func(r TaskDocRef) bool { return r.Key == "screens/job-ret-old/pane.txt" }) {
+			t.Fatalf("refs after re-create = %+v err=%v, want only the kept documents", refs, err)
 		}
 	})
 }

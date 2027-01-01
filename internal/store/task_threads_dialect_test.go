@@ -11,8 +11,8 @@ import (
 )
 
 // Dialect-neutral cases of the Discord task-thread poster's store (hk 5074,
-// porter A5). They run on PostgreSQL in TestTasksAreaPostgres and on MySQL in
-// TestMySQLTasksArea and use only public store methods.
+// porter A5). They run on PostgreSQL and on MySQL in the tasks-area
+// tests, and use only public store methods.
 
 func init() {
 	registerTaskAreaCase("threads/queue-epoch-and-projects", threadsCaseQueue)
