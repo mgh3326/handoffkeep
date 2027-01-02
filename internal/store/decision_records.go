@@ -14,9 +14,9 @@ import (
 )
 
 // A decision record is the one row decision_requests keeps per question put to
-// the operator (git show 1e3d2fa8:docs/linear-internalize.md, "Decision requests"). Six sources
-// hold such questions, each with its own open and answered rule; the source's
-// record stays the authority and the row mirrors it:
+// the operator (git show 1e3d2fa8:docs/linear-internalize.md, "Decision requests"). The
+// sources of such questions each have their own open and answered rule; the
+// source's record stays the authority and the row mirrors it:
 //
 //	task_flag     a task's awaiting_decision flag, set without a structured
 //	              request (disposition items included). source_ref is
@@ -31,19 +31,22 @@ import (
 //	              task_request row of the same request is superseded by it,
 //	              so one question has one open row.
 //
+// A relay event opens, answers and supersedes no row (hk 12467), so nothing
+// writes job_escalate or lane_event rows; the two names stay in the schema and
+// in the dry run (decision_backfill.go), which reads the relay events.
+//
 // Each writer creates its row in its own transaction; each existing answer
 // path marks it answered there too, and only when the source itself counts the
 // question answered. Nothing applies a default on its own: a passed due_at or
 // expires_at changes how a row is listed, never its status or its source.
 // The only other close is supersede: a task reaching a completed or canceled
-// state, or a job ending (completed or lost, or a relay event the escalation
-// rule treats as its end), supersedes its open rows.
+// state supersedes its open rows.
 //
 // superseded_by names what replaced a row: "task_request:<id>" (a new
-// revision), "linear:<request id>", "task:<id>:<state>", "job:<id>:<state>",
-// or "withdrawn" (the source withdrew the question).
+// revision), "linear:<request id>", "task:<id>:<state>", or "withdrawn" (the
+// source withdrew the question).
 //
-// Lock order (lockorder.go): an UPDATE of a row that names a task or a job
+// Lock order (lockorder.go): an UPDATE of a row that names a task
 // runs only under the task-mutation lock (level 2), so those writers run one
 // at a time; chat rows are written only by the chat writers and a snooze
 // locks one row and nothing else. An INSERT takes a new key and waits for no
@@ -255,17 +258,6 @@ func otherBlockingDecisionsTx(ctx context.Context, tx pgx.Tx, taskID int64, requ
 	return n, err
 }
 
-// supersedeJobDecisionsTx supersedes every open row of a job that ended.
-func supersedeJobDecisionsTx(ctx context.Context, tx pgx.Tx, jobID, state string, at time.Time) error {
-	if jobID == "" {
-		return nil
-	}
-	_, err := tx.Exec(ctx, `UPDATE decision_requests SET status='superseded',superseded_by=$2,updated_at=$3
-		WHERE id IN (SELECT id FROM decision_requests WHERE job_id=$1 AND status='open' ORDER BY id FOR UPDATE)`,
-		jobID, "job:"+jobID+":"+state, at)
-	return err
-}
-
 // DecisionEndsTask reports whether a task in state supersedes its open
 // decision records: a completed or canceled state (icebox included).
 func DecisionEndsTask(state string) bool {
@@ -273,12 +265,13 @@ func DecisionEndsTask(state string) bool {
 	return c == CategoryCompleted || c == CategoryCanceled
 }
 
-// DecisionEndsJob reports whether a job in state supersedes its open decision
-// records. An escalated job is waiting on the answer, so it does not.
+// DecisionEndsJob reports whether a job in state has ended its question, so the
+// dry run (ClassifyOpenDecision) calls the item a superseded candidate. An
+// escalated job is waiting on the answer, so it has not.
 func DecisionEndsJob(state string) bool { return state == "completed" || state == "lost" }
 
 // relayJobEndKinds are the relay events that close a job's escalations in
-// ListOpenEscalations; they supersede the job's open rows.
+// ListOpenEscalations.
 var relayJobEndKinds = map[string]bool{"job.completed": true, "job.joined": true, "job.lost": true, "job.revoked": true}
 
 // taskDecisionBefore is what a task write compares against: the flag and a
@@ -400,19 +393,6 @@ func requestAnswer(r DecisionRequest) (answer, who string) {
 	return strings.Join(parts, ": "), who
 }
 
-// jobTaskTx is the task a job is bound to, or 0.
-func jobTaskTx(ctx context.Context, tx pgx.Tx, jobID string) (int64, error) {
-	if jobID == "" {
-		return 0, nil
-	}
-	var id int64
-	err := tx.QueryRow(ctx, `SELECT COALESCE(task_id,0) FROM jobs WHERE job_id=$1`, jobID).Scan(&id)
-	if errors.Is(err, ErrNoRows) {
-		return 0, nil
-	}
-	return id, err
-}
-
 const laneAnsweredPrefix = "[decision-answered] #"
 
 // laneAnsweredID parses the question id of an exact "[decision-answered]
@@ -434,9 +414,10 @@ func laneAnsweredID(text string) (int64, bool) {
 	return id, true
 }
 
-// relayTouchesDecisions reports whether mirroring a relay event updates rows
-// that name a task or a job, so its transaction must take the task-mutation
-// lock first.
+// relayTouchesDecisions reports whether a relay event answers a lane ask or
+// ends a job. AppendRelayEvent takes the task-mutation lock for those: it did
+// so for the decision rows they updated, and keeps doing so though that step is
+// gone (hk 12467).
 func relayTouchesDecisions(x RelayEvent) bool {
 	if relayJobEndKinds[x.Kind] {
 		return true
@@ -446,57 +427,6 @@ func relayTouchesDecisions(x RelayEvent) bool {
 	}
 	_, answered := laneAnsweredID(x.Text)
 	return answered || strings.Contains(x.EventID, "decision-escalation-")
-}
-
-// mirrorRelayDecisionsTx runs for a relay event that was just created. The
-// matching rules are the ones ListOpenEscalations and ListOpenLaneDecisions
-// apply, so a row is answered exactly when its source stops counting it open.
-func mirrorRelayDecisionsTx(ctx context.Context, tx pgx.Tx, x RelayEvent) error {
-	at := x.ReceivedAt.UTC()
-	switch {
-	case x.Kind == "job.escalate":
-		taskID, err := jobTaskTx(ctx, tx, x.JobID)
-		if err != nil {
-			return err
-		}
-		question := x.Question
-		if question == "" {
-			question = x.Reason
-		}
-		return openDecisionTx(ctx, tx, decisionOpen{Source: DecisionSourceJobEscalate, SourceRef: strconv.FormatInt(x.ID, 10), TaskID: taskID, JobID: x.JobID, Lane: x.OwnerLane, Question: question, At: at})
-	case relayJobEndKinds[x.Kind]:
-		return supersedeJobDecisionsTx(ctx, tx, x.JobID, strings.TrimPrefix(x.Kind, "job."), at)
-	case x.Kind != "lane.event":
-		return nil
-	}
-	if strings.HasPrefix(x.Text, "[decision-needed]") {
-		taskID, err := jobTaskTx(ctx, tx, x.JobID)
-		if err != nil {
-			return err
-		}
-		if err := openDecisionTx(ctx, tx, decisionOpen{Source: DecisionSourceLaneEvent, SourceRef: strconv.FormatInt(x.ID, 10), TaskID: taskID, JobID: x.JobID, Lane: x.OwnerLane, Question: x.Text, At: at}); err != nil {
-			return err
-		}
-	}
-	by := fmt.Sprintf("lane.event #%d", x.ID)
-	if id, ok := laneAnsweredID(x.Text); ok && id < x.ID {
-		if _, err := tx.Exec(ctx, `UPDATE decision_requests d SET status='answered',answer=$4,answered_by=$5,answered_at=$6,updated_at=$6
-			FROM relay_events e WHERE d.source='lane_event' AND d.source_ref=$1 AND d.status='open'
-			AND e.id=$2 AND e.kind='lane.event' AND e.owner_lane=$3`,
-			strconv.FormatInt(id, 10), id, x.OwnerLane, x.Text, by, at); err != nil {
-			return err
-		}
-	}
-	if strings.Contains(x.EventID, "decision-escalation-") {
-		if _, err := tx.Exec(ctx, `UPDATE decision_requests d SET status='answered',answer=$4,answered_by=$5,answered_at=$6,updated_at=$6
-			WHERE d.id IN (SELECT d2.id FROM decision_requests d2 JOIN relay_events e ON d2.source_ref=e.id::text
-				WHERE d2.source='job_escalate' AND d2.status='open' AND e.kind='job.escalate' AND e.owner_lane=$1 AND e.id<$2
-				AND $3 LIKE '%decision-escalation-' || e.id::text || '-%' ORDER BY d2.id FOR UPDATE OF d2)`,
-			x.OwnerLane, x.ID, x.EventID, x.Text, by, at); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // DecisionRecordFilter selects rows for ListDecisionRecords. Status "" means

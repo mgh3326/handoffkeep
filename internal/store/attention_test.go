@@ -172,38 +172,41 @@ func TestAttentionSnoozedAndExpiredRequestsExcluded(t *testing.T) {
 	}
 }
 
-// On PostgreSQL until hk 12467: on MySQL a relay event opens no decision request.
-func TestAttentionLaneEventDualWriteCountedOnce(t *testing.T) {
-	s := schemaStore(t, "attention")
-	// Recording a [decision-needed] event also opens its request.
-	dual, _ := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "dual-lane", EventID: "dual-1", Text: "[decision-needed] ship it?"})
+// seedLaneRequest writes the open request of a lane event by hand: recording
+// the event writes none (hk 12467).
+func seedLaneRequest(t *testing.T, s *Store, e RelayEvent) {
+	t.Helper()
+	mysqlSetupExec(t, s, `INSERT INTO decision_requests(source,source_ref,lane,question,status,created_at,updated_at)
+		VALUES('lane_event',?,?,?,'open',?,?)`, fmt.Sprint(e.ID), e.OwnerLane, e.Text, attentionNow.Add(-time.Hour), attentionNow.Add(-time.Hour))
+}
+
+func TestAttentionLaneEventWithRequestCountedOnce(t *testing.T) {
+	s := attentionStore(t)
+	ask, _ := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "dual-lane", EventID: "dual-1", Text: "[decision-needed] ship it?"})
+	seedLaneRequest(t, s, ask)
 	got := attentionOf(t, s).Decisions
 	if got.Count != 1 || len(got.Items) != 1 || got.Items[0].Source != AttentionSourceRequest {
-		t.Fatalf("dual write: count=%d items=%v, want one request", got.Count, decisionIDs(got.Items))
+		t.Fatalf("event with request: count=%d items=%v, want one request", got.Count, decisionIDs(got.Items))
 	}
 	if got.Items[0].Lane != "dual-lane" || !strings.Contains(got.Items[0].Question, "ship it?") {
 		t.Fatalf("item=%+v", got.Items[0])
 	}
 
 	// A snoozed request keeps hiding its event.
-	if _, err := s.pool.Exec(t.Context(), `UPDATE decision_requests SET snoozed_until=$1 WHERE source='lane_event' AND source_ref=$2`, attentionNow.Add(time.Hour), fmt.Sprint(dual.ID)); err != nil {
-		t.Fatal(err)
-	}
+	mysqlSetupExec(t, s, `UPDATE decision_requests SET snoozed_until=? WHERE source='lane_event' AND source_ref=?`, attentionNow.Add(time.Hour), fmt.Sprint(ask.ID))
 	if got = attentionOf(t, s).Decisions; got.Count != 0 {
-		t.Fatalf("snoozed dual write: count=%d items=%v", got.Count, decisionIDs(got.Items))
+		t.Fatalf("snoozed request: count=%d items=%v", got.Count, decisionIDs(got.Items))
 	}
 }
 
 // An expired request leaves the request list; its lane event must show again,
 // so the decision is on screen once, not on neither side.
-// On PostgreSQL until hk 12467: on MySQL a relay event opens no decision request.
 func TestAttentionLaneEventReturnsWhenItsRequestExpires(t *testing.T) {
-	s := schemaStore(t, "attention")
-	dual, _ := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "exp-lane", EventID: "exp-1", Text: "[decision-needed] still open?"})
+	s := attentionStore(t)
+	ask, _ := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "exp-lane", EventID: "exp-1", Text: "[decision-needed] still open?"})
+	seedLaneRequest(t, s, ask)
 	expire := func(at time.Time) {
-		if _, err := s.pool.Exec(t.Context(), `UPDATE decision_requests SET expires_at=$1 WHERE source='lane_event' AND source_ref=$2`, at, fmt.Sprint(dual.ID)); err != nil {
-			t.Fatal(err)
-		}
+		mysqlSetupExec(t, s, `UPDATE decision_requests SET expires_at=? WHERE source='lane_event' AND source_ref=?`, at, fmt.Sprint(ask.ID))
 	}
 	expire(attentionNow.Add(time.Hour))
 	got := attentionOf(t, s).Decisions
@@ -212,15 +215,14 @@ func TestAttentionLaneEventReturnsWhenItsRequestExpires(t *testing.T) {
 	}
 	expire(attentionNow.Add(-time.Minute))
 	got = attentionOf(t, s).Decisions
-	if got.Count != 1 || len(got.Items) != 1 || got.Items[0].Source != AttentionSourceLaneEvent || got.Items[0].ID != dual.ID || got.Items[0].Question != "still open?" {
-		t.Fatalf("expired request: count=%d items=%v, want the lane event %d", got.Count, decisionIDs(got.Items), dual.ID)
+	if got.Count != 1 || len(got.Items) != 1 || got.Items[0].Source != AttentionSourceLaneEvent || got.Items[0].ID != ask.ID || got.Items[0].Question != "still open?" {
+		t.Fatalf("expired request: count=%d items=%v, want the lane event %d", got.Count, decisionIDs(got.Items), ask.ID)
 	}
 }
 
 func TestAttentionLaneEventWithoutRequestCounted(t *testing.T) {
 	s := attentionStore(t)
 	lone, _ := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "lone-lane", EventID: "lone-1", Text: "[decision-needed]   which db?"})
-	mysqlSetupExec(t, s, `DELETE FROM decision_requests WHERE source='lane_event' AND source_ref=?`, fmt.Sprint(lone.ID))
 	// An answered event is not waiting.
 	answered, _ := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "lone-lane", EventID: "lone-2", Text: "[decision-needed] and this?"})
 	decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "lone-lane", EventID: "lone-3", Text: fmt.Sprintf("[decision-answered] #%d: yes", answered.ID)})

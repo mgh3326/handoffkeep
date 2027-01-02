@@ -107,11 +107,12 @@ func attentionTaskVisible(nowParam string) string {
 
 // attentionLaneSQL is the lane-event decisions that count here, with the read
 // time as $1: the inbox's open [decision-needed] events, minus those whose own
-// decision_requests row is still live (open and not expired). Recording such an
-// event also opens that row, so decision_requests is the primary side and the
-// event is skipped while the row is live, snoozed or not: a snoozed request
-// must not come back through its event. Once the row expires it leaves the
-// request list, so the event shows again rather than neither of them.
+// decision_requests row is still live (open and not expired). Recording an
+// event writes no such row (hk 12467). Where one exists, decision_requests is
+// the primary side and the event is skipped while the row is live, snoozed or
+// not: a snoozed request must not come back through its event. Once the row
+// expires it leaves the request list, so the event shows again rather than
+// neither of them.
 const attentionLaneSQL = `relay_events e WHERE ` + openLaneDecisionSQL + ` AND NOT EXISTS (
 		SELECT 1 FROM decision_requests d WHERE d.source='lane_event' AND d.source_ref=e.id::text AND d.` + decisionLiveSQL + `)`
 

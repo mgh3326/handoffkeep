@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -13,11 +14,6 @@ import (
 
 // Each test runs on its own database so it can count every decision row.
 func decisionStore(t *testing.T) *Store { return mysqlSchemaStore(t) }
-
-// decisionRelayStore is for the tests in which a relay event opens or closes a
-// decision request. On MySQL it does neither (hk 12467), so they run on
-// PostgreSQL in a throwaway schema.
-func decisionRelayStore(t *testing.T) *Store { return schemaStore(t, "decision_records") }
 
 func decisionRowsWhere(t *testing.T, s *Store, where string, args ...any) []DecisionRecord {
 	t.Helper()
@@ -313,65 +309,108 @@ func TestDecisionRecordTaskRequest(t *testing.T) {
 	}
 }
 
-// On PostgreSQL until hk 12467: on MySQL a relay event opens no decision request.
-func TestDecisionRecordJobEscalate(t *testing.T) {
-	s := decisionRelayStore(t)
+// A relay event opens, answers and supersedes no decision request: each of the
+// four kinds the removed mirror acted on is only stored (hk 12467).
+func TestRelayEventsLeaveDecisionRequestsAlone(t *testing.T) {
+	s := decisionStore(t)
 	ctx := t.Context()
-	task := decisionTask(t, s, "backlog")
-	if _, _, err := s.ClaimJob(ctx, Job{JobID: "dr-esc-1", TaskID: &task.ID, Host: "host-a", CreatedBy: "decision-test"}); err != nil {
+	task := decisionTask(t, s, "in_progress")
+	const job, lane = "dr-relay", "relay-lane"
+	if _, _, err := s.ClaimJob(ctx, Job{JobID: job, TaskID: &task.ID, Host: "host-a", CreatedBy: "decision-test"}); err != nil {
 		t.Fatal(err)
 	}
-	esc := RelayEvent{Kind: "job.escalate", JobID: "dr-esc-1", OwnerLane: "esc-lane", Question: "which way?", ReportPath: "report-1"}
-	e, created := decisionRelay(t, s, esc)
-	if !created {
-		t.Fatal("escalation not created")
+	filed, err := s.RecordDecisionRequest(ctx, task.ID, "director-1", decisionInput())
+	if err != nil {
+		t.Fatal(err)
 	}
-	ref := fmt.Sprint(e.ID)
-	row := onlyDecision(t, decisionRowsOf(t, s, DecisionSourceJobEscalate, ref), DecisionStatusOpen)
-	if row.JobID != "dr-esc-1" || row.TaskID == nil || *row.TaskID != task.ID || row.Lane != "esc-lane" || row.Question != "which way?" {
-		t.Fatalf("escalation row=%+v", row)
+	all := func() []DecisionRecord { return decisionRowsWhere(t, s, `id>0`) }
+	want := all()
+	if len(want) != 1 || want[0].Source != DecisionSourceTaskRequest || want[0].SourceRef != filed.Request.ID || want[0].Status != DecisionStatusOpen {
+		t.Fatalf("filed request rows=%+v", want)
 	}
-	if _, created := decisionRelay(t, s, esc); created {
-		t.Fatal("redelivered escalation created a second event")
+	unchanged := func(after string) {
+		t.Helper()
+		if got := all(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("after %s: rows=%+v, want %+v", after, got, want)
+		}
 	}
-	onlyDecision(t, decisionRowsOf(t, s, DecisionSourceJobEscalate, ref), DecisionStatusOpen)
+	// appendTwice delivers x twice: the first call stores it, the second only
+	// finds it.
+	appendTwice := func(x RelayEvent) RelayEvent {
+		t.Helper()
+		e, created := decisionRelay(t, s, x)
+		again, createdAgain := decisionRelay(t, s, x)
+		if !created || createdAgain || again.ID != e.ID {
+			t.Fatalf("%s: created=%v id=%d, redelivery created=%v id=%d", x.Kind, created, e.ID, createdAgain, again.ID)
+		}
+		unchanged(x.Kind + " " + x.EventID + x.Text)
+		return e
+	}
 
-	// A reply from another lane answers nothing, in the source or the row.
+	escalation := appendTwice(RelayEvent{Kind: "job.escalate", JobID: job, OwnerLane: lane, Question: "which way?", ReportPath: "report-1"})
+	ask := appendTwice(RelayEvent{Kind: "lane.event", JobID: job, OwnerLane: lane, EventID: "ask-1", Text: "[decision-needed] pick one?"})
+
+	// Open rows an answer or a job's end would match, in the shape the removed
+	// step wrote them: a row of either source stays as it is.
+	for source, ref := range map[string]int64{DecisionSourceJobEscalate: escalation.ID, DecisionSourceLaneEvent: ask.ID} {
+		mysqlSetupExec(t, s, `INSERT INTO decision_requests(source,source_ref,task_id,job_id,lane,question,status,created_at,updated_at)
+			VALUES(?,?,?,?,?,'seeded','open',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))`, source, fmt.Sprint(ref), task.ID, job, lane)
+	}
+	want = all()
+	if len(want) != 3 {
+		t.Fatalf("seeded rows=%+v", want)
+	}
+
+	appendTwice(RelayEvent{Kind: "lane.event", OwnerLane: lane, EventID: fmt.Sprintf("cli-decision-escalation-%d-a", escalation.ID), Text: fmt.Sprintf("[decision] #%d: left", escalation.ID)})
+	appendTwice(RelayEvent{Kind: "lane.event", OwnerLane: lane, EventID: "answer-1", Text: fmt.Sprintf("[decision-answered] #%d: yes", ask.ID)})
+	for _, kind := range []string{"job.completed", "job.joined", "job.lost", "job.revoked"} {
+		appendTwice(RelayEvent{Kind: kind, JobID: job, OwnerLane: lane, ReportPath: kind})
+	}
+
+	// The job record itself ends too.
+	for _, state := range []string{"spawned", "completed"} {
+		got, err := s.UpdateJob(ctx, job, JobUpdate{State: &state})
+		if err != nil || got.State != state {
+			t.Fatalf("update to %s: state=%q err=%v", state, got.State, err)
+		}
+		unchanged("job state " + state)
+	}
+	lost := "dr-relay-lost"
+	if _, _, err := s.ClaimJob(ctx, Job{JobID: lost, TaskID: &task.ID, Host: "host-a", CreatedBy: "decision-test"}); err != nil {
+		t.Fatal(err)
+	}
+	// A row naming this job, so that its end has one it could supersede.
+	mysqlSetupExec(t, s, `UPDATE decision_requests SET job_id=? WHERE source=?`, lost, DecisionSourceJobEscalate)
+	want = all()
+	for _, state := range []string{"spawned", "lost"} {
+		got, err := s.UpdateJob(ctx, lost, JobUpdate{State: &state})
+		if err != nil || got.State != state {
+			t.Fatalf("update to %s: state=%q err=%v", state, got.State, err)
+		}
+		unchanged("job state " + state)
+	}
+}
+
+// An escalation stays open until its owner lane replies to it.
+func TestEscalationClosesOnlyOnOwnerLaneReply(t *testing.T) {
+	s := decisionStore(t)
+	e, _ := decisionRelay(t, s, RelayEvent{Kind: "job.escalate", JobID: "dr-esc-1", OwnerLane: "esc-lane", Question: "which way?", ReportPath: "report-1"})
+
 	decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "other-lane", EventID: fmt.Sprintf("cli-decision-escalation-%d-a", e.ID), Text: fmt.Sprintf("[decision] #%d: left", e.ID)})
 	if !escalationOpen(t, s, e.ID) {
 		t.Fatal("another lane's reply closed the escalation")
 	}
-	onlyDecision(t, decisionRowsOf(t, s, DecisionSourceJobEscalate, ref), DecisionStatusOpen)
-
-	answer, _ := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "esc-lane", EventID: fmt.Sprintf("cli-decision-escalation-%d-b", e.ID), Text: fmt.Sprintf("[decision] #%d: left (from operator)", e.ID)})
+	decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "esc-lane", EventID: fmt.Sprintf("cli-decision-escalation-%d-b", e.ID), Text: fmt.Sprintf("[decision] #%d: left (from operator)", e.ID)})
 	if escalationOpen(t, s, e.ID) {
 		t.Fatal("the owner lane's reply left the escalation open")
-	}
-	row = onlyDecision(t, decisionRowsOf(t, s, DecisionSourceJobEscalate, ref), DecisionStatusAnswered)
-	if row.Answer != answer.Text || row.AnsweredBy != fmt.Sprintf("lane.event #%d", answer.ID) {
-		t.Fatalf("answered row=%+v", row)
 	}
 }
 
 // A lane ask closes only on an exact "[decision-answered] #<id>:" reply from
-// its own lane, after it; every other reply leaves the ask and its row open.
-// On PostgreSQL until hk 12467: on MySQL a relay event opens no decision request.
-func TestDecisionRecordLaneEvent(t *testing.T) {
-	s := decisionRelayStore(t)
-	q, created := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "ask-lane", EventID: "ask-1", Text: "[decision-needed] pick one?"})
-	if !created {
-		t.Fatal("ask not created")
-	}
-	ref := fmt.Sprint(q.ID)
-	row := onlyDecision(t, decisionRowsOf(t, s, DecisionSourceLaneEvent, ref), DecisionStatusOpen)
-	if row.Lane != "ask-lane" || row.Question != q.Text || row.TaskID != nil || row.JobID != "" {
-		t.Fatalf("ask row=%+v", row)
-	}
-	if _, created := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "ask-lane", EventID: "ask-1", Text: "[decision-needed] pick one?"}); created {
-		t.Fatal("redelivered ask created a second event")
-	}
-	onlyDecision(t, decisionRowsOf(t, s, DecisionSourceLaneEvent, ref), DecisionStatusOpen)
-
+// its own lane, after it.
+func TestLaneAskClosesOnlyOnExactReply(t *testing.T) {
+	s := decisionStore(t)
+	q, _ := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "ask-lane", EventID: "ask-1", Text: "[decision-needed] pick one?"})
 	for i, reply := range []RelayEvent{
 		{OwnerLane: "other-lane", Text: fmt.Sprintf("[decision-answered] #%d: yes", q.ID)},
 		{OwnerLane: "ask-lane", Text: fmt.Sprintf("[decision-answered] #%d yes", q.ID)},
@@ -382,18 +421,12 @@ func TestDecisionRecordLaneEvent(t *testing.T) {
 		reply.Kind, reply.EventID = "lane.event", fmt.Sprintf("mismatch-%d", i)
 		decisionRelay(t, s, reply)
 		if !laneDecisionOpen(t, s, q.ID) {
-			t.Fatalf("reply %q from %s closed the source", reply.Text, reply.OwnerLane)
+			t.Fatalf("reply %q from %s closed the ask", reply.Text, reply.OwnerLane)
 		}
-		onlyDecision(t, decisionRowsOf(t, s, DecisionSourceLaneEvent, ref), DecisionStatusOpen)
 	}
-
-	answer, _ := decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "ask-lane", EventID: "answer-1", Text: fmt.Sprintf("[decision-answered] #%d: yes", q.ID)})
+	decisionRelay(t, s, RelayEvent{Kind: "lane.event", OwnerLane: "ask-lane", EventID: "answer-1", Text: fmt.Sprintf("[decision-answered] #%d: yes", q.ID)})
 	if laneDecisionOpen(t, s, q.ID) {
-		t.Fatal("exact reply left the source open")
-	}
-	row = onlyDecision(t, decisionRowsOf(t, s, DecisionSourceLaneEvent, ref), DecisionStatusAnswered)
-	if row.Answer != answer.Text || row.AnsweredBy != fmt.Sprintf("lane.event #%d", answer.ID) {
-		t.Fatalf("answered row=%+v", row)
+		t.Fatal("exact reply left the ask open")
 	}
 }
 
@@ -480,53 +513,16 @@ func TestDecisionRecordSupersededWhenTaskEnds(t *testing.T) {
 	}
 }
 
-// On PostgreSQL until hk 12467: on MySQL a relay event opens no decision request.
-func TestDecisionRecordSupersededWhenJobEnds(t *testing.T) {
-	for _, end := range []string{"completed", "lost"} {
-		t.Run(end, func(t *testing.T) {
-			s := decisionRelayStore(t)
-			ctx := t.Context()
-			task := decisionTask(t, s, "backlog")
-			refs := map[string]string{}
-			for _, job := range []string{"dr-end-a", "dr-end-b"} {
-				if _, _, err := s.ClaimJob(ctx, Job{JobID: job, TaskID: &task.ID, Host: "host-a", CreatedBy: "decision-test"}); err != nil {
-					t.Fatal(err)
-				}
-				e, _ := decisionRelay(t, s, RelayEvent{Kind: "job.escalate", JobID: job, OwnerLane: "end-lane", Question: "stop?", ReportPath: job})
-				refs[job] = fmt.Sprint(e.ID)
-			}
-			spawned := "spawned"
-			if _, err := s.UpdateJob(ctx, "dr-end-a", JobUpdate{State: &spawned}); err != nil {
-				t.Fatal(err)
-			}
-			state := end
-			if _, err := s.UpdateJob(ctx, "dr-end-a", JobUpdate{State: &state}); err != nil {
-				t.Fatal(err)
-			}
-			row := onlyDecision(t, decisionRowsOf(t, s, DecisionSourceJobEscalate, refs["dr-end-a"]), DecisionStatusSuperseded)
-			if row.SupersededBy != "job:dr-end-a:"+end {
-				t.Fatalf("superseded_by=%q", row.SupersededBy)
-			}
-			onlyDecision(t, decisionRowsOf(t, s, DecisionSourceJobEscalate, refs["dr-end-b"]), DecisionStatusOpen)
-		})
-	}
-}
-
-// The relay event that closes an escalation in the source supersedes its row.
-// On PostgreSQL until hk 12467: on MySQL a relay event opens no decision request.
-func TestDecisionRecordSupersededByJobEndEvent(t *testing.T) {
-	s := decisionRelayStore(t)
-	task := decisionTask(t, s, "backlog")
-	if _, _, err := s.ClaimJob(t.Context(), Job{JobID: "dr-relay-end", TaskID: &task.ID, Host: "host-a", CreatedBy: "decision-test"}); err != nil {
-		t.Fatal(err)
-	}
+// A job-end relay event closes the job's escalation.
+func TestJobLostEventClosesEscalation(t *testing.T) {
+	s := decisionStore(t)
 	e, _ := decisionRelay(t, s, RelayEvent{Kind: "job.escalate", JobID: "dr-relay-end", OwnerLane: "end-lane", Question: "stop?", ReportPath: "r"})
+	if !escalationOpen(t, s, e.ID) {
+		t.Fatal("escalation not listed as open")
+	}
 	decisionRelay(t, s, RelayEvent{Kind: "job.lost", JobID: "dr-relay-end", OwnerLane: "end-lane", Reason: "pane gone"})
 	if escalationOpen(t, s, e.ID) {
-		t.Fatal("job.lost left the escalation open in the source")
-	}
-	if row := onlyDecision(t, decisionRowsOf(t, s, DecisionSourceJobEscalate, fmt.Sprint(e.ID)), DecisionStatusSuperseded); row.SupersededBy != "job:dr-relay-end:lost" {
-		t.Fatalf("superseded_by=%q", row.SupersededBy)
+		t.Fatal("job.lost left the escalation open")
 	}
 }
 
@@ -628,30 +624,13 @@ func TestDecisionRecordOverdueIsDisplayOnly(t *testing.T) {
 	}
 }
 
-// On PostgreSQL until hk 12467: on MySQL a relay event opens no decision request.
-func TestTasklessJobDecisions(t *testing.T) {
-	s := decisionRelayStore(t)
-	for _, id := range []string{"taskless-escalation", "taskless-lane"} {
-		if _, _, err := s.ClaimJob(t.Context(), Job{JobID: id, Host: "host-a", CreatedBy: "decision-test"}); err != nil {
-			t.Fatal(err)
-		}
+// A taskless job's escalation is an open source item with no task.
+func TestTasklessJobOpenDecisionSources(t *testing.T) {
+	s := decisionStore(t)
+	if _, _, err := s.ClaimJob(t.Context(), Job{JobID: "taskless-escalation", Host: "host-a", CreatedBy: "decision-test"}); err != nil {
+		t.Fatal(err)
 	}
-	escalation, created := decisionRelay(t, s, RelayEvent{Kind: "job.escalate", JobID: "taskless-escalation", OwnerLane: "test-lane", Question: "which way?", ReportPath: "taskless-report"})
-	if !created {
-		t.Fatal("escalation not created")
-	}
-	row := onlyDecision(t, decisionRowsOf(t, s, DecisionSourceJobEscalate, fmt.Sprint(escalation.ID)), DecisionStatusOpen)
-	if row.JobID != "taskless-escalation" || row.TaskID != nil {
-		t.Fatalf("escalation: %+v", row)
-	}
-	lane, created := decisionRelay(t, s, RelayEvent{Kind: "lane.event", JobID: "taskless-lane", OwnerLane: "test-lane", EventID: "taskless-ask", Text: "[decision-needed] choose?"})
-	if !created {
-		t.Fatal("lane event not created")
-	}
-	row = onlyDecision(t, decisionRowsOf(t, s, DecisionSourceLaneEvent, fmt.Sprint(lane.ID)), DecisionStatusOpen)
-	if row.JobID != "taskless-lane" || row.TaskID != nil {
-		t.Fatalf("lane decision: %+v", row)
-	}
+	decisionRelay(t, s, RelayEvent{Kind: "job.escalate", JobID: "taskless-escalation", OwnerLane: "test-lane", Question: "which way?", ReportPath: "taskless-report"})
 	sources, err := s.ListOpenDecisionSources(t.Context())
 	if err != nil {
 		t.Fatal(err)

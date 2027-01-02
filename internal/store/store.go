@@ -3737,9 +3737,9 @@ func (s *Store) appendRelayEventOnce(ctx context.Context, x RelayEvent) (RelayEv
 	}
 	defer release()
 	defer tx.Rollback(ctx)
-	// Mirroring an answer or a job's end updates decision records that name a
-	// task or a job, which needs the task-mutation lock, taken before the job
-	// lock (lock order, lockorder.go; decision_records.go).
+	// An answer and a job's end take the task-mutation lock (level 2,
+	// lockorder.go). It covered the decision records they updated; that step is
+	// gone (hk 12467) and the lock stays, so MySQL runs what it ran before.
 	if relayTouchesDecisions(x) {
 		if err = s.lockTx(ctx, tx, flowTaskMutationLockID); err != nil {
 			return x, false, err
@@ -3808,11 +3808,6 @@ func (s *Store) appendRelayEventOnce(ctx context.Context, x RelayEvent) (RelayEv
 	err = scanRelayEventCreated(tx.QueryRow(ctx, query+` RETURNING `+relayEventColumns+`,(xmax=0) AS created`, x.Kind, x.JobID, x.Epoch, x.OwnerLane, x.Machine, x.PaneID, x.ReportPath, x.ReportLastLine, x.Question, x.PR, x.Head, x.Reason, x.EventID, x.Text, x.EventTime), &x, &created)
 	if err != nil {
 		return x, false, err
-	}
-	if created {
-		if err = mirrorRelayDecisionsTx(ctx, tx.(pgTransaction).tx, x); err != nil {
-			return x, false, err
-		}
 	}
 	return x, created, tx.Commit(ctx)
 }

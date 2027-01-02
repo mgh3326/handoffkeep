@@ -66,9 +66,11 @@ package store
 //     (bumpRelationEndpointsTx), so it locks the second endpoint after src;
 //     every caller (AddTaskRelation, RemoveTaskRelation, TransitionTaskWith,
 //     CreateTaskChecked, EmitTicketSet) holds this lock first for that
-//     reason (TestLockOrderRelationEndpointsVersusRelationWrite). UpdateJob, AppendRelayEvent (an event that
-//     answers or ends a decision: relayTouchesDecisions) and PutDocument
-//     (deploy records) take it first for that reason. ClaimJob takes it for a
+//     reason (TestLockOrderRelationEndpointsVersusRelationWrite). UpdateJob and
+//     PutDocument (deploy records) take it first for that reason.
+//     AppendRelayEvent takes it for an answer or a job's end
+//     (relayTouchesDecisions), though it locks no task or job row (hk 12467).
+//     ClaimJob takes it for a
 //     job bound to a task, though it locks no row: the close of a finished
 //     research task (task_close.go) must see that no job was claimed, and jobs
 //     has no foreign key to tasks. Taking it again in the
@@ -120,7 +122,7 @@ package store
 //     active run token cannot change under a reply's check. AnswerDotsQuestion
 //     closes one dots_results row under that same level-2 lock and task row.
 //     decision_requests rows that name a
-//     task or a job are updated only under the level-2 lock, several at a
+//     task are updated only under the level-2 lock, several at a
 //     time in id order (decision_records.go); the table has no foreign key.
 //     SettleMerged takes the level-2 lock first, then the merged task rows it
 //     settles in ascending id, then their rows through applySourceEventTx. (The
@@ -142,8 +144,8 @@ package store
 //     task-body/<id>, named after a task created in the same transaction
 //     under the level-2 lock: a new key that no other writer holds.
 //   - decision_requests rows outside level 2: an INSERT takes a new key and
-//     waits on no existing row (CreateDisposition, a new chat question or
-//     relay ask); chat rows are written only by the chat writers, after their
+//     waits on no existing row (CreateDisposition, a new chat question);
+//     chat rows are written only by the chat writers, after their
 //     chat_questions row, and no task or job writer touches them; a snooze
 //     locks one row and nothing else.
 //   - ProcessNextDecisionNotice locks one decision_deliveries row (SKIP
