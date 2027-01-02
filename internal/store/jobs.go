@@ -856,7 +856,7 @@ func (s *Store) updateJobOnce(ctx context.Context, id string, u JobUpdate) (Job,
 		j.DiffStat = u.DiffStat
 	}
 	// The update is valid; merge the present fields over the record.
-	previousRole, previousState := j.Role, j.State
+	previousRole := j.Role
 	if u.State != nil {
 		j.State = *u.State
 	}
@@ -948,13 +948,6 @@ func (s *Store) updateJobOnce(ctx context.Context, id string, u JobUpdate) (Job,
 	}
 	if err != nil {
 		return j, err
-	}
-	// A job that ends supersedes its open decision records; the
-	// task-mutation lock above covers them (decision_records.go).
-	if s.dialect != mysqlDialect && j.State != previousState && DecisionEndsJob(j.State) {
-		if err = supersedeJobDecisionsTx(ctx, pgxTx(tx), j.JobID, j.State, j.UpdatedAt); err != nil {
-			return j, err
-		}
 	}
 	// A job that gains a role can move its task forward (panewire.job).
 	if u.Role != nil && *u.Role != "" && *u.Role != previousRole {
